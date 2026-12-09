@@ -1,0 +1,990 @@
+// DMM / FANZA ブラウザゲーム汎用プレイヤー用スクリプト（1/4: サブフレーム広告除去＆座標検出）
+(() => {
+  const send = (o) => {
+    try {
+      window.ipc.postMessage(JSON.stringify(o));
+    } catch (e) {}
+  };
+
+  // ---- 全フレーム共通：非アクティブ時でもアニメーション・動画・進行を止めない制御（認証・決済は除外） ----
+  (() => {
+    const h = (location.hostname || "").toLowerCase();
+    const isAuthOrPay = /(accounts\.dmm|recaptcha|google\.com|gstatic\.com|challenges\.cloudflare\.com|payment|point|checkout|(^|\.)(auth|oauth|login)\.)/i.test(h);
+    const isLauncherDoc = !!(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.dfpLauncher === "1");
+    if (isAuthOrPay || isLauncherDoc) return;
+
+    let keepActive = window.top === window
+      ? !!(window.__apInitCfg ? window.__apInitCfg.keep_bg_active !== false : true)
+      : true;
+
+    const origHidden = Object.getOwnPropertyDescriptor(Document.prototype, "hidden");
+    const origVis = Object.getOwnPropertyDescriptor(Document.prototype, "visibilityState");
+    const origWkHidden = Object.getOwnPropertyDescriptor(Document.prototype, "webkitHidden");
+    const origWkVis = Object.getOwnPropertyDescriptor(Document.prototype, "webkitVisibilityState");
+    const origHasFocus = Document.prototype.hasFocus;
+
+    const wrapBool = (orig, fake) => {
+      try {
+        Object.defineProperty(Document.prototype, orig.name, {
+          configurable: true,
+          get() {
+            if (keepActive) return fake;
+            return orig.desc && orig.desc.get ? orig.desc.get.call(this) : fake;
+          },
+        });
+      } catch (e) {}
+    };
+    if (origHidden) wrapBool({ name: "hidden", desc: origHidden }, false);
+    if (origVis) wrapBool({ name: "visibilityState", desc: origVis }, "visible");
+    if (origWkHidden) wrapBool({ name: "webkitHidden", desc: origWkHidden }, false);
+    if (origWkVis) wrapBool({ name: "webkitVisibilityState", desc: origWkVis }, "visible");
+    if (typeof origHasFocus === "function") {
+      try {
+        Document.prototype.hasFocus = function () {
+          if (keepActive) return true;
+          return origHasFocus.call(this);
+        };
+      } catch (e) {}
+    }
+
+    const audioCtxRefs = [];
+    // v0.9 オートノーマライザー用の音量計（ON のときだけ、既存の音量ノードに読むだけのノードを足す）
+    let meterOn = false;
+    let meterTimer = null;
+    const ensureAnalyser = (ctx) => {
+      if (!ctx || ctx.__dfpAnalyser || !ctx.__dfpMasterGain || typeof ctx.createAnalyser !== "function") return;
+      try {
+        const an = ctx.createAnalyser();
+        an.fftSize = 1024;
+        origNodeConnect.call(ctx.__dfpMasterGain, an);
+        ctx.__dfpAnalyser = an;
+        ctx.__dfpMeterBuf = new Float32Array(an.fftSize);
+      } catch (e) {}
+    };
+    const meterTick = () => {
+      let peakRms = 0;
+      for (const ref of audioCtxRefs) {
+        const ctx = ref && typeof ref.deref === "function" ? ref.deref() : ref;
+        if (!ctx || ctx.state !== "running") continue;
+        ensureAnalyser(ctx);
+        const an = ctx.__dfpAnalyser;
+        if (!an) continue;
+        try {
+          an.getFloatTimeDomainData(ctx.__dfpMeterBuf);
+          let sum = 0;
+          for (const x of ctx.__dfpMeterBuf) sum += x * x;
+          peakRms = Math.max(peakRms, Math.sqrt(sum / ctx.__dfpMeterBuf.length));
+        } catch (e) {}
+      }
+      if (peakRms > 0) {
+        // 自動補正をかける前の大きさにして送る（補正が補正を呼ばないように）
+        const raw = peakRms / Math.max(sessionVol, 0.02);
+        try { window.top.postMessage({ __dfpAudioLevel: raw }, "*"); } catch (e) {}
+      }
+    };
+    const applyAudioMeter = (on) => {
+      meterOn = !!on;
+      if (meterOn && !meterTimer) {
+        meterTimer = setInterval(meterTick, 1000);
+      } else if (!meterOn && meterTimer) {
+        clearInterval(meterTimer);
+        meterTimer = null;
+      }
+      for (const f of document.getElementsByTagName("iframe")) {
+        try { f.contentWindow && f.contentWindow.postMessage({ __dfpAudioMeter: meterOn }, "*"); } catch (e) {}
+      }
+    };
+    const origNodeConnect = typeof AudioNode !== "undefined" ? AudioNode.prototype.connect : null;
+    if (origNodeConnect && !AudioNode.prototype.__dfpConnectHooked) {
+      try {
+        AudioNode.prototype.connect = function (dest, ...rest) {
+          if (dest && this.context && dest === this.context.destination) {
+            const mg = this.context.__dfpMasterGain;
+            if (mg && this !== mg) {
+              return origNodeConnect.call(this, mg, ...rest);
+            }
+          }
+          return origNodeConnect.call(this, dest, ...rest);
+        };
+        AudioNode.prototype.__dfpConnectHooked = true;
+      } catch (e) {}
+    }
+
+    let sessionVol = window.top === window
+      ? Math.max(0, Math.min(1, Number(window.__apInitCfg && typeof window.__apInitCfg.session_vol === "number" ? window.__apInitCfg.session_vol : 1)))
+      : 1;
+
+    const origMediaVolDesc = typeof HTMLMediaElement !== "undefined"
+      ? Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume")
+      : null;
+    if (origMediaVolDesc && origMediaVolDesc.configurable && !HTMLMediaElement.prototype.__dfpVolHooked) {
+      try {
+        Object.defineProperty(HTMLMediaElement.prototype, "volume", {
+          configurable: true,
+          get() {
+            if (typeof this.__dfpBaseVol === "number") return this.__dfpBaseVol;
+            return origMediaVolDesc.get ? origMediaVolDesc.get.call(this) : 1;
+          },
+          set(v) {
+            const base = Math.max(0, Math.min(1, Number(v)));
+            this.__dfpBaseVol = Number.isFinite(base) ? base : 1;
+            if (origMediaVolDesc.set) {
+              origMediaVolDesc.set.call(this, Math.max(0, Math.min(1, this.__dfpBaseVol * sessionVol)));
+            }
+          },
+        });
+        HTMLMediaElement.prototype.__dfpVolHooked = true;
+      } catch (e) {}
+    }
+
+    const hookAC = (key) => {
+      const OrigAC = window[key];
+      if (typeof OrigAC !== "function" || OrigAC.__dfpHooked) return;
+      try {
+        const Wrapped = function (...args) {
+          const ctx = new OrigAC(...args);
+          try {
+            if (origNodeConnect && typeof ctx.createGain === "function") {
+              const mg = ctx.createGain();
+              mg.gain.value = sessionVol;
+              origNodeConnect.call(mg, ctx.destination);
+              ctx.__dfpMasterGain = mg;
+            }
+            if (typeof WeakRef === "function") audioCtxRefs.push(new WeakRef(ctx));
+            else audioCtxRefs.push(ctx);
+          } catch (e) {}
+          return ctx;
+        };
+        Wrapped.prototype = OrigAC.prototype;
+        Wrapped.__dfpHooked = true;
+        window[key] = Wrapped;
+      } catch (e) {}
+    };
+    hookAC("AudioContext");
+    hookAC("webkitAudioContext");
+
+    const syncSessionAudioGain = () => {
+      for (let i = audioCtxRefs.length - 1; i >= 0; i--) {
+        const ref = audioCtxRefs[i];
+        const ctx = ref && typeof ref.deref === "function" ? ref.deref() : ref;
+        if (!ctx) {
+          audioCtxRefs.splice(i, 1);
+          continue;
+        }
+        if (ctx.__dfpMasterGain && ctx.__dfpMasterGain.gain) {
+          try { ctx.__dfpMasterGain.gain.value = sessionVol; } catch (e) {}
+        }
+      }
+      if (origMediaVolDesc && origMediaVolDesc.set && document.querySelectorAll) {
+        try {
+          for (const m of document.querySelectorAll("audio,video")) {
+            if (typeof m.__dfpBaseVol !== "number") {
+              m.__dfpBaseVol = origMediaVolDesc.get ? origMediaVolDesc.get.call(m) : 1;
+            }
+            origMediaVolDesc.set.call(m, Math.max(0, Math.min(1, m.__dfpBaseVol * sessionVol)));
+          }
+        } catch (e) {}
+      }
+    };
+
+    const relaySessionVol = (v) => {
+      for (const f of document.getElementsByTagName("iframe")) {
+        try { f.contentWindow && f.contentWindow.postMessage({ __dfpVolume: v }, "*"); } catch (e) {}
+      }
+    };
+    const applySessionVol = (v) => {
+      const nv = Math.max(0, Math.min(1, Number(v)));
+      if (!Number.isFinite(nv)) return;
+      sessionVol = nv;
+      syncSessionAudioGain();
+      relaySessionVol(nv);
+    };
+    if (window.top === window) {
+      window.__apSetVolume = applySessionVol;
+      window.__apAudioMeter = applyAudioMeter;
+    }
+
+    const resumeMedia = (scanVideo) => {
+      if (!keepActive) return;
+      for (let i = audioCtxRefs.length - 1; i >= 0; i--) {
+        const ref = audioCtxRefs[i];
+        const ctx = ref && typeof ref.deref === "function" ? ref.deref() : ref;
+        if (!ctx) {
+          audioCtxRefs.splice(i, 1);
+          continue;
+        }
+        if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+          try { ctx.resume().catch(() => {}); } catch (e) {}
+        }
+      }
+      if (scanVideo && document.getElementsByTagName) {
+        try {
+          const vids = document.getElementsByTagName("video");
+          for (let i = 0; i < vids.length; i++) {
+            const v = vids[i];
+            if (v && v.hasAttribute("autoplay") && v.paused && !v.ended && typeof v.play === "function") {
+              v.play().catch(() => {});
+            }
+          }
+        } catch (e) {}
+      }
+    };
+
+    const relayKeepActive = (val) => {
+      for (const f of document.getElementsByTagName("iframe")) {
+        try { f.contentWindow && f.contentWindow.postMessage({ __dfpKeepActive: !!val }, "*"); } catch (e) {}
+      }
+    };
+    const applyKeepActive = (val) => {
+      keepActive = !!val;
+      relayKeepActive(keepActive);
+      if (keepActive) resumeMedia(true);
+    };
+    if (window.top === window) {
+      window.__apSetKeepActive = applyKeepActive;
+    }
+
+    // 60FPS / 30FPS / 15FPS モード + Multi-View 用 FPS 計測（高リフレッシュレートモニタ対応）
+    let targetFps = window.top === window
+      ? (Number(window.__apInitCfg && window.__apInitCfg.fps_limit) || 0)
+      : 0;
+    let fpsMonitorOn = window.top === window
+      ? !!(window.__apInitCfg && window.__apInitCfg.multi_view)
+      : false;
+    let fpsCount = 0;
+    let fpsWindowStart = 0;
+    const noteRenderedFrame = (ts) => {
+      if (!fpsMonitorOn) return;
+      if (!fpsWindowStart) fpsWindowStart = ts;
+      fpsCount += 1;
+      const dt = ts - fpsWindowStart;
+      if (dt >= 2000) {
+        const measured = Math.min(240, Math.max(0, Math.round((fpsCount * 1000) / dt)));
+        fpsCount = 0;
+        fpsWindowStart = ts;
+        try {
+          if (window.top !== window) {
+            window.top.postMessage({ __dfpFpsReport: measured }, "*");
+          } else {
+            window.__dfpLastSelfFps = measured;
+          }
+        } catch (e) {}
+      }
+    };
+
+    const origRAF = window.requestAnimationFrame;
+    const origCAF = window.cancelAnimationFrame;
+    if (typeof origRAF === "function" && typeof origCAF === "function") {
+      let nextRafId = 1;
+      let rafBatchScheduled = false;
+      let rafAccumLast = 0;
+      const rafCallbacks = new Map();
+      const pendingCancels = new Set();
+      const flushRaf = (ts) => {
+        rafBatchScheduled = false;
+        if (rafCallbacks.size === 0) return;
+        const fps = targetFps;
+        if (fps > 0) {
+          const step = 1000 / fps;
+          if (!rafAccumLast) rafAccumLast = ts;
+          const elapsed = ts - rafAccumLast;
+          if (elapsed + 1.5 < step) {
+            rafBatchScheduled = true;
+            origRAF.call(window, flushRaf);
+            return;
+          }
+          rafAccumLast = elapsed > step * 3 ? ts : rafAccumLast + step;
+        }
+        noteRenderedFrame(ts);
+        const batch = Array.from(rafCallbacks.entries());
+        rafCallbacks.clear();
+        for (const [vid, cb] of batch) {
+          if (pendingCancels.delete(vid)) continue;
+          try { cb(ts); } catch (e) {}
+        }
+      };
+      window.requestAnimationFrame = function (cb) {
+        if (targetFps <= 0 && !fpsMonitorOn) return origRAF.call(window, cb);
+        const vid = nextRafId++;
+        rafCallbacks.set(vid, cb);
+        if (!rafBatchScheduled) {
+          rafBatchScheduled = true;
+          origRAF.call(window, flushRaf);
+        }
+        return -vid;
+      };
+      window.cancelAnimationFrame = function (id) {
+        if (typeof id === "number" && id < 0) {
+          const vid = -id;
+          rafCallbacks.delete(vid);
+          pendingCancels.add(vid);
+          return;
+        }
+        return origCAF.call(window, id);
+      };
+    }
+    const relayFpsLimit = (fps) => {
+      for (const f of document.getElementsByTagName("iframe")) {
+        try { f.contentWindow && f.contentWindow.postMessage({ __dfpFpsLimit: fps }, "*"); } catch (e) {}
+      }
+    };
+    const applyFpsLimit = (val) => {
+      const n = Number(val) || 0;
+      targetFps = n > 0 ? n : 0;
+      relayFpsLimit(targetFps);
+    };
+    const relayFpsMonitor = (on) => {
+      for (const f of document.getElementsByTagName("iframe")) {
+        try { f.contentWindow && f.contentWindow.postMessage({ __dfpFpsMonitor: !!on }, "*"); } catch (e) {}
+      }
+    };
+    const applyFpsMonitor = (on) => {
+      const next = !!on;
+      if (fpsMonitorOn !== next) {
+        fpsMonitorOn = next;
+        fpsCount = 0;
+        fpsWindowStart = 0;
+      }
+      relayFpsMonitor(next);
+    };
+    if (window.top === window) {
+      window.__apSetFpsLimit = applyFpsLimit;
+      window.__apSetFpsMonitor = applyFpsMonitor;
+    }
+
+    // クロスオリジン iframe 内クリックでも Multi-View のアクティブタイルを追従させる
+    if (window.top !== window) {
+      let lastClickRelay = 0;
+      window.addEventListener("pointerdown", () => {
+        const now = Date.now();
+        if (now - lastClickRelay < 250) return;
+        lastClickRelay = now;
+        try { window.top.postMessage({ __dfpTileClick: 1 }, "*"); } catch (e) {}
+      }, { passive: true });
+    }
+
+    window.addEventListener("message", (ev) => {
+      const d = ev && ev.data;
+      if (!d || typeof d !== "object") return;
+      if (typeof d.__dfpKeepActive === "boolean") {
+        applyKeepActive(d.__dfpKeepActive);
+      }
+      if (typeof d.__dfpFpsLimit === "number") {
+        applyFpsLimit(d.__dfpFpsLimit);
+      }
+      if (typeof d.__dfpVolume === "number") {
+        applySessionVol(d.__dfpVolume);
+      }
+      if (typeof d.__dfpFpsMonitor === "boolean") {
+        applyFpsMonitor(d.__dfpFpsMonitor);
+      }
+      if (typeof d.__dfpAudioMeter === "boolean" && d.__dfpAudioMeter !== meterOn) {
+        applyAudioMeter(d.__dfpAudioMeter);
+      }
+    });
+
+    const stopFocusLoss = (ev) => {
+      if (!keepActive) return;
+      if (ev.type === "blur" && ev.target !== window) return;
+      ev.stopImmediatePropagation();
+      if (audioCtxRefs.length > 0) resumeMedia(false);
+    };
+    window.addEventListener("blur", stopFocusLoss, true);
+    window.addEventListener("pagehide", stopFocusLoss, true);
+    document.addEventListener("visibilitychange", stopFocusLoss, true);
+    document.addEventListener("webkitvisibilitychange", stopFocusLoss, true);
+    setInterval(() => {
+      if (!keepActive) return;
+      const hasVid = document.getElementsByTagName && document.getElementsByTagName("video").length > 0;
+      if (audioCtxRefs.length > 0 || hasVid) resumeMedia(hasVid);
+    }, 10000);
+  })();
+
+  // ---- サブフレーム（#game_frame 直下の osapi.dmm.com 等）内のはみ出し広告除去 & ゲーム本体位置検出 ----
+  if (window.top !== window) {
+    const h = (location.hostname || "").toLowerCase();
+    // ログイン・決済・認証フレームには一切触れない（ゲーム本体の CDN ドメインは除外しない）
+    if (/(accounts\.dmm|recaptcha|google\.com|gstatic\.com|challenges\.cloudflare\.com|payment|point|checkout|(^|\.)(auth|oauth|login)\.)/i.test(h)) {
+      return;
+    }
+
+    // 2階層目フレーム（Unity WebGL 等）はゲーム本体の DOM に一切触らず、
+    // スクロールバー抑止（html/body の overflow:hidden のみ）と読み取り専用の canvas 位置通知を行う
+    if (window.parent !== window.top) {
+      if (window.parent && window.parent.parent === window.top) {
+        let lastChildSig = "";
+        let lastChildBounds = null;
+        let pendingChildSig = "";
+        let pendingChildTimer = null;
+        let childLean = true;
+        let childStyle = null;
+        // ゲーム画面（canvas）が枠の端から少しずれて置かれているとき（例：アイギスは左に 5px）、
+        // 拡大時の端数で下の白い背景が細い線として見えるので、背景を黒にする（canvas の中身には触らない）
+        let childDarkBg = false;
+        const syncChildNoScroll = () => {
+          if (!document.documentElement) return;
+          if (childLean) {
+            if (!childStyle) {
+              childStyle = document.createElement("style");
+              childStyle.id = "dfp-child-noscroll";
+              (document.head || document.documentElement).appendChild(childStyle);
+            }
+            const css = childDarkBg
+              ? "html,body{overflow:hidden!important;background:#000!important}"
+              : "html,body{overflow:hidden!important}";
+            if (childStyle.textContent !== css) childStyle.textContent = css;
+            if ((window.scrollY || 0) !== 0 || (window.scrollX || 0) !== 0) {
+              try { window.scrollTo(0, 0); } catch (e) {}
+            }
+          } else if (childStyle && childStyle.textContent !== "") {
+            childStyle.textContent = "";
+          }
+        };
+        const commitChildBounds = (w, h2, ox, oy, cx) => {
+          const sig = `${w}x${h2}+${ox},${oy}:${cx}`;
+          if (sig === lastChildSig) return;
+          lastChildSig = sig;
+          lastChildBounds = { w, h: h2, ox, oy, cx };
+          try {
+            window.parent.postMessage({ __dfpChildBounds: { w, h: h2, ox, oy, cx } }, "*");
+          } catch (e) {}
+        };
+        const sendChildCanvasBounds = (force = false) => {
+          syncChildNoScroll();
+          let best = null;
+          let bestArea = 0;
+          for (const c of document.getElementsByTagName("canvas")) {
+            const r = c.getBoundingClientRect();
+            const w = Math.round(r.width);
+            const h2 = Math.round(r.height);
+            if (w < 480 || h2 < 320) continue;
+            const asp = w / h2;
+            if (asp < 1.0 || asp > 2.6) continue;
+            if (w * h2 > bestArea) {
+              bestArea = w * h2;
+              best = r;
+            }
+          }
+          if (!best) return;
+          const w = Math.round(best.width);
+          const h2 = Math.round(best.height);
+          const ox = Math.max(0, Math.round(best.left + (window.scrollX || 0)));
+          const oy = Math.max(0, Math.round(best.top + (window.scrollY || 0)));
+          if (!childDarkBg && (ox > 0 || oy > 0)) {
+            childDarkBg = true;
+            syncChildNoScroll();
+          }
+          const vw = Math.round(window.innerWidth || 0);
+          const rightGap = Math.max(0, vw - (ox + w));
+          const cx = ox > 24 && vw > w + 48 && Math.abs(rightGap - ox) <= 24 ? 1 : 0;
+          const sig = `${w}x${h2}+${ox},${oy}:${cx}`;
+          if (!force && sig === lastChildSig) {
+            pendingChildSig = "";
+            if (pendingChildTimer) { clearTimeout(pendingChildTimer); pendingChildTimer = null; }
+            return;
+          }
+          if (!force && lastChildBounds) {
+            const dw = Math.abs(w - lastChildBounds.w);
+            const dh = Math.abs(h2 - lastChildBounds.h);
+            const dox = Math.abs(ox - lastChildBounds.ox);
+            const doy = Math.abs(oy - lastChildBounds.oy);
+            if (dw <= 2 && dh <= 2 && dox <= 2 && doy <= 2 && cx === lastChildBounds.cx) {
+              return;
+            }
+            if (pendingChildSig !== sig) {
+              pendingChildSig = sig;
+              if (pendingChildTimer) clearTimeout(pendingChildTimer);
+              pendingChildTimer = setTimeout(() => {
+                pendingChildTimer = null;
+                sendChildCanvasBounds(false);
+              }, 300);
+              return;
+            }
+            pendingChildSig = "";
+            if (pendingChildTimer) { clearTimeout(pendingChildTimer); pendingChildTimer = null; }
+          }
+          commitChildBounds(w, h2, ox, oy, cx);
+        };
+        window.addEventListener("message", (ev) => {
+          const d = ev && ev.data;
+          if (d && typeof d === "object" && typeof d.__dfpLean === "boolean") {
+            if (d.__dfpLean === childLean) return;
+            childLean = d.__dfpLean;
+            syncChildNoScroll();
+            if (childLean) sendChildCanvasBounds(true);
+          }
+        });
+        let childResizeTimer = null;
+        const startChildReport = () => {
+          sendChildCanvasBounds(true);
+          // 起動直後の読み込み中（まだ何も出ていない白い背景）と、canvas が端からずれて置かれたとき（アイギス）は背景を黒にする。
+          // canvas がぴったり置かれたら・文字のページだったら元の背景に戻す（透過 canvas や文字ページの見た目を変えない）
+          let darkTicks = 0;
+          const decideDarkBg = () => {
+            const b = document.body;
+            if (!b) return true;
+            for (const c of document.getElementsByTagName("canvas")) {
+              const r = c.getBoundingClientRect();
+              if (r.width >= 480 && r.height >= 320) return r.left >= 0.5 || r.top >= 0.5 ? true : false;
+            }
+            // canvas が出るまで最大 6 秒は待つ（アイギスのように canvas の下に文字があるページもある）
+            if (darkTicks < 30) return null;
+            const txt = (b.innerText || "").trim();
+            return txt.length > 0 ? false : null;
+          };
+          const darkIv = setInterval(() => {
+            darkTicks += 1;
+            const want = decideDarkBg();
+            const next = want === null ? true : want;
+            if (next !== childDarkBg) {
+              childDarkBg = next;
+              syncChildNoScroll();
+            }
+            if (darkTicks > 75 || want !== null) clearInterval(darkIv);
+          }, 200);
+          {
+            const first = decideDarkBg();
+            childDarkBg = first === null ? true : first;
+            syncChildNoScroll();
+          }
+          window.addEventListener("resize", () => {
+            if (childResizeTimer) clearTimeout(childResizeTimer);
+            childResizeTimer = setTimeout(() => {
+              childResizeTimer = null;
+              sendChildCanvasBounds(false);
+            }, 250);
+          });
+          window.addEventListener("scroll", () => {
+            if (childLean && ((window.scrollY || 0) !== 0 || (window.scrollX || 0) !== 0)) {
+              try { window.scrollTo(0, 0); } catch (e) {}
+            }
+          }, { passive: true });
+          let ticks = 0;
+          const iv = setInterval(() => {
+            if (!document.hidden) sendChildCanvasBounds(false);
+            ticks += 1;
+            if (ticks >= 30) {
+              clearInterval(iv);
+              setInterval(() => {
+                if (!document.hidden) sendChildCanvasBounds(false);
+              }, 10000);
+            }
+          }, 1000);
+        };
+        if (document.readyState === "loading") {
+          // 読み込み開始の白い画面を出さない（DOMContentLoaded 後の判定で、文字のページなら元に戻す）
+          childDarkBg = true;
+          if (document.documentElement) {
+            syncChildNoScroll();
+          } else {
+            const mo = new MutationObserver(() => {
+              if (document.documentElement) {
+                mo.disconnect();
+                syncChildNoScroll();
+              }
+            });
+            mo.observe(document, { childList: true });
+          }
+          document.addEventListener("DOMContentLoaded", startChildReport);
+        } else {
+          startChildReport();
+        }
+      }
+      return;
+    }
+
+    const AD_HINT_RE = /(^|[-_\s])(ad|ads|adv|advert|banner|bnr|promo|sponsor|footer|header|navi|nav|sns|share|twitter|recommend|campaign|sidebar|copyright|affiliate|floating-ad|overlay-ad|dmm-ntg|dmm_ntg|ntg-recommend|pickup|coupon|pr-banner|game-footer|game_footer|game-header|game_header|fanza-ad|dmm-ad|dmm_ad|dmm-banner|dmm_banner)([-_\s]|$)/i;
+    const SAFE_GAME_RE = /(unity|game|stage|canvas|loading|loader|modal|dialog|overlay|popup|audio|sound|login|start|title|play|screen|viewport|app|root)/i;
+    const AD_URL_RE = /(ad\.dmm|ads\.dmm|dap\.dmm|\/ads?\/|\/banner\/|\/img\/ad\/|banner|bnr|i-mobile|bance\.jp|ladsp|zucks|doubleclick|googlesyndication|criteo|fluct|microad|fam-8|shinobi|geniee|gssprt|ad-stir|popin|outbrain|taboola|amazon-adsystem|yieldone|nend\.net|kauli|kau\.li|socdm|fout\.jp|logly\.co\.jp|uzou\.jp|speee-ad|gmossp|gmo-ap|adingo|bypass\.jp|admatrix|ad-generation|d2c\.ne\.jp|maist\.jp|mediba\.jp|yads\.|a8\.net|accesstrade|valuecommerce|adcrops|gamefeat|i2i\.jp)/i;
+    const PAY_SAFE_RE = /購入しますか|購入確認|DMMポイント|ポイント購入|チャージ|決済|年齢確認|利用規約|同意/;
+    const SKIP_SUB = new Set(["SCRIPT", "STYLE", "LINK", "META", "NOSCRIPT", "BR", "HR", "SVG", "PATH"]);
+    const STATIC_AD_CSS = [
+      '[id*="dmm-ntg"]:not([data-dfp-sub-wrap])',
+      '[class*="dmm-ntg"]:not([data-dfp-sub-wrap])',
+      '[id*="dmm_ntg"]:not([data-dfp-sub-wrap])',
+      '[class*="dmm_ntg"]:not([data-dfp-sub-wrap])',
+      '[id*="ntg-recommend"]:not([data-dfp-sub-wrap])',
+      '[class*="ntg-recommend"]:not([data-dfp-sub-wrap])',
+      '[id*="ad-banner"]:not([data-dfp-sub-wrap])',
+      '[class*="ad-banner"]:not([data-dfp-sub-wrap])',
+      '[id*="adBanner"]:not([data-dfp-sub-wrap])',
+      '[class*="adBanner"]:not([data-dfp-sub-wrap])',
+      '[id*="ad_area"]:not([data-dfp-sub-wrap])',
+      '[class*="ad_area"]:not([data-dfp-sub-wrap])',
+      '[id*="banner_area"]:not([data-dfp-sub-wrap])',
+      '[class*="banner_area"]:not([data-dfp-sub-wrap])',
+      '[id*="bnr_area"]:not([data-dfp-sub-wrap])',
+      '[class*="bnr_area"]:not([data-dfp-sub-wrap])',
+      '[id*="dmm-banner"]:not([data-dfp-sub-wrap])',
+      '[class*="dmm-banner"]:not([data-dfp-sub-wrap])',
+      '[id*="dmm_banner"]:not([data-dfp-sub-wrap])',
+      '[class*="dmm_banner"]:not([data-dfp-sub-wrap])',
+      '.area-banner:not([data-dfp-sub-wrap])',
+      '.foot-banner:not([data-dfp-sub-wrap])',
+      '.footer-banner:not([data-dfp-sub-wrap])',
+      '.bottom-banner:not([data-dfp-sub-wrap])',
+      '.side-banner:not([data-dfp-sub-wrap])',
+      '.game_area_frame:not([data-dfp-sub-wrap])',
+      'ins.adsbygoogle',
+      'iframe[src*="ad.dmm"]',
+      'iframe[src*="ads.dmm"]',
+      'iframe[src*="dap.dmm"]',
+      'iframe[src*="doubleclick"]',
+      'iframe[src*="googlesyndication"]',
+      'iframe[src*="i-mobile"]',
+      'iframe[src*="fluct"]',
+      'iframe[src*="microad"]',
+      'iframe[src*="zucks"]',
+      'iframe[src*="criteo"]',
+      'iframe[src*="fam-8"]',
+      'iframe[src*="ladsp"]',
+      'iframe[src*="geniee"]',
+      'iframe[src*="gssprt"]',
+      'iframe[src*="ad-stir"]',
+      'iframe[src*="shinobi"]',
+      'iframe[src*="logly"]',
+      'iframe[src*="uzou"]',
+      'iframe[src*="gmossp"]',
+      'iframe[src*="yads."]',
+    ].join(",") + "{display:none!important;visibility:hidden!important;pointer-events:none!important}\n";
+
+    let subLean = true;
+    let subStyle = null;
+    let lastSentSig = "";
+    let childBounds = null;
+    let mainElRef = null;
+    let pinnedTopReset = false;
+
+    const relayLeanToChildren = (val) => {
+      for (const f of document.getElementsByTagName("iframe")) {
+        try { f.contentWindow && f.contentWindow.postMessage({ __dfpLean: val }, "*"); } catch (e) {}
+      }
+    };
+
+    const BELOW_GAME_URL_RE = /[\/_-](bottom|footer)([\/_?.#-]|$)/i;
+    const findMainGameEl = () => {
+      const cands = [];
+      const consider = (el, bonus, minAspect) => {
+        const r = el.getBoundingClientRect();
+        const w = Math.round(r.width);
+        const h2 = Math.round(r.height);
+        if (w < 480 || h2 < 320) return;
+        const aspect = w / h2;
+        if (aspect < minAspect || aspect > 2.6) return;
+        cands.push({ el, r, score: w * h2 * bonus });
+      };
+      for (const c of document.getElementsByTagName("canvas")) consider(c, 1.15, 1.0);
+      for (const f of document.getElementsByTagName("iframe")) {
+        const src = f.getAttribute("src") || "";
+        if (src && AD_URL_RE.test(src)) continue;
+        // ゲームの下に置かれた「お知らせ・イベント」欄（例：ティンクルスターナイツの proxy/bottom）は本体より大きいことがある
+        consider(f, src && BELOW_GAME_URL_RE.test(src) ? 0.4 : 1.0, 0.2);
+      }
+      if (cands.length === 0) return null;
+      cands.sort((a, b) => b.score - a.score);
+      let best = cands[0];
+      // 縦に積まれた大きな枠が複数あるときは、上にある方（ゲーム本体）を選ぶ
+      for (const c of cands.slice(1)) {
+        if (c.r.bottom <= best.r.top + 3 && c.score >= best.score * 0.6) best = c;
+      }
+      return best.el;
+    };
+
+    const isDisjoint = (a, b) =>
+      a.bottom <= b.top + 3 || a.top >= b.bottom - 3 || a.right <= b.left + 3 || a.left >= b.right - 3;
+
+    const looksAdOrChrome = (el, sr, mRect) => {
+      const tag = el.tagName;
+      if (tag === "CANVAS" || tag === "BUTTON" || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+        return false;
+      }
+      const sig = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`;
+      if (SAFE_GAME_RE.test(sig) && !AD_HINT_RE.test(sig)) return false;
+      if (el.querySelector && el.querySelector("canvas, button, input, textarea, select")) return false;
+
+      if (tag === "IFRAME") {
+        const src = el.getAttribute("src") || "";
+        return !!(src && AD_URL_RE.test(src));
+      }
+      if (tag === "INS" || tag === "ASIDE" || tag === "FOOTER" || tag === "HEADER" || tag === "NAV") return true;
+      if (AD_HINT_RE.test(sig)) return true;
+      if (sr.bottom <= mRect.top + 3) return true;
+      if (tag === "A" && el.getAttribute("href")) return true;
+      if (tag === "IMG") {
+        const s = el.getAttribute("src") || "";
+        if (AD_URL_RE.test(s) || (el.closest && el.closest("a[href]"))) return true;
+        if (sr.width >= 80 && sr.height >= 24) return true;
+      }
+      if (el.querySelector) {
+        if (el.querySelector("ins, a[href] img, a[target='_blank']")) return true;
+        if (el.querySelector("img, a[href]") && (sr.height >= 28 || sr.width >= 80)) {
+          return true;
+        }
+      }
+      try {
+        const cs = window.getComputedStyle(el);
+        if (cs && cs.backgroundImage && cs.backgroundImage !== "none" && AD_URL_RE.test(cs.backgroundImage)) {
+          return true;
+        }
+      } catch (e) {}
+      return false;
+    };
+
+    const clearSubCleanup = () => {
+      pinnedTopReset = false;
+      if (subStyle) subStyle.textContent = "";
+      for (const el of document.querySelectorAll("[data-dfp-ad-hide]")) {
+        el.removeAttribute("data-dfp-ad-hide");
+      }
+      for (const el of document.querySelectorAll("[data-dfp-sub-wrap]")) {
+        el.removeAttribute("data-dfp-sub-wrap");
+      }
+    };
+
+    const reportBounds = (mainEl) => {
+      if (!mainEl) return;
+      const r = mainEl.getBoundingClientRect();
+      let w = Math.round(r.width);
+      let h2 = Math.round(r.height);
+      let ox = Math.max(0, Math.round(r.left + (window.scrollX || 0)));
+      let oy = Math.max(0, Math.round(r.top + (window.scrollY || 0)));
+      let cx = 0;
+      if (
+        mainEl.tagName === "IFRAME" &&
+        childBounds &&
+        childBounds.w >= 480 &&
+        childBounds.h >= 320 &&
+        (childBounds.ox >= 2 || childBounds.oy >= 2 || childBounds.w <= w - 12 || childBounds.w >= w + 12 || childBounds.h <= h2 - 12 || childBounds.h >= h2 + 12)
+      ) {
+        if (childBounds.w <= 2560 && childBounds.h <= 1440) {
+          cx = childBounds.cx ? 1 : 0;
+          ox += cx ? 0 : childBounds.ox;
+          oy += childBounds.oy;
+          w = childBounds.w;
+          h2 = childBounds.h;
+        }
+      }
+      const sig = `${w}x${h2}+${ox},${oy}:${cx}`;
+      if (sig === lastSentSig) return;
+      lastSentSig = sig;
+      const msg =
+        window.parent === window.top
+          ? { __dfpInnerBounds: { w, h: h2, ox, oy, cx } }
+          : { __dfpChildBounds: { w, h: h2, ox, oy, cx } };
+      try { window.parent.postMessage(msg, "*"); } catch (e) {}
+    };
+
+    const runSubClean = () => {
+      if (!document.body) return;
+      if (!subLean) {
+        clearSubCleanup();
+        return;
+      }
+      const mainEl = findMainGameEl();
+      mainElRef = mainEl;
+      if (!mainEl) return;
+
+      const mRect = mainEl.getBoundingClientRect();
+      if (mRect.width < 480 || mRect.height < 320) return;
+
+      const keep = new Set();
+      let p = mainEl;
+      while (p && p !== document.documentElement) {
+        keep.add(p);
+        if (p !== mainEl && p !== document.body && p.setAttribute && p.getAttribute("data-dfp-sub-wrap") !== "1") {
+          p.setAttribute("data-dfp-sub-wrap", "1");
+        }
+        p = p.parentElement;
+      }
+
+      const visited = new Set();
+      let cur = mainEl;
+      while (cur && cur.parentElement && cur !== document.body) {
+        const parent = cur.parentElement;
+        for (const sib of parent.children) {
+          if (keep.has(sib) || visited.has(sib) || SKIP_SUB.has(sib.tagName)) continue;
+          visited.add(sib);
+          if (sib.contains && sib.contains(mainEl)) continue;
+          const sr = sib.getBoundingClientRect();
+          if (sr.width === 0 && sr.height === 0) continue;
+          const isTopThinStrip =
+            sr.top <= 16 && sr.bottom <= 84 && sr.height <= 80 && sr.width >= mRect.width * 0.5;
+          let isBackFrame = false;
+          if (!isDisjoint(sr, mRect) && !isTopThinStrip) {
+            const hasInteractive =
+              sib.tagName === "CANVAS" || sib.tagName === "IFRAME" || sib.tagName === "BUTTON" ||
+              sib.tagName === "INPUT" || sib.tagName === "TEXTAREA" || sib.tagName === "SELECT" ||
+              (sib.querySelector && sib.querySelector("canvas, iframe, button, input, textarea, select"));
+            if (!hasInteractive && !(sib.textContent || "").trim()) {
+              try {
+                const cs = window.getComputedStyle(sib);
+                const zi = parseInt(cs.zIndex, 10);
+                if (!Number.isNaN(zi) && zi < 0) isBackFrame = true;
+              } catch (e) {}
+            }
+          }
+          if (!isDisjoint(sr, mRect) && !isTopThinStrip && !isBackFrame) continue;
+          const txt = (sib.textContent || "").slice(0, 600);
+          if (PAY_SAFE_RE.test(txt)) continue;
+          if (!isTopThinStrip && !isBackFrame && !looksAdOrChrome(sib, sr, mRect)) continue;
+          if (isTopThinStrip) {
+            const tag2 = sib.tagName;
+            if (tag2 === "CANVAS" || tag2 === "BUTTON" || tag2 === "INPUT" || tag2 === "TEXTAREA" || tag2 === "SELECT") continue;
+            if (sib.querySelector && sib.querySelector("canvas, button, input, textarea, select")) continue;
+          }
+          const isLeft = !isBackFrame && sr.right <= mRect.left + 3;
+          const mode = !isLeft || sib.tagName === "IFRAME" || sib.tagName === "INS" ? "none" : "vis";
+          if (sib.getAttribute("data-dfp-ad-hide") !== mode) {
+            sib.setAttribute("data-dfp-ad-hide", mode);
+          }
+        }
+        cur = parent;
+      }
+
+      for (const f of document.getElementsByTagName("iframe")) {
+        if (f === mainEl || keep.has(f) || (f.contains && f.contains(mainEl))) continue;
+        const src = f.getAttribute("src") || "";
+        if (!src || !AD_URL_RE.test(src)) continue;
+        if (/(accounts\.dmm|recaptcha|payment|point|osapi)/i.test(src)) continue;
+        const fr = f.getBoundingClientRect();
+        if (fr.width === 0 || fr.height === 0 || isDisjoint(fr, mRect)) {
+          if (f.getAttribute("data-dfp-ad-hide") !== "none") {
+            f.setAttribute("data-dfp-ad-hide", "none");
+          }
+        }
+      }
+
+      if (!subStyle) {
+        subStyle = document.createElement("style");
+        subStyle.id = "dfp-sub-clean";
+        (document.head || document.documentElement).appendChild(subStyle);
+      }
+      if (mRect.top >= 2) pinnedTopReset = true;
+      let childFrameCss = "";
+      if (mainEl.tagName === "IFRAME") {
+        if (mainEl.getAttribute("data-dfp-main-frame") !== "1") {
+          mainEl.setAttribute("data-dfp-main-frame", "1");
+        }
+        if (childBounds && childBounds.w >= 480 && childBounds.h >= 320) {
+          const needW = childBounds.cx ? childBounds.w : (childBounds.w + Math.max(0, childBounds.ox));
+          const needH = childBounds.h + Math.max(0, childBounds.oy);
+          childFrameCss = `iframe[data-dfp-main-frame]{min-width:${needW}px!important;min-height:${needH}px!important}\n`;
+        }
+      }
+      if ((window.scrollY || 0) !== 0 || (window.scrollX || 0) !== 0) {
+        try { window.scrollTo(0, 0); } catch (e) {}
+      }
+      const bgCss =
+        "html,body{background:#000!important;background-image:none!important;margin:0!important;padding:0!important;overflow:hidden!important}\n" +
+        "[data-dfp-sub-wrap]{background-color:#000!important;background-image:none!important;border-color:#000!important;box-shadow:none!important;overflow:hidden!important" +
+        (pinnedTopReset ? ";top:0!important;margin-top:0!important;padding-top:0!important;border-top:0!important" : "") +
+        "}\n" +
+        childFrameCss;
+      const css = `${bgCss}${STATIC_AD_CSS}[data-dfp-ad-hide="none"]{display:none!important}
+[data-dfp-ad-hide="vis"]{visibility:hidden!important;opacity:0!important;pointer-events:none!important}`;
+      if (subStyle.textContent !== css) subStyle.textContent = css;
+
+      reportBounds(mainEl);
+    };
+
+    window.addEventListener("message", (ev) => {
+      const d = ev && ev.data;
+      if (!d || typeof d !== "object") return;
+      if (typeof d.__dfpLean === "boolean") {
+        if (d.__dfpLean === subLean) return;
+        subLean = d.__dfpLean;
+        relayLeanToChildren(subLean);
+        if (subLean) runSubClean();
+        else clearSubCleanup();
+      } else if (d.__dfpChildBounds && typeof d.__dfpChildBounds.w === "number") {
+        const nb = d.__dfpChildBounds;
+        const prev = childBounds;
+        if (
+          prev &&
+          prev.w === nb.w &&
+          prev.h === nb.h &&
+          prev.ox === nb.ox &&
+          prev.oy === nb.oy &&
+          (prev.cx ? 1 : 0) === (nb.cx ? 1 : 0)
+        ) {
+          return;
+        }
+        childBounds = nb;
+        if (mainElRef) {
+          lastSentSig = "";
+          if (subLean) runSubClean();
+          else reportBounds(mainElRef);
+        }
+      }
+    });
+
+    let subTimer = null;
+    let heavyObs = null;
+    let lightObs = null;
+    let stablePasses = 0;
+    const schedSub = () => {
+      if (subTimer) return;
+      subTimer = setTimeout(() => {
+        subTimer = null;
+        const prevSig = lastSentSig;
+        runSubClean();
+        if (mainElRef && mainElRef.isConnected && lastSentSig && lastSentSig === prevSig) {
+          stablePasses += 1;
+          if (stablePasses >= 2 && heavyObs) {
+            heavyObs.disconnect();
+            heavyObs = null;
+            if (!lightObs && document.body) {
+              lightObs = new MutationObserver(() => {
+                if (!mainElRef || !mainElRef.isConnected) {
+                  stablePasses = 0;
+                  schedSub();
+                }
+              });
+              lightObs.observe(document.body, { childList: true });
+            }
+          }
+        }
+      }, 350);
+    };
+    const startSub = () => {
+      runSubClean();
+      if (document.documentElement) {
+        heavyObs = new MutationObserver((muts) => {
+          for (const m of muts) {
+            if (m.type === "attributes" && m.attributeName && m.attributeName.startsWith("data-dfp")) continue;
+            if (m.target && (m.target.id === "dfp-sub-clean" || m.target.tagName === "CANVAS")) continue;
+            if (m.target && m.target.closest && m.target.closest("[data-dfp-ad-hide]")) continue;
+            schedSub();
+            return;
+          }
+        });
+        heavyObs.observe(document.documentElement, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["style", "class", "src"],
+        });
+      }
+      window.addEventListener("resize", () => {
+        stablePasses = 0;
+        schedSub();
+      });
+      let ticks = 0;
+      const iv = setInterval(() => {
+        if (!document.hidden && (!mainElRef || !mainElRef.isConnected || ticks < 6)) runSubClean();
+        ticks += 1;
+        if (ticks >= 16) {
+          clearInterval(iv);
+          setInterval(() => {
+            if (subLean && !document.hidden && (!mainElRef || !mainElRef.isConnected)) runSubClean();
+          }, 15000);
+        }
+      }, 1000);
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", startSub);
+    } else {
+      startSub();
+    }
+    return;
+  }

@@ -1,0 +1,71 @@
+# PlayCockpit 技術的透明性・非干渉ポリシー＆免責事項
+
+PlayCockpit（`play-cockpit`）は、PC アプリゲームおよびブラウザゲームを **整理・起動・表示・録画・高画質化するための非公式統合ランチャー＆プレイヤー** です。  
+ここでは、「絶対にしないこと」と「快適性・機能実現のために実際に行う技術的処理」を隠さず正確に開示します。
+
+---
+
+## 1. しないこと（禁止・非実装方針）
+
+- **DRM・認証・年齢確認の回避や改ざん**：各プラットフォームの DRM 解除、ログイン認証のバイパス、年齢確認クッキーの自動付与、環境情報の偽装は一切行いません。
+- **ゲームロジック・進行データ・プロセス内部メモリの改変**：DLL インジェクション、ゲーム側プロセスメモリの読み書き、ゲーム内の数値・WebAssembly・ネイティブコードの書き換えは行いません。
+- **本体通信ペイロードの改ざん・自動操作**：ゲームサーバーへの POST 等本体通信の改ざん・リプレイ、自動クリック／マクロ／ボット機能は持ちません。
+- **Chromium Site Isolation の無効化**：`--disable-site-isolation-trials` 等のオリジン分離無効化フラグは付与しません。
+- **未署名実行ファイルの自動ダウンロード実行**：GitHub Releases から更新案内のみを行い、アプリ自身による `.exe` 自動差し替えは行いません。
+- **認証情報・操作内容の外部収集**：ログイン情報やローカルファイルを開発者や外部へ収集・送信することはありません。
+
+---
+
+## 2. すること（技術的動作の誠実な開示）
+
+### A. PC アプリ版ゲームに対して行うこと
+- **正規起動**：
+  1. ローカル `.exe` の直接起動（ユーザー指定の引数・任意の管理者昇格）
+  2. 公式スキーム起動（`dmmgameplayer://play/<ACL|GCL>/<productId>`）
+  3. ユーザーが明示指定した外部コマンドへの引数受け渡し
+- **ローカル構成ファイル参照**：`%APPDATA%\dmmgameplayer5\dmmgame.cnf` 等を読み取り専用で参照し、登録補助にのみ使用します。
+- **プロセス監視・管理**：登録済み `.exe` の稼働検出（`CreateToolhelp32Snapshot`）、ウィンドウ位置取得・復元（`SetWindowPos`）、通常終了要求（`WM_CLOSE`）、ユーザー確認後の強制終了（`TerminateProcess`）を行います。
+- **優先度ブースト（既定 OFF・任意オプトイン）**：設定を有効にしたタイトルに限り、`OpenProcess` + `SetPriorityClass` + Power Throttling 解除を適用します（※アンチチート搭載ゲームでは OFF 推奨）。
+- **画面超解像・録画**：Windows Graphics Capture + Direct3D 11 オーバーレイおよび WASAPI ループバック録音をウィンドウの外側から適用します。
+
+### B. ブラウザゲーム（WebView2）に対して行うこと
+ゲームの進行ロジック・数値・通信ペイロードおよび認証／決済ページ（`accounts.dmm.*`, `recaptcha`, `google.com`, `challenges.cloudflare.com`, `payment` 等）には触れませんが、表示整理・省資源化・音量/FPS 制御のため、ブラウザ層で以下の制御を行います（設定で無効化可能）：
+- **DOM / CSS による表示枠整理**（`F9` → 動作と省メモリで切替可）：
+  - ゲーム枠（`#game_frame` 等）以外の外枠 DOM 非表示（`display:none`）、広告 iframe の `about:blank` 化、2 階層目フレームのスクロール抑止 CSS 注入（課金・購入確認ダイアログ検知時は自動で通常表示へ復帰）。
+- **ブラウザ層 JavaScript フック**（`F9` 設定・ゲーム別設定で切替可）：
+  - 非アクティブ継続のため、`Document.prototype.hidden` / `visibilityState` / `hasFocus` の上書きおよび `blur` / `pagehide` / `visibilitychange` の伝播抑止
+  - 個別音量・オートノーマライザーのための `AudioContext` / `AudioNode.prototype.connect` / `HTMLMediaElement.prototype.volume` ラップ
+  - フレームレート上限（15 / 30 / 60 FPS）と Multi-View FPS 計測のための `requestAnimationFrame` ラップ
+- **広告・トラッキング通信遮断**（`--no-block-ads` で無効化可）：
+  - WebView2 の `WebResourceRequested` / `Network.setBlockedURLs` により外部広告・計測ホストを遮断します。プラットフォーム自社ドメイン配下（`ad.dmm.*`, `beacon.dmm.*` 等）の追加遮断は **既定 OFF**（任意設定）です。
+
+---
+
+## 3. 外部通信先とローカル保存データ
+
+### 外部通信先一覧
+
+| 通信先 | 送信・取得する内容 | 発生するタイミング |
+| :--- | :--- | :--- |
+| ユーザーが登録したゲーム URL | 通常のゲーム画面・通信（WebView2 標準） | ゲーム起動・閲覧時 |
+| 登録ページの `og:image` / `favicon` / 詳細ページ | タイトル・アイコン画像取得（`User-Agent: PlayCockpit/0.1`、追加 Cookie なし） | ゲーム登録・再取得時 |
+| `https://api.github.com/repos/hhurt21/play-cockpit/releases/latest` | 最新版タグと Releases URL の JSON 取得のみ | 起動時（`check_updates` ON 時）または手動確認時 |
+| `https://raw.githubusercontent.com/Blinue/Magpie/<固定コミット>/src/Effects/...` | 外部シェーダー（`.hlsl`）取得＋SHA-256 照合 | `F9` でユーザーが明示的に取得操作をした時のみ |
+| Discord ローカル Named Pipe (`\\.\pipe\discord-ipc-0..9`) | 起動中ゲーム名等のステータス表示（ローカル PC 内通信） | Discord RPC を ON にした時のみ |
+| `https://discord.com/api/webhooks/...` | ユーザーが設定したアラート通知文（JSON POST） | アラート発火＋Webhook URL 設定時のみ |
+
+### ローカル保存先一覧
+
+| データ種別 | 通常時の保存先 | ポータブルモード時（`portable.flag` 配置） |
+| :--- | :--- | :--- |
+| 設定・ゲーム一覧・PC ゲーム登録・メモ・ログ・録画 | `%LOCALAPPDATA%\PlayCockpit` | `exe` と同じフォルダの `data\` |
+| ログイン Cookie（WebView2 セッション保持） | `%LOCALAPPDATA%\PlayCockpit\cookies.dpapi` | `exe` と同じフォルダの `data\cookies.dpapi` |
+
+> **DPAPI 暗号化についての補足**：`cookies.dpapi` は Windows DPAPI（現在ユーザー専用暗号化）で保護されます。配布用 `.exe` や診断レポートには含まれませんが、同一 Windows ユーザー権限で動作する別プログラムからの隔離を完全に保証するものではないため、信頼できないソフトと同一環境を共有しないでください。
+
+---
+
+## 4. 免責事項
+
+- 本ソフトウェアは [MIT License](LICENSE) のもと無保証（AS IS）で提供されます。
+- 各ゲーム・配信プラットフォーム・外部ツールの利用規約への適合性（特にアンチチート搭載ゲームでの使用、録画・スクリーンショット・外部シェーダーのライセンス順守）については、利用者ご自身の責任でご確認ください。

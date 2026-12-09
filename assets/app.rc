@@ -1,0 +1,32 @@
+// exe アイコン・マニフェスト・Windows バージョン情報リソース
+APP_ICON ICON "icon.ico"
+1 24 "app.manifest"
+
+1 VERSIONINFO
+FILEVERSION     0,1,0,0
+PRODUCTVERSION  0,1,0,0
+FILEFLAGSMASK   0x3fL
+FILEFLAGS       0x0L
+FILEOS          0x40004L
+FILETYPE        0x1L
+FILESUBTYPE     0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "041104b0"
+        BEGIN
+            VALUE "CompanyName",      "hhurt21"
+            VALUE "FileDescription",  "PlayCockpit"
+            VALUE "FileVersion",      "0.1.0.0"
+            VALUE "InternalName",     "play-cockpit"
+            VALUE "LegalCopyright",   "Copyright (c) 2026 hhurt21"
+            VALUE "OriginalFilename", "play-cockpit.exe"
+            VALUE "ProductName",      "PlayCockpit"
+            VALUE "ProductVersion",   "0.1.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0411, 1200
+    END
+END

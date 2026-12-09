@@ -1,0 +1,28 @@
+# テストとビルド（main への push、Pull Request、手動実行で動く）
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: 警告ゼロ（clippy）
+        run: cargo clippy --all-targets -- -D warnings
+      - name: テスト
+        run: cargo test --release
+      - name: 配布ファイルの大きさ（上限 3.0 MB・stable ビルドでの目安）
+        shell: pwsh
+        run: |
+          cargo build --release
+          $mb = (Get-Item target\release\play-cockpit.exe).Length / 1MB
+          Write-Output ("exe: {0:N3} MB" -f $mb)
+          if ($mb -gt 3.0) { throw "exe が大きすぎます（stable ビルドで 3.0 MB 超）" }

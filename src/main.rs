@@ -1,0 +1,10024 @@
+#![windows_subsystem = "windows"]
+#![recursion_limit = "512"]
+// 窓まわりの関数は引数が多く、COM の型は長いので、この 4 つはまとめて許す（直すと読みにくくなる）
+#![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::field_reassign_with_default, clippy::large_enum_variant)]
+
+mod audio_identity;
+mod aspect;
+mod auth;
+mod bg_worker;
+mod block;
+mod codec;
+mod config;
+mod discord;
+mod features;
+mod freeze_guard;
+mod icon_fetch;
+mod mem;
+mod memory_opt;
+mod native_host;
+mod native_ui;
+mod recorder;
+mod runtime_opt;
+mod session;
+mod shots;
+mod shader_chain;
+mod sidekit;
+mod timer;
+mod upscale;
+mod watch;
+mod window_detach;
+mod winutil;
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use tao::event::{Event, WindowEvent};
+use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
+use tao::platform::windows::WindowExtWindows;
+use tao::window::{Fullscreen, Window, WindowBuilder};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    ICoreWebView2, ICoreWebView2Environment, COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
+    COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
+};
+use wry::{WebContext, WebView};
+
+use session::{
+    calc_multiview_tiles, cdp_call, cdp_clip_frame, cdp_shot,
+    clear_dmm_shell_cache, full_bounds, nav_back, nav_forward,
+    purge_webview_memory, rect_size, set_webview_focus_emulation, set_webview_memory_low,
+    set_webview_muted, spawn_session_webview, HotkeyAction, MultiViewLayout, Session, TileRect,
+    UserEvent, ViewMode, WatchCmd, WebViewId, VK_F1, VK_F12,
+};
+
+static LAST_DPI_MILLI: AtomicU64 = AtomicU64::new(1000);
+static APP_BOOT: OnceLock<Instant> = OnceLock::new();
+static FKEY_HELD: AtomicU16 = AtomicU16::new(0);
+static LAST_FKEY_MS: [AtomicU64; 12] = [
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+    AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0),
+];
+
+static LAST_COMBO_MS: [AtomicU64; 5] = [
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+    AtomicU64::new(0),
+];
+
+fn try_accept_combo(idx: usize) -> bool {
+    let t = APP_BOOT.get_or_init(Instant::now).elapsed().as_millis() as u64 + 500;
+    let last = LAST_COMBO_MS[idx].load(Ordering::SeqCst);
+    if t.saturating_sub(last) < 250 {
+        return false;
+    }
+    LAST_COMBO_MS[idx].store(t, Ordering::SeqCst);
+    true
+}
+
+fn game_only_js() -> &'static str {
+    static JS: OnceLock<String> = OnceLock::new();
+    JS.get_or_init(|| codec::asset_str(codec::ASSET_GAME_ONLY_JS))
+}
+
+const HELP_BAR_H: f64 = 40.0;
+const HELP_BAR_MIN_H: f64 = 18.0;
+const AUTO_RELOAD_GAP: Duration = Duration::from_secs(120);
+
+const DISABLE_BG_FEATURES: &[&str] = &[
+    "msWebOOUI",
+    "msPdfOOUI",
+    "msSmartScreenProtection",
+    "CalculateNativeWinOcclusion",
+    "UseEcoQoSForBackgroundProcess",
+    "IntensiveWakeUpThrottling",
+    "QuickIntensiveWakeUpThrottlingAfterLoading",
+    "ThrottleDisplayNoneAndVisibilityHiddenCrossOriginIframes",
+    "LowPriorityIframes",
+    "AllowAggressiveThrottlingWithAudioPlayback",
+    "MemorySaverModeRenderProcess",
+    "OptInMemorySaver",
+    "FreezeWhileKeepActive",
+];
+
+const BG_UNTHROTTLE_ARGS: &str = concat!(
+    "--disk-cache-size=2147483647 ",
+    "--disable-background-timer-throttling ",
+    "--disable-renderer-backgrounding ",
+    "--disable-background-media-suspend ",
+    "--disable-ipc-flooding-protection ",
+    "--disable-hang-monitor ",
+    "--autoplay-policy=no-user-gesture-required",
+);
+
+fn bar_height(show_keybar: bool) -> f64 {
+    if show_keybar { HELP_BAR_H } else { HELP_BAR_MIN_H }
+}
+
+fn now_ms() -> u64 {
+    APP_BOOT.get_or_init(Instant::now).elapsed().as_millis() as u64 + 500
+}
+
+fn fkey_edge(vk: u32, down: bool) -> bool {
+    if !(VK_F1..=VK_F12).contains(&vk) {
+        return false;
+    }
+    let idx = (vk - VK_F1) as usize;
+    let bit = 1u16 << idx;
+    if !down {
+        FKEY_HELD.fetch_and(!bit, Ordering::SeqCst);
+        return false;
+    }
+    let prev_held = FKEY_HELD.fetch_or(bit, Ordering::SeqCst);
+    if (prev_held & bit) != 0 {
+        return false;
+    }
+    let t = now_ms();
+    let last = LAST_FKEY_MS[idx].load(Ordering::SeqCst);
+    if t.saturating_sub(last) < 180 {
+        return false;
+    }
+    LAST_FKEY_MS[idx].store(t, Ordering::SeqCst);
+    true
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BootFlags {
+    bs: (bool, bool, bool, u32),
+    split_services: bool,
+    split_renderer: bool,
+    no_cdp_watch: bool,
+    runtime_log: bool,
+    gpu_vram_offload: bool,
+    v8_heap_mb: u32,
+    disable_spare_renderer: bool,
+}
+
+impl BootFlags {
+    fn of(s: &config::Settings) -> Self {
+        BootFlags {
+            bs: (s.bs_disable_occlusion, s.bs_quic, s.bs_zero_copy, s.bs_media_cache_mb),
+            split_services: s.split_services,
+            split_renderer: s.split_renderer,
+            no_cdp_watch: s.no_cdp_watch,
+            runtime_log: s.runtime_log,
+            gpu_vram_offload: s.gpu_vram_offload,
+            v8_heap_mb: memory_opt::config::clamp_v8_heap_mb(s.memory_opt.v8_max_old_space_mb as u64),
+            disable_spare_renderer: s.memory_opt.disable_spare_renderer,
+        }
+    }
+}
+
+static PC_UPSCALE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+struct Options {
+    normal: bool,
+    block_ads: bool,
+    auto_reload: Option<u64>,
+    runtime_override: Option<bool>,
+    no_watch_override: bool,
+    boost: bool,
+    child: bool,
+    direct_game: Option<String>,
+    pc_game: Option<String>,
+    profile: Option<String>,
+    /// v1.5.0（D-02）--workspace=名前：起動したらそのワークスペースを開く
+    workspace: Option<String>,
+    /// --mute：消音で始める（F4 で解除。設定には残さない）
+    mute: bool,
+    /// --minimized：最小化（トレイに隠す設定ならトレイ）で始める
+    minimized: bool,
+}
+
+fn options() -> Options {
+    let args: Vec<String> = std::env::args().collect();
+    let runtime_override = if args.iter().any(|a| a == "--runtime") {
+        Some(true)
+    } else if args.iter().any(|a| a == "--no-runtime") {
+        Some(false)
+    } else {
+        None
+    };
+    Options {
+        normal: args.iter().any(|a| a == "--normal"),
+        block_ads: !args.iter().any(|a| a == "--no-block"),
+        auto_reload: args
+            .iter()
+            .find_map(|a| a.strip_prefix("--auto-reload="))
+            .and_then(|s| s.parse::<u64>().ok())
+            .map(|s| s.max(watch::STALL.as_secs())),
+        runtime_override,
+        no_watch_override: args.iter().any(|a| a == "--no-watch"),
+        boost: !args.iter().any(|a| a == "--no-boost"),
+        child: args.iter().any(|a| a == "--child"),
+        direct_game: args.iter().find_map(|a| a.strip_prefix("--game=").map(|s| s.to_string())),
+        pc_game: args
+            .iter()
+            .find_map(|a| a.strip_prefix("--pc-game="))
+            .map(|s| s.trim().trim_matches('"').to_string())
+            .filter(|s| !s.is_empty()),
+        profile: args
+            .iter()
+            .find_map(|a| a.strip_prefix("--profile="))
+            .and_then(config::sanitize_profile_name),
+        workspace: args
+            .iter()
+            .find_map(|a| a.strip_prefix("--workspace="))
+            .map(|s| s.trim().trim_matches('"').chars().take(60).collect::<String>())
+            .filter(|s| !s.is_empty()),
+        mute: args.iter().any(|a| a == "--mute"),
+        minimized: args.iter().any(|a| a == "--minimized"),
+    }
+}
+
+fn app_dir() -> PathBuf {
+    // v1.5.0（D-03）ポータブル：exe と同じ場所に portable.flag があれば、その横の data フォルダにすべて置く
+    if let Some(d) = winutil::portable_dir() {
+        return d;
+    }
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("PlayCockpit")
+}
+
+fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u64, any_game_keeps_bg: bool) -> String {
+    // --normal（比較用）は v0.6.0 までと同じ引数のままにする
+    // v1.1.0：別の窓の裏に隠れても止めない（Windows の隠蔽判定でのスロットリングを常に切る・既定 ON）
+    let keep_occluded = normal
+        || s.bs_disable_occlusion
+        || memory_opt::webview_flags::keep_occluded_unthrottled(s.keep_bg_active, any_game_keeps_bg);
+    let mut disable: Vec<&str> = DISABLE_BG_FEATURES
+        .iter()
+        .copied()
+        // 裏で放置周回させるゲームが無いときは、Chromium 標準の「隠れた窓を休ませる」を活かす（施策4）
+        .filter(|f| keep_occluded || *f != "CalculateNativeWinOcclusion")
+        .collect();
+    let extra = if normal { Vec::new() } else { memory_opt::webview_flags::extra_disabled_features(&s.memory_opt) };
+    for f in extra {
+        if !disable.contains(&f) {
+            disable.push(f);
+        }
+    }
+    let mut enable_feats: Vec<&str> = Vec::new();
+    let mut args = if normal {
+        format!("--disable-features={} {BG_UNTHROTTLE_ARGS}", disable.join(","))
+    } else {
+        if !s.split_services {
+            disable.push("AudioServiceOutOfProcess");
+            enable_feats.push("NetworkServiceInProcess2");
+        }
+        let mut out = format!("--disable-features={}", disable.join(","));
+        if !enable_feats.is_empty() {
+            out.push_str(&format!(" --enable-features={}", enable_feats.join(",")));
+        }
+        if s.split_renderer {
+            out.push_str(" --process-per-tab");
+        }
+        out.push(' ');
+        out.push_str(BG_UNTHROTTLE_ARGS);
+        out
+    };
+    if keep_occluded {
+        args.push_str(" --disable-backgrounding-occluded-windows");
+    }
+    if !normal {
+        if let Some(js) = memory_opt::webview_flags::js_flags_arg(&s.memory_opt) {
+            args.push(' ');
+            args.push_str(&js);
+        }
+    }
+    if !normal && s.gpu_vram_offload {
+        // AMD Windows 環境でのマルチ動画再生時に DXGI swapchain ストールを招く zero-copy は使わず、
+        // 安全な GPU ラスタライズ + D3D11 ANGLE + 動画デコード + VRAM 予算拡張のみ適用する
+        args.push_str(&format!(
+            " --enable-gpu-rasterization --enable-accelerated-2d-canvas \
+             --enable-accelerated-video-decode --ignore-gpu-blocklist --use-angle=d3d11 \
+             --force_high_performance_gpu --force-gpu-mem-available-mb={vram_budget_mb}"
+        ));
+    }
+    if !normal {
+        // v1.1.0：音声・動画のキャッシュ（OP 動画・ボイスの読み直しを減らす）／HTTP/3／zero-copy（AMD の複数動画で止まる報告があるので既定 OFF）
+        if s.bs_media_cache_mb > 0 {
+            args.push_str(&format!(" --media-cache-size={}", s.bs_media_cache_mb as u64 * 1024 * 1024));
+        }
+        if s.bs_quic {
+            args.push_str(" --enable-quic");
+        }
+        if s.bs_zero_copy {
+            args.push_str(" --enable-zero-copy");
+        }
+    }
+    // 調べ用：PLAY_COCKPIT_EXTRA_ARGS の起動引数を足す（--log-net-log など。普段は使わない）
+    if let Ok(x) = std::env::var("PLAY_COCKPIT_EXTRA_ARGS") {
+        args.push(' ');
+        args.push_str(&x);
+    }
+    if let Ok(port) = std::env::var("PLAY_COCKPIT_DEBUG_PORT") {
+        if port.parse::<u16>().is_ok() {
+            args.push_str(&format!(
+                " --remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
+            ));
+        }
+    }
+    args
+}
+
+fn fit_zoom_area(avail_w: f64, avail_h: f64, integer_scale: bool, game_w: f64, game_h: f64) -> f64 {
+    let z = (avail_w.max(120.0) / game_w.max(1.0))
+        .min(avail_h.max(100.0) / game_h.max(1.0))
+        .clamp(0.15, 4.0);
+    if integer_scale && z >= 1.0 {
+        z.floor().max(1.0)
+    } else {
+        z
+    }
+}
+
+fn fit_zoom(window: &Window, game_only: bool, integer_scale: bool, bar_h: f64, game_w: f64, game_h: f64) -> f64 {
+    if !game_only {
+        return 1.0;
+    }
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let avail_h = (size.height - bar_h).max(160.0);
+    fit_zoom_area(size.width, avail_h, integer_scale, game_w, game_h)
+}
+
+fn should_replace_title(cur: &str, id: &str, host: &str) -> bool {
+    let t = cur.trim();
+    t.is_empty() || t == id || t == host || config::is_placeholder_title(t) || config::looks_verbose_title(t)
+}
+
+fn max_game_work_area(window: &Window, bar_h: f64) -> Option<(u32, u32)> {
+    let hwnd = window.hwnd();
+    let dpi = window.scale_factor().max(0.5);
+    let (ww, wh) = winutil::monitor_work_area_logical(hwnd, dpi)?;
+    let max_w = ww.saturating_sub(24).max(640);
+    let max_h = wh.saturating_sub(bar_h.round() as u32 + 44).max(360);
+    Some((max_w, max_h))
+}
+
+fn apply_optimal_window_size(
+    window: &Window,
+    gw: u32,
+    gh: u32,
+    settings: &config::Settings,
+    is_fullscreen: bool,
+) -> Option<(u32, u32)> {
+    if is_fullscreen || window.is_maximized() || window.is_minimized() {
+        return None;
+    }
+    let bh = bar_height(settings.show_keybar);
+    let work = max_game_work_area(window, bh);
+    let (ow, oh) = config::optimal_game_resolution(gw, gh, &settings.res_target, work);
+    window.set_inner_size(LogicalSize::new(ow as f64, oh as f64 + bh));
+    Some((ow, oh))
+}
+
+fn gpu_capture_zoom(window: &Window, bar_h: f64, game_w: f64, game_h: f64) -> f64 {
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let avail_h = (size.height - bar_h).max(160.0);
+    (size.width / game_w.max(1.0)).min(avail_h / game_h.max(1.0)).clamp(0.25, 1.0)
+}
+
+fn game_origin(
+    window: &Window,
+    game_only: bool,
+    integer_scale: bool,
+    gpu_capture: bool,
+    bar_h: f64,
+    game_w: f64,
+    game_h: f64,
+) -> (f64, f64) {
+    if gpu_capture {
+        return (0.0, 0.0);
+    }
+    let z = fit_zoom(window, game_only, integer_scale, bar_h, game_w, game_h);
+    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
+    let avail_h = if game_only {
+        (size.height - bar_h).max(160.0)
+    } else {
+        size.height
+    };
+    (((size.width / z) - game_w).max(0.0) / 2.0, ((avail_h / z) - game_h).max(0.0) / 2.0)
+}
+
+fn spawn_watch_worker(log_dir: PathBuf, proxy: EventLoopProxy<UserEvent>) -> Sender<WatchCmd> {
+    let (tx, rx): (Sender<WatchCmd>, Receiver<WatchCmd>) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut watch = watch::MultiWatch::new(log_dir);
+        let mut last_tick = Instant::now();
+        let mut last_load_push = Instant::now();
+        let mut last_stalls: HashMap<usize, watch::Stall> = HashMap::new();
+        let mut last_loads: HashMap<usize, watch::LoadProgress> = HashMap::new();
+        loop {
+            let fast = watch.has_active_load() || !last_loads.is_empty();
+            let step = if fast { Duration::from_millis(120) } else { Duration::from_secs(1) };
+            let wait = step.min(Duration::from_secs(1).saturating_sub(last_tick.elapsed()));
+            match rx.recv_timeout(wait) {
+                Ok(cmd) => match cmd {
+                    WatchCmd::Cdp(sid, method, json_str) => {
+                        if let Ok(v) = serde_json::from_str::<Value>(&json_str) {
+                            watch.on_cdp(sid, method, &v);
+                        }
+                    }
+                    WatchCmd::Navigated(sid, url) => {
+                        watch.on_navigated(sid, &url);
+                        if last_stalls.remove(&sid).is_some() {
+                            let _ = proxy.send_event(UserEvent::Stalls(last_stalls.clone()));
+                        }
+                        if last_loads.remove(&sid).is_some() {
+                            let _ = proxy.send_event(UserEvent::LoadProgress(last_loads.clone()));
+                        }
+                    }
+                    WatchCmd::RemoveSession(sid) => {
+                        watch.remove_session(sid);
+                        if last_stalls.remove(&sid).is_some() {
+                            let _ = proxy.send_event(UserEvent::Stalls(last_stalls.clone()));
+                        }
+                        if last_loads.remove(&sid).is_some() {
+                            let _ = proxy.send_event(UserEvent::LoadProgress(last_loads.clone()));
+                        }
+                    }
+                    WatchCmd::NoteCpu(top) => watch.note_cpu(top),
+                    WatchCmd::Write(ev, v) => watch.write(ev, v),
+                    WatchCmd::Reload { sid, by, usage } => {
+                        watch.reload(sid, &by, usage);
+                        if last_stalls.remove(&sid).is_some() {
+                            let _ = proxy.send_event(UserEvent::Stalls(last_stalls.clone()));
+                        }
+                        if last_loads.remove(&sid).is_some() {
+                            let _ = proxy.send_event(UserEvent::LoadProgress(last_loads.clone()));
+                        }
+                    }
+                    WatchCmd::LagMark { sid, usage } => watch.lag_mark(sid, usage),
+                    WatchCmd::UsageLog(v) => watch.usage_log(v),
+                    WatchCmd::Exit(usage) => {
+                        watch.write("exit", usage);
+                        break;
+                    }
+                },
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if watch.has_active_load() || !last_loads.is_empty() {
+                if last_load_push.elapsed() >= Duration::from_millis(100) {
+                    last_load_push = Instant::now();
+                    let lp = watch.load_progress();
+                    if lp != last_loads {
+                        last_loads = lp.clone();
+                        let _ = proxy.send_event(UserEvent::LoadProgress(lp));
+                    }
+                }
+            } else {
+                last_load_push = Instant::now();
+            }
+            if last_tick.elapsed() >= Duration::from_secs(1) {
+                last_tick = Instant::now();
+                let st = watch.tick();
+                if st != last_stalls {
+                    last_stalls = st.clone();
+                    let _ = proxy.send_event(UserEvent::Stalls(st));
+                }
+            }
+        }
+    });
+    tx
+}
+
+/// 全体音量の WASAPI 側。アプリ内部モードでは自分の音声セッションを 100% に戻すだけ
+/// （以前の版が下げた値を Windows が覚えていて、他アプリの WebView2 に残っているのを直す）
+fn spawn_volume_apply(vol_pct: u8, delay_ms: u64, internal: bool) {
+    if !internal && vol_pct >= 100 {
+        return;
+    }
+    let vol = if internal { 1.0 } else { (vol_pct as f32) / 100.0 };
+    std::thread::spawn(move || {
+        if delay_ms > 0 {
+            std::thread::sleep(Duration::from_millis(delay_ms));
+        }
+        winutil::set_tree_volume(&non_iso_tree_pids(), vol);
+    });
+}
+
+fn compute_tiles(
+    window: &Window,
+    sessions: &[Session],
+    settings: &config::Settings,
+    spotlight: Option<usize>,
+    is_fullscreen: bool,
+) -> Vec<TileRect> {
+    let dpi = window.scale_factor().max(0.5);
+    let phys = window.inner_size();
+    let lw = (phys.width as f64 / dpi).round().max(320.0) as u32;
+    let lh = (phys.height as f64 / dpi).round().max(240.0) as u32;
+    let top_h = if is_fullscreen { session::MV_TOP_H_FULL } else { session::MV_TOP_H };
+    let bh = if is_fullscreen { 0 } else { bar_height(settings.show_keybar).round() as u32 };
+    // 分離ウィンドウへ移したゲームは全体管理ビューに並べない
+    let sids: Vec<usize> = sessions.iter().filter(|s| s.detached_win.is_none()).map(|s| s.sid).collect();
+    calc_multiview_tiles(lw, lh, top_h, bh, &sids, MultiViewLayout::parse(&settings.mv_layout), spotlight)
+}
+
+fn apply_mv_tile_order(sessions: &mut [Session], order: &[String]) {
+    if order.is_empty() || sessions.len() < 2 {
+        return;
+    }
+    sessions.sort_by_key(|s| {
+        let k = s.key();
+        order.iter().position(|x| x == &k).unwrap_or(usize::MAX)
+    });
+}
+
+fn swap_spotlight_in_order<T>(items: &mut [T], cur_spot_idx: usize, target_idx: usize) -> bool {
+    if cur_spot_idx < items.len() && target_idx < items.len() && cur_spot_idx != target_idx {
+        items.swap(cur_spot_idx, target_idx);
+        return true;
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_workspace(
+    name: &str,
+    window: &Window,
+    is_fullscreen: bool,
+    view_mode: ViewMode,
+    settings: &config::Settings,
+    sessions: &[Session],
+) -> features::workspace::Workspace {
+    let key_of = |sid: usize| sessions.iter().find(|s| s.sid == sid).map(|s| s.key());
+    let main_bounds = if window.is_maximized() || is_fullscreen {
+        None
+    } else {
+        window.outer_position().ok().map(|p| {
+            let sz = window.inner_size();
+            [p.x, p.y, sz.width as i32, sz.height as i32]
+        })
+    };
+    let mut volumes = std::collections::BTreeMap::new();
+    for s in sessions {
+        let k = s.key();
+        if !k.is_empty() {
+            volumes.insert(k, s.volume);
+        }
+    }
+    features::workspace::Workspace {
+        name: name.to_string(),
+        main_bounds,
+        main_maximized: window.is_maximized(),
+        view: match view_mode {
+            ViewMode::Launcher => "launcher",
+            ViewMode::Single(_) => "single",
+            ViewMode::MultiView => "multi",
+        }
+        .to_string(),
+        mv_layout: settings.mv_layout.clone(),
+        main_games: sessions.iter().filter(|s| s.detached_win.is_none() && s.entry.is_some()).map(|s| s.key()).collect(),
+        single_game: match view_mode {
+            ViewMode::Single(id) => key_of(id),
+            _ => None,
+        },
+        detached: window_detach::snapshot()
+            .iter()
+            .map(|w| features::workspace::DetachedLayout {
+                bounds: window_detach::outer_bounds(w.id).unwrap_or([100, 100, 960, 676]),
+                tabs: w.tabs.iter().filter_map(|sid| key_of(*sid)).collect(),
+                active: key_of(w.active),
+            })
+            .filter(|d| !d.tabs.is_empty())
+            .collect(),
+        volumes,
+    }
+}
+
+fn sync_memo_overlay(main_hwnd: isize, sessions: &[Session], vm: ViewMode, fsid: Option<usize>, kit: &sidekit::KitData, hidden: bool) {
+    let text = if hidden || vm == ViewMode::Launcher {
+        None
+    } else {
+        focus_target(vm, fsid, sessions)
+            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+            .and_then(|s| kit.overlay_text(&s.key()))
+    };
+    match text {
+        Some(t) => native_ui::overlay::set_memo(main_hwnd, &t, true),
+        None => native_ui::overlay::set_memo(main_hwnd, "", false),
+    }
+}
+
+fn hide_or_keep_behind(s: &Session, phys: PhysicalSize<u32>, rect: wry::Rect, sleep_bg: bool) {
+    // 録画・リプレイ対象は非表示化しない（Stage 0 保護）。Stage 2 で一時停止中のゲームは隠したまま
+    let protected = memory_opt::is_protected(s.sid);
+    if memory_opt::is_suspended(s.sid) || (sleep_bg && !protected) {
+        s.host.park_hidden(phys.width, phys.height);
+        let _ = s.webview.set_visible(false);
+        if let Some(c) = s.core.as_ref() {
+            set_webview_memory_low(c, true);
+        }
+    } else {
+        // SetIsVisible(false) や SW_HIDE を呼ぶと Chromium が requestAnimationFrame を 0fps に停止させ
+        // Unity WebGL 等が進行停止するため、透明漏れしない HWND_BOTTOM へ重ねて裏進行を維持する
+        s.host.set_rect(0, 0, phys.width, phys.height, false);
+        if runtime_opt::is_mini(s.sid) {
+            let _ = s.webview.set_bounds(rect_size(runtime_opt::MINI_W, runtime_opt::MINI_H));
+        } else {
+            let _ = s.webview.set_bounds(rect);
+        }
+        let _ = s.webview.set_visible(true);
+        if let Some(c) = s.core.as_ref() {
+            set_webview_memory_low(c, !protected && memory_opt::wants_low_memory(s.sid));
+        }
+    }
+}
+
+/// 省メモリ制御（memory_opt）へ渡す各セッションの状態
+fn memopt_views(
+    sessions: &[Session],
+    vm: ViewMode,
+    focused_sid: Option<usize>,
+    window_hidden: bool,
+    settings: &config::Settings,
+) -> Vec<memory_opt::SessionView> {
+    let focus = match vm {
+        ViewMode::Single(id) => Some(id),
+        ViewMode::MultiView => focused_sid
+            .filter(|id| sessions.iter().any(|s| s.sid == *id))
+            .or_else(|| sessions.first().map(|s| s.sid)),
+        ViewMode::Launcher => None,
+    };
+    sessions
+        .iter()
+        .map(|s| {
+            let shown = if s.detached_win.is_some() {
+                window_detach::is_shown(s.sid)
+            } else {
+                !window_hidden
+                    && match vm {
+                        ViewMode::Single(id) => id == s.sid,
+                        ViewMode::MultiView => true,
+                        ViewMode::Launcher => false,
+                    }
+            };
+            let is_focused_tile = focus == Some(s.sid);
+            let tile_fps = settings.effective_session_fps(s.entry.as_ref(), true, is_focused_tile);
+            memory_opt::SessionView {
+                sid: s.sid,
+                shown,
+                protected: memory_opt::is_protected(s.sid),
+                allow_suspend: settings.effective_allow_bg_suspend(s.entry.as_ref()),
+                // FPS を 15 以下に落としている非選択タイルだけ（動画を滑らかに見せたいタイルには当てない）
+                soft_eco: vm == ViewMode::MultiView && !is_focused_tile && (1..=15).contains(&tile_fps),
+                // 放置省電力中：音が鳴っているゲーム（動画再生中の目安）は外す
+                mini_resize: vm != ViewMode::MultiView && s.entry.as_ref().map(|g| g.runtime_opt.background_mini_resize).unwrap_or(false),
+                idle_soft: features::idle::is_active()
+                    && settings.v08.idle.apply_soft_eco_qos
+                    && !s.core.as_ref().and_then(features::alerts::is_playing_audio).unwrap_or(false),
+            }
+        })
+        .collect()
+}
+
+/// ギャラリーで見せるフォルダ（録画・リプレイ・GIF・スクショ）
+fn notify_event(
+    settings: &config::Settings,
+    kind: &str,
+    msg: &str,
+    action: Option<(String, Value)>,
+    toast_ms: u32,
+) {
+    let (_, h, _) = watch::now_local_hm();
+    let in_night = settings.night_on && features::night::in_window(h, settings.night_start, settings.night_end);
+    let quiet = sidekit::quiet();
+    let (sound, toast, webhook) = features::notify_cfg::eval_route(&settings.notify, kind, in_night, quiet);
+    if toast {
+        native_host::toast(msg, action, toast_ms.into(), false);
+    }
+    if sound {
+        features::notify_cfg::play_sound(&settings.notify.wav_path);
+    }
+    if webhook && !settings.v08.alert_webhook_url.is_empty() {
+        features::alerts::post_webhook(settings.v08.alert_webhook_url.clone(), msg.to_string());
+    }
+}
+
+fn media_dirs_for(
+    settings: &config::Settings,
+    dir: &std::path::Path,
+    clip_dir: &std::path::Path,
+    shot_dir: &std::path::Path,
+) -> Vec<features::gallery::MediaDir> {
+    let (rec, rep) = settings.recording.resolve_output_dirs(dir);
+    features::gallery::media_dirs(rec, rep, clip_dir.to_path_buf(), shot_dir.to_path_buf())
+}
+
+/// ページへ送る FPS 上限：放置省電力中は落とす（録画中・音が鳴っているゲームはそのまま）
+fn page_fps(settings: &config::Settings, s: Option<&Session>, base: u32, rec_target: Option<usize>, rec_on: bool) -> u32 {
+    let Some(s) = s else { return base };
+    if !features::idle::is_active() {
+        return base;
+    }
+    let protected = (rec_on && rec_target == Some(s.sid)) || memory_opt::is_protected(s.sid);
+    let playing = s.core.as_ref().and_then(features::alerts::is_playing_audio).unwrap_or(false);
+    features::idle::idle_fps_for(base, &settings.v08.idle, true, protected, playing)
+}
+
+/// v1.6.0（①）音を鳴らしているゲーム（sid + 1。0 = なし）
+static ACTIVE_AUDIO: AtomicUsize = AtomicUsize::new(0);
+
+/// v1.6.0（①）選んでいないゲームを下げる倍率（ダッキングが OFF・選んでいるゲームは 1.0）
+fn duck_gain(settings: &config::Settings, sid: usize) -> f64 {
+    if !settings.mute_inactive_games || settings.duck_inactive_pct == 0 {
+        return 1.0;
+    }
+    let a = ACTIVE_AUDIO.load(Ordering::Relaxed);
+    if a == 0 || a == sid + 1 {
+        1.0
+    } else {
+        settings.duck_inactive_pct as f64 / 100.0
+    }
+}
+
+/// ページへ送るゲーム別音量：ユーザーの音量 × オートノーマライザーの補正（下げるだけ）
+fn page_vol(settings: &config::Settings, s: &Session) -> f64 {
+    // 専用環境のゲームは Windows のセッション音量（iso_vol）で下げるので、ページは 1.0（二重に下げない）
+    if s.audio_root.is_some() {
+        return 1.0;
+    }
+    // アプリ内部モード：全体音量 × ゲーム別音量 × 自動補正（OS の音量ミキサーには触れない）
+    let master = if settings.master_volume_internal { settings.volume as f64 / 100.0 } else { 1.0 };
+    master * (s.volume as f64) / 100.0 * features::normalizer::shared_gain(s.sid, settings.v08.audio_normalizer_enabled) as f64 * duck_gain(settings, s.sid)
+}
+
+/// 専用環境のゲームの Windows セッション音量：全体音量 × ゲーム別音量 × 自動補正
+///（全体音量を OS 側で当てるモードでも、専用環境はまとめて当てる処理から外しているのでここで掛ける）
+fn iso_vol(settings: &config::Settings, s: &Session) -> f32 {
+    let master = settings.volume as f64 / 100.0;
+    (master * (s.volume as f64) / 100.0 * features::normalizer::shared_gain(s.sid, settings.v08.audio_normalizer_enabled) as f64 * duck_gain(settings, s.sid)) as f32
+}
+
+/// 自分と WebView2 のプロセスのうち、専用環境でないもの（全体音量をまとめて当てる相手）。
+/// 専用環境のゲームはゲーム別の音量を Windows 側で持つので、全体音量でまとめて上書きしない
+fn non_iso_tree_pids() -> Vec<u32> {
+    let iso = audio_identity::isolated_pids();
+    mem::process_tree_pids().into_iter().filter(|p| !iso.contains(p)).collect()
+}
+
+fn sync_iso_volumes(sessions: &[Session], settings: &config::Settings) {
+    for s in sessions {
+        if let Some(root) = s.audio_root {
+            // F4（全体の消音）も Windows 側の消音に出す（sndvol で消音の表示になる）
+            audio_identity::set_root_volume(root, iso_vol(settings, s), s.muted || settings.muted);
+        }
+    }
+}
+
+/// 操作の対象のゲーム：分離ウィンドウが前面ならその窓の前面タブ、単体表示ならそのゲーム、全体管理ビューなら選んでいるタイル
+fn focus_target(vm: ViewMode, fsid: Option<usize>, sess: &[Session]) -> Option<usize> {
+    if let Some(d) = window_detach::foreground_active_sid().filter(|id| sess.iter().any(|s| s.sid == *id)) {
+        return Some(d);
+    }
+    match vm {
+        ViewMode::Single(id) => Some(id),
+        ViewMode::MultiView => fsid.filter(|id| sess.iter().any(|s| s.sid == *id)).or_else(|| sess.first().map(|s| s.sid)),
+        ViewMode::Launcher => None,
+    }
+}
+
+// ---- v1.3.0 専ブラ機能のつなぎ ----
+
+/// サイドパネルの中身（表示中のゲーム・タイマー・デイリー・スタミナ・周回・通信）
+fn panel_json(sessions: &[Session], vm: ViewMode, fsid: Option<usize>, timers: &timer::TimerStore, kit: &sidekit::KitData, settings: &config::Settings) -> Value {
+    let cur = focus_target(vm, fsid, sessions).and_then(|id| sessions.iter().find(|s| s.sid == id));
+    json!({
+        "timers": timers.to_json(timer::now_unix_i64()),
+        "kit": kit.panel_value(&sidekit::local_now()),
+        "cur": cur.and_then(|s| s.entry.as_ref()).map(|e| json!({ "key": e.key(), "name": e.name })).unwrap_or(Value::Null),
+        "net": watch::net_snapshot(),
+        "quiet": sidekit::quiet(),
+        "dnd_manual": settings.kit.dnd_manual,
+        "pre_notify": settings.kit.pre_notify,
+        "tour": settings.kit.tour,
+    })
+}
+
+fn push_panel(sessions: &[Session], vm: ViewMode, fsid: Option<usize>, timers: &timer::TimerStore, kit: &sidekit::KitData, settings: &config::Settings) {
+    if native_host::side_panel_visible() {
+        native_host::side_panel_update(panel_json(sessions, vm, fsid, timers, kit, settings));
+    }
+}
+
+/// #9：そのゲームの窓（分離していればその窓）を点滅させ、全体管理ビューのタイルを 3 秒赤くする
+fn alert_flash(sessions: &[Session], sid: Option<usize>) {
+    let hwnd = sid
+        .and_then(|id| sessions.iter().find(|s| s.sid == id))
+        .and_then(|s| s.detached_win)
+        .and_then(window_detach::info)
+        .map(|i| i.hwnd)
+        .unwrap_or_else(native_host::main_hwnd);
+    native_host::flash_window(hwnd);
+    if let Some(id) = sid {
+        sidekit::flash(id);
+    }
+}
+
+/// #27：同期フォルダへ写す（裏で）。終わったら件数を知らせる
+fn run_mirror(dir: &std::path::Path, mirror_dir: &str, proxy: &EventLoopProxy<UserEvent>) {
+    let (a, b, px) = (dir.to_path_buf(), std::path::PathBuf::from(mirror_dir), proxy.clone());
+    bg_worker::run(move || {
+        let n = sidekit::mirror(&a, &b);
+        let _ = px.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "mirror_done", "n": n }).to_string() });
+    });
+}
+
+/// #10：縦横比の固定（単体表示のメインと、分離ウィンドウ）
+fn apply_aspect(window: &Window, sessions: &[Session], settings: &config::Settings, vm: ViewMode, is_fullscreen: bool) {
+    let lock = settings.kit.aspect_lock;
+    let bar = |dpi: f64| native_host::bar_px(bar_height(settings.show_keybar), dpi);
+    let main = match vm {
+        ViewMode::Single(sid) if lock && !is_fullscreen && !window.is_maximized() => sessions
+            .iter()
+            .find(|s| s.sid == sid && s.detached_win.is_none() && s.on_game_host)
+            .map(|s| (s.cur_w, s.cur_h, bar(window.scale_factor()))),
+        _ => None,
+    };
+    aspect::set(window.hwnd(), main);
+    for w in window_detach::snapshot() {
+        let r = if lock && !w.fullscreen { sessions.iter().find(|s| s.sid == w.active && s.on_game_host).map(|s| (s.cur_w, s.cur_h, bar(w.dpi))) } else { None };
+        aspect::set(w.hwnd, r);
+    }
+}
+
+/// #29：コマンドパレットの中身
+fn palette_commands(games: &[config::GameEntry], sessions: &[Session]) -> Vec<Value> {
+    let mut v: Vec<Value> = Vec::new();
+    for s in sessions {
+        v.push(json!({ "label": format!("🎮 {} に切り替え", s.label()), "msg": { "t": "launcher_switch_session", "sid": s.sid } }));
+    }
+    for g in games {
+        if !sessions.iter().any(|s| s.key() == g.key()) {
+            v.push(json!({ "label": format!("▶ {} を起動", g.name), "msg": { "t": "launcher_play", "id": g.id, "host": g.host, "new_window": false, "in_window": true } }));
+        }
+    }
+    let fixed: [(&str, &str, &str, Value); 24] = [
+        ("📋 サイドパネルを開く／閉じる", "kit_set", "panel_toggle", json!(true)),
+        ("🖥️ 全体管理ビュー（Ctrl+M）", "mv_toggle", "", Value::Null),
+        ("🔊 音量ミキサー", "open_mixer", "", Value::Null),
+        ("🔒 誤爆防止ロック（表示中のゲーム・Ctrl+Shift+X）", "input_lock", "", Value::Null),
+        ("✂ 範囲を切り抜いて拡大表示（もう一度でやめる）", "crop_toggle", "", Value::Null),
+        ("⚙ 設定（F9）", "key", "vk", json!(0x78)),
+        ("🏠 ランチャー（F7）", "key", "vk", json!(0x76)),
+        ("🔄 読み直す（F5）", "key", "vk", json!(0x74)),
+        ("🔇 消音／解除（F4）", "key", "vk", json!(0x73)),
+        ("📸 撮影（F10）", "key", "vk", json!(0x79)),
+        ("⛶ 全画面（F11）", "key", "vk", json!(0x7A)),
+        ("🔕 通知のおやすみ／解除", "kit_set", "dnd_toggle", json!(true)),
+        ("🔁 周回 ＋1（Ctrl+Shift+L）", "lap_hotkey", "", Value::Null),
+        ("📐 縦横比の固定／解除", "kit_set", "aspect_toggle", json!(true)),
+        ("🪟 窓を小さく（50%）", "scale", "value", json!("0.5")),
+        ("🪟 窓を 75%", "scale", "value", json!("0.75")),
+        ("🪟 窓を等倍（100%）", "scale", "value", json!("1")),
+        ("↙ 分離ウィンドウを全部戻す（Ctrl+Shift+M）", "redock_all", "", Value::Null),
+        ("◫ 分離ウィンドウを左右に並べる", "detach_arrange", "layout", json!("h")),
+        ("⊟ 分離ウィンドウを上下に並べる", "detach_arrange", "layout", json!("v")),
+        ("⊞ 分離ウィンドウを 4 分割で並べる", "detach_arrange", "layout", json!("4")),
+        ("🔖 しおりを打つ（Ctrl+Shift+J・録画とリプレイ用）", "mark", "", Value::Null),
+        ("🧹 メモリを解放", "mem_purge", "", Value::Null),
+        ("☁ 同期フォルダへ今すぐ写す", "mirror_now", "", Value::Null),
+    ];
+    for (label, t, k, val) in fixed {
+        let mut msg = json!({ "t": t });
+        if !k.is_empty() {
+            msg[k] = val;
+        }
+        v.push(json!({ "label": label, "msg": msg }));
+    }
+    v
+}
+
+/// 分離ウィンドウの中のゲームを配置する（前面タブは全面、他のタブは裏で動かし続けるか休ませる）
+fn layout_detached_windows(sessions: &[Session], settings: &config::Settings) {
+    for w in window_detach::snapshot() {
+        let phys = w.inner;
+        if phys.width == 0 || phys.height == 0 {
+            continue;
+        }
+        let rect = rect_size(phys.width, phys.height);
+        for sid in &w.tabs {
+            let Some(s) = sessions.iter().find(|s| s.sid == *sid) else { continue };
+            if *sid == w.active && !w.minimized {
+                memory_opt::on_session_shown(s, phys);
+                s.host.show_active(phys.width, phys.height);
+                let _ = s.webview.set_bounds(rect);
+                let _ = s.webview.set_visible(true);
+                if let Some(c) = s.core.as_ref() {
+                    set_webview_memory_low(c, false);
+                }
+            } else {
+                hide_or_keep_behind(s, phys, rect, settings.bg_low_memory);
+            }
+        }
+        let name = sessions.iter().find(|s| s.sid == w.active).map(|s| s.label()).unwrap_or_default();
+        let extra = if w.tabs.len() >= 2 { format!("（タブ {} 件）", w.tabs.len()) } else { String::new() };
+        window_detach::set_title(w.id, &format!("{name}{extra} - PlayCockpit 分離ウィンドウ"));
+    }
+}
+
+fn tabs_compact(settings: &config::Settings, n: usize) -> bool {
+    n <= 1 && !settings.window_detach.show_tab_bar_single
+}
+
+/// 分離ウィンドウの前面タブへ、拡大率・キーバー（タブ）などの表示設定を送る
+#[allow(clippy::too_many_arguments)]
+fn sync_detached_views(
+    sessions: &[Session],
+    settings: &config::Settings,
+    rec: &recorder::RecorderUiState,
+    rec_min_fps: u32,
+    color_json: &Value,
+    clip_rec_on: bool,
+    menu_open: bool,
+    help_open: bool,
+) {
+    let bh = bar_height(settings.show_keybar);
+    native_host::prune_detached(&window_detach::snapshot().iter().map(|w| w.hwnd).collect::<Vec<_>>());
+    for w in window_detach::snapshot() {
+        let Some(s) = sessions.iter().find(|s| s.sid == w.active) else { continue };
+        let entry = s.entry.as_ref();
+        let is_dmm = entry.map(|g| g.is_dmm()).unwrap_or(true);
+        let dpi = w.dpi.max(0.5);
+        let f = if is_dmm && s.on_game_host && s.game_only {
+            runtime_opt::raster_factor(entry.map(|g| &g.runtime_opt), settings.effective_force_dpi_1x(entry), 1)
+        } else {
+            1.0
+        };
+        let ratio = s.sync_rasterization(f, dpi).max(0.25);
+        let lw = w.inner.width as f64 / dpi;
+        let lh = w.inner.height as f64 / dpi;
+        let gw = s.cur_w.max(320) as f64;
+        let gh = s.cur_h.max(240) as f64;
+        let eff_int = settings.effective_integer_scale(entry);
+        let z = if is_dmm && s.on_game_host && s.game_only { fit_zoom_area(lw, (lh - bh).max(160.0), eff_int, gw, gh) } else { 1.0 };
+        let (cfg_gw, cfg_gh) = match entry {
+            Some(g) if g.width >= 320 && g.height >= 240 => (g.width, g.height),
+            _ => (0, 0),
+        };
+        let rec_here = rec.target_sid == Some(s.sid);
+        let base_fps = settings.effective_session_fps_with_recording(entry, false, true, if rec_here { rec_min_fps } else { 0 });
+        let tabs: Vec<Value> = w
+            .tabs
+            .iter()
+            .filter_map(|sid| sessions.iter().find(|x| x.sid == *sid))
+            .map(|x| json!({ "sid": x.sid, "name": x.label() }))
+            .collect();
+        let payload = json!({
+            "hide_outer_dom": settings.hide_outer_dom,
+            "no_clip_path": settings.no_clip_path,
+            "strip_outer_iframes": settings.strip_outer_iframes,
+            "keep_bg_active": settings.effective_keep_bg_active(entry),
+            "gpu_vram_offload": settings.gpu_vram_offload,
+            "fps_limit": page_fps(settings, Some(s), base_fps, rec.target_sid, rec.is_recording || rec.replay_active),
+            "session_vol": page_vol(settings, s),
+            "css_filter": settings.effective_css_filter(entry),
+            "bar_color": settings.bar_color,
+            "gpu_capture": false,
+            "fps_report": settings.freeze_guard.draw_hang_detect_enabled,
+            "multi_view": false,
+            "mv_fullscreen": false,
+            "zoom": 1.0 / ratio,
+            "scale": z * ratio,
+            "scale_x": z * ratio,
+            "scale_y": z * ratio,
+            "bar_h": bh,
+            "game_w": cfg_gw,
+            "game_h": cfg_gh,
+            "offset_x": s.cur_ox,
+            "offset_y": s.cur_oy,
+            "external_game": !is_dmm,
+            "ext_id": entry.map(|g| g.id.as_str()).unwrap_or(""),
+            "ext_host": entry.map(|g| g.host.as_str()).unwrap_or(""),
+            "unregistered_game": s.unregistered_game,
+            "disabled_fkeys": settings.disabled_fkeys,
+            "color": color_json,
+            "bar_state": {
+                "show_keybar": settings.show_keybar,
+                "help": help_open,
+                "full_dmm": s.on_game_host && !s.game_only,
+                "pin": settings.always_on_top,
+                "muted": settings.muted || features::idle::start_muted(),
+                "quality": settings.effective_quality_modified(entry),
+                "launcher": false,
+                "multi_view": false,
+                "mv_fullscreen": false,
+                "clip_rec": clip_rec_on,
+                "rec_active": rec.is_recording && rec_here,
+                "rec_elapsed": rec.elapsed_secs,
+                "rec_limit": rec.limit_secs,
+                "rec_codec": rec.codec_badge,
+                "rec_fps": rec.fps,
+                "replay_active": rec.replay_active && rec_here,
+                "replay_paused": rec.replay_paused,
+                "replay_secs": rec.replay_buffered_secs,
+                "replay_mb": rec.replay_memory_mb,
+                "replay_target_secs": settings.recording.replay_buffer.effective_secs(),
+                "running_count": tabs.len(),
+                "sessions": tabs,
+                "active_sid": s.sid,
+                "menu": menu_open,
+                "fullscreen": w.fullscreen,
+                "pip": w.pip.is_some(),
+                "gpu_follow": settings.gpu_follow_detached,
+                "pip_opacity": w.pip.map(|p| p.opacity).unwrap_or(100),
+                "pip_through": w.pip.map(|p| p.click_through).unwrap_or(false),
+                "detached": true,
+                "detached_compact": tabs_compact(settings, w.tabs.len()),
+            },
+        })
+        .to_string();
+        if let Ok(pv) = serde_json::from_str::<Value>(&payload) {
+            native_host::detached_bar(w.hwnd, s.sid, &pv["bar_state"], settings.disabled_fkeys, native_host::bar_px(bh, dpi));
+        }
+        let mut last = s.last_applied_perf.borrow_mut();
+        if *last != payload {
+            let _ = s.webview.evaluate_script(&format!("window.__apPerf && window.__apPerf({payload})"));
+            *last = payload;
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout_views(
+    window: &Window,
+    launcher_host: &Option<winutil::ChildHost>,
+    launcher_wv: &Option<native_host::LauncherUi>,
+    sessions: &[Session],
+    settings: &config::Settings,
+    vm: ViewMode,
+    spotlight: Option<usize>,
+    menu_open: bool,
+    help_open: bool,
+    is_fullscreen: bool,
+) {
+    let phys = window.inner_size();
+    let rect = full_bounds(window);
+    let dpi = window.scale_factor().max(0.5);
+    // 分離ウィンドウのゲームはその窓の中で配置する（layout_detached_windows）
+
+    match vm {
+        ViewMode::Launcher => {
+            for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
+                hide_or_keep_behind(s, phys, rect, settings.bg_low_memory);
+            }
+            if let Some(lh) = launcher_host.as_ref() {
+                lh.show_active(phys.width, phys.height);
+            }
+            if let Some(lwv) = launcher_wv.as_ref() {
+                let _ = lwv.set_bounds(rect);
+                let _ = lwv.set_visible(true);
+                let _ = lwv.focus();
+            }
+            session::GAME_ONLY.store(true, Ordering::Relaxed);
+        }
+        ViewMode::Single(sid) => {
+            if let Some(lh) = launcher_host.as_ref() {
+                lh.park_hidden(phys.width, phys.height);
+            }
+            if let Some(lwv) = launcher_wv.as_ref() {
+                let _ = lwv.set_visible(false);
+            }
+            for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
+                if s.sid != sid {
+                    hide_or_keep_behind(s, phys, rect, settings.bg_low_memory);
+                }
+            }
+            if let Some(s) = sessions.iter().find(|s| s.sid == sid && s.detached_win.is_none()) {
+                memory_opt::on_session_shown(s, phys);
+                s.host.show_active(phys.width, phys.height);
+                let _ = s.webview.set_bounds(rect);
+                let _ = s.webview.set_visible(true);
+                let _ = s.webview.focus();
+                if let Some(c) = s.core.as_ref() {
+                    set_webview_memory_low(c, false);
+                }
+                session::GAME_ONLY.store(s.game_only, Ordering::Relaxed);
+            }
+        }
+        ViewMode::MultiView => {
+            let overlay_modal = false;
+            let _ = (menu_open, help_open);
+            if overlay_modal || sessions.is_empty() {
+                for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
+                    hide_or_keep_behind(s, phys, rect, settings.bg_low_memory);
+                }
+                if let Some(lh) = launcher_host.as_ref() {
+                    lh.show_active(phys.width, phys.height);
+                }
+                if let Some(lwv) = launcher_wv.as_ref() {
+                    let _ = lwv.set_bounds(rect);
+                    let _ = lwv.set_visible(true);
+                }
+            } else {
+                if let Some(lh) = launcher_host.as_ref() {
+                    lh.set_rect(0, 0, phys.width, phys.height, false);
+                }
+                if let Some(lwv) = launcher_wv.as_ref() {
+                    let _ = lwv.set_bounds(rect);
+                    let _ = lwv.set_visible(true);
+                }
+                let tiles = compute_tiles(window, sessions, settings, spotlight, is_fullscreen);
+                for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
+                    if let Some(t) = tiles.iter().find(|t| t.sid == s.sid) {
+                        memory_opt::on_session_shown(s, phys);
+                        let px = (t.x as f64 * dpi).round() as i32;
+                        let py = (t.game_y() as f64 * dpi).round() as i32;
+                        let pw = ((t.w as f64) * dpi).round().max(64.0) as u32;
+                        let ph = ((t.game_h() as f64) * dpi).round().max(64.0) as u32;
+                        s.host.set_rect(px, py, pw, ph, true);
+                        let _ = s.webview.set_bounds(rect_size(pw, ph));
+                        let _ = s.webview.set_visible(true);
+                        if let Some(c) = s.core.as_ref() {
+                            set_webview_memory_low(c, false);
+                        }
+                    }
+                }
+            }
+            session::GAME_ONLY.store(true, Ordering::Relaxed);
+        }
+    }
+    native_host::layout_main();
+}
+
+/// 音量ミキサーの中身（全体・ゲーム別・自動補正）
+fn mixer_json(sessions: &[Session], settings: &config::Settings) -> Value {
+    let norm = settings.v08.audio_normalizer_enabled;
+    json!({
+        "volume": settings.volume,
+        "muted": settings.muted,
+        "mute_inactive_games": settings.mute_inactive_games,
+        "tile_watch": settings.tile_watch,
+        "normalizer": norm,
+        "games": sessions.iter().map(|s| json!({
+            "sid": s.sid,
+            "name": s.label(),
+            "volume": s.volume,
+            "muted": s.muted,
+            "gain": features::normalizer::shared_gain(s.sid, norm),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn close_modals(
+    _launcher_wv: &Option<native_host::LauncherUi>,
+    sessions: &[Session],
+    vm: ViewMode,
+    menu_open: &mut bool,
+    help_open: &mut bool,
+) {
+    if *menu_open || *help_open {
+        let prev_wv = match vm {
+            ViewMode::Single(id) => sessions.iter().find(|s| s.sid == id).map(|s| &s.webview),
+            ViewMode::Launcher | ViewMode::MultiView => None,
+        };
+        if let Some(_wv) = prev_wv {
+            { native_host::help(false); native_host::menu(&json!({ "open": false })); };
+        }
+        *menu_open = false;
+        *help_open = false;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn switch_view(
+    window: &Window,
+    launcher_host: &Option<winutil::ChildHost>,
+    launcher_wv: &Option<native_host::LauncherUi>,
+    sessions: &[Session],
+    settings: &config::Settings,
+    view_mode: &mut ViewMode,
+    focused_sid: &mut Option<usize>,
+    last_single_sid: &mut Option<usize>,
+    spotlight_sid: Option<usize>,
+    menu_open: &mut bool,
+    help_open: &mut bool,
+    is_fullscreen: bool,
+    next_mode: ViewMode,
+) {
+    close_modals(launcher_wv, sessions, *view_mode, menu_open, help_open);
+    *view_mode = next_mode;
+    if let ViewMode::Single(id) = next_mode {
+        *last_single_sid = Some(id);
+        *focused_sid = Some(id);
+    } else if next_mode == ViewMode::MultiView
+        && focused_sid.map(|id| !sessions.iter().any(|s| s.sid == id)).unwrap_or(true) {
+            *focused_sid = sessions.first().map(|s| s.sid);
+        }
+    layout_views(
+        window,
+        launcher_host,
+        launcher_wv,
+        sessions,
+        settings,
+        *view_mode,
+        spotlight_sid,
+        *menu_open,
+        *help_open,
+        is_fullscreen,
+    );
+    if *view_mode == ViewMode::Launcher && window_detach::foreground_win().is_none() {
+        native_host::loading_hud_hide();
+    }
+}
+
+fn aggregate_load_progress<'a>(iter: impl Iterator<Item = &'a watch::LoadProgress>) -> Option<watch::LoadProgress> {
+    let mut active_any = false;
+    let mut sum_done = 0u32;
+    let mut sum_total = 0u32;
+    let mut sum_active = 0u32;
+    let mut max_longest = 0u32;
+    let mut min_idle_active = u32::MAX;
+    let mut sum_loaded_kb = 0u32;
+    let mut sum_expected_kb = 0u32;
+    let mut max_seq = 0u32;
+    let mut any = false;
+    for p in iter {
+        any = true;
+        sum_done = sum_done.saturating_add(p.done);
+        sum_total = sum_total.saturating_add(p.total);
+        sum_active = sum_active.saturating_add(p.active);
+        max_longest = max_longest.max(p.longest_secs);
+        sum_loaded_kb = sum_loaded_kb.saturating_add(p.loaded_kb);
+        sum_expected_kb = sum_expected_kb.saturating_add(p.expected_kb);
+        max_seq = max_seq.wrapping_add(p.seq);
+        if p.active > 0 {
+            active_any = true;
+            min_idle_active = min_idle_active.min(p.idle_secs);
+        }
+    }
+    if !any {
+        return None;
+    }
+    Some(watch::LoadProgress {
+        done: sum_done,
+        total: sum_total.max(sum_done),
+        active: sum_active,
+        longest_secs: max_longest,
+        idle_secs: if active_any { min_idle_active } else { 0 },
+        loaded_kb: sum_loaded_kb,
+        expected_kb: sum_expected_kb,
+        finished_ms: if active_any { 0 } else { 1 },
+        seq: max_seq,
+    })
+}
+
+fn refresh_loading_hud(
+    main_hwnd: isize,
+    view_mode: ViewMode,
+    sessions: &[Session],
+    loads: &HashMap<usize, watch::LoadProgress>,
+    settings: &config::Settings,
+    hidden: bool,
+) {
+    if hidden || !settings.show_loading_gauge {
+        native_host::loading_hud_hide();
+        return;
+    }
+    if let Some(dw) = window_detach::foreground_win().and_then(window_detach::info) {
+        if dw.visible && !dw.minimized {
+            native_host::loading_hud(dw.hwnd, loads.get(&dw.active).copied());
+            return;
+        }
+    }
+    match view_mode {
+        ViewMode::Launcher => native_host::loading_hud_hide(),
+        ViewMode::Single(sid) => native_host::loading_hud(main_hwnd, loads.get(&sid).copied()),
+        ViewMode::MultiView => {
+            let agg = aggregate_load_progress(
+                sessions
+                    .iter()
+                    .filter(|s| !window_detach::is_shown(s.sid))
+                    .filter_map(|s| loads.get(&s.sid)),
+            );
+            native_host::loading_hud(main_hwnd, agg);
+        }
+    }
+}
+
+fn main() -> wry::Result<()> {
+    let opt = options();
+    let dir = app_dir();
+    let profile_name = opt.profile.clone();
+    let (webview_dir, auth_path) = if let Some(ref p) = profile_name {
+        let pdir = dir.join("profiles").join(p);
+        (pdir.join("WebView2"), pdir.join("cookies.dpapi"))
+    } else {
+        (dir.join("WebView2"), auth::shared_auth_path())
+    };
+    let log_dir = dir.join("logs");
+    winutil::install_crash_log(&log_dir);
+    // 音量ミキサー（EarTrumpet / sndvol）に「Microsoft Edge WebView2」ではなくこのアプリの名前とアイコンで出す
+    audio_identity::start();
+    // v1.3.0 #6：ファイルの書き込みを UI スレッドから外す
+    bg_worker::start();
+    let shot_dir = dir.join("shots");
+    let clip_dir = dir.join("clips");
+
+    if !opt.child {
+        let clean_dir = log_dir.clone();
+        std::thread::spawn(move || {
+            let _ = watch::cleanup_old_logs(&clean_dir, 90);
+        });
+    }
+
+    // v1.5.0（F-11）初回起動：settings.json がまだ無い
+    let first_run = !dir.join("settings.json").exists();
+    let mut settings = config::Settings::load(&dir);
+    let mut first_run_msg: Option<String> = None;
+    let mut cli_applied = false;
+    features::idle::set_start_muted(opt.mute);
+    if first_run && !opt.child {
+        let gpu = upscale::detect_primary_gpu();
+        let (mode, label) = runtime_opt::initial_gpu_mode(gpu.as_ref().map(|g| g.1));
+        settings.gpu_upscale = mode.to_string();
+        settings.save(&dir);
+        first_run_msg = Some(format!(
+            "PC に合わせて初期設定にしました：{label}{}。F9 の「画質・表示・音声」でいつでも変えられます",
+            gpu.map(|(n, v)| format!("（{n}・VRAM {} GB）", (v + 512) / 1024)).unwrap_or_default()
+        ));
+    }
+    shots::SHOT_BY_GAME.store(settings.shot_by_game, Ordering::Relaxed);
+    let mut games = config::load_games(&dir);
+    let mut groups = config::load_groups(&dir);
+    let mut pc_store = features::pc_games::PcStore::load(&dir);
+    let mut pc_running: HashMap<String, features::pc_games::RunningPcGame> = HashMap::new();
+    let mut pc_rec_id: Option<String> = None;
+    let mut pc_upscale_id: Option<String> = None;
+    let mut pc_dirty = false;
+    let mut pc_save_tick: u32 = 0;
+    let mut timers = timer::TimerStore::load(&dir);
+    // v1.3.0 専ブラ機能（デイリー・スタミナ・周回）
+    let mut kit = sidekit::KitData::load(&dir);
+    features::marks::load(&dir);
+    window_detach::snap::set_enabled(settings.snap_detached);
+    features::hotkeys::set_active(&settings.hotkeys);
+    features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
+    sidekit::apply_cfg(&settings.kit);
+    let mut kit_tick: u32 = 0;
+    if settings.clear_cache_next_boot && !opt.child {
+        winutil::clear_webview_cache(&webview_dir);
+        settings.clear_cache_next_boot = false;
+        settings.save(&dir);
+    }
+    if settings.clear_storage_next_boot && !opt.child {
+        winutil::clear_webview_storage(&webview_dir, &dir.join("udf_isolated"));
+        settings.clear_storage_next_boot = false;
+        settings.save(&dir);
+    }
+
+    let boot_flags = BootFlags::of(&settings);
+    let effective_cdp = !opt.no_watch_override && !settings.no_cdp_watch;
+    let effective_runtime = opt.runtime_override.unwrap_or(settings.runtime_log);
+    let mut auto_reload_secs = opt.auto_reload.unwrap_or(settings.auto_reload_secs);
+    let disabled_fkeys = Arc::new(AtomicU16::new(settings.disabled_fkeys));
+
+    let event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
+    let proxy = event_loop.create_proxy();
+    // sndvol などで専用環境のゲームの音量・消音が変えられたら、アプリのつまみと消音ボタンへ戻す
+    {
+        let px = std::sync::Mutex::new(proxy.clone());
+        audio_identity::on_external_change(move |root, vol, mute| {
+            if let Ok(p) = px.lock() {
+                let _ = p.send_event(UserEvent::Ipc {
+                    from: WebViewId::Launcher,
+                    body: json!({ "t": "iso_volume_ext", "root": root, "vol": vol, "mute": mute }).to_string(),
+                });
+            }
+        });
+    }
+
+    let initial_entry: Option<config::GameEntry> = opt.direct_game.as_ref().and_then(|dg| {
+        if let Some(parsed) = config::parse_any_game_input(dg, config::HOST_FANZA) {
+            if let Some(found) = games.iter().find(|g| g.id == parsed.id && g.host == parsed.host).cloned() {
+                return Some(found);
+            }
+            let (w, ht, ox) = if parsed.custom_url.is_empty() {
+                config::known_game_metrics(&parsed.id)
+            } else {
+                (0, 0, 0)
+            };
+            let label = if parsed.custom_url.is_empty() { parsed.id.clone() } else { parsed.host.clone() };
+            let mut e = config::GameEntry::new_basic(parsed.id, label, parsed.host, w, ht, ox);
+            e.custom_url = parsed.custom_url;
+            Some(e)
+        } else {
+            games.iter().find(|g| g.id.eq_ignore_ascii_case(dg)).cloned()
+        }
+    });
+
+    let bh_init = bar_height(settings.show_keybar);
+    let (init_w, init_h) = if opt.child {
+        if let Some(g) = initial_entry.as_ref() {
+            if let (Some(cw), Some(ch)) = (g.child_w, g.child_h) {
+                (cw.clamp(480, 3840), ch.clamp(320, 2160))
+            } else {
+                let (gw, gh) = g.effective_size();
+                let (ow, oh) = if settings.auto_optimal_res {
+                    config::optimal_game_resolution(gw, gh, &settings.res_target, None)
+                } else {
+                    (gw, gh)
+                };
+                (ow, oh + bh_init.round() as u32)
+            }
+        } else {
+            (config::DEFAULT_GAME_W, config::DEFAULT_GAME_H + bh_init.round() as u32)
+        }
+    } else {
+        (
+            settings.win_w.filter(|&w| (640..=3840).contains(&w)).unwrap_or(1280),
+            settings.win_h.filter(|&h| (480..=2160).contains(&h)).unwrap_or(756),
+        )
+    };
+
+    let window = WindowBuilder::new()
+        .with_title("PlayCockpit")
+        .with_inner_size(LogicalSize::new(init_w as f64, init_h as f64))
+        .with_always_on_top(settings.always_on_top)
+        .build(&event_loop)
+        .expect("ウィンドウを作れませんでした");
+
+    let main_hwnd = window.hwnd();
+    winutil::prepare_parent_window(main_hwnd);
+    freeze_guard::wake::install(main_hwnd, proxy.clone());
+    winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, false);
+
+    let child_stem = initial_entry.as_ref().map(|g| g.safe_icon_stem());
+    if !opt.child && profile_name.is_none() {
+        winutil::save_launcher_hwnd(&dir, main_hwnd);
+    }
+    if !opt.child {
+        if let (Some(x), Some(y)) = (settings.win_x, settings.win_y) {
+            if winutil::is_pos_on_screen(x, y, init_w as i32, init_h as i32) {
+                window.set_outer_position(PhysicalPosition::new(x, y));
+            }
+        }
+        if settings.win_maximized {
+            window.set_maximized(true);
+        }
+    } else {
+        if let Some(stem) = child_stem.as_deref() {
+            winutil::save_child_hwnd(&dir, stem, main_hwnd);
+        }
+        let restored_pos = initial_entry
+            .as_ref()
+            .and_then(|g| match (g.child_x, g.child_y) {
+                (Some(x), Some(y)) if winutil::is_pos_on_screen(x, y, init_w as i32, init_h as i32) => {
+                    window.set_outer_position(PhysicalPosition::new(x, y));
+                    Some(())
+                }
+                _ => None,
+            })
+            .is_some();
+        let has_saved_size = initial_entry
+            .as_ref()
+            .map(|g| g.child_w.is_some() && g.child_h.is_some())
+            .unwrap_or(false);
+        if !restored_pos && !has_saved_size && settings.auto_optimal_res {
+            let (gw, gh) = initial_entry
+                .as_ref()
+                .map(|g| g.effective_size())
+                .unwrap_or((config::DEFAULT_GAME_W, config::DEFAULT_GAME_H));
+            let _ = apply_optimal_window_size(&window, gw, gh, &settings, false);
+        }
+    }
+
+    let gpu_info = upscale::detect_primary_gpu();
+    let (gpu_name, gpu_vram_mb) = gpu_info.clone().unwrap_or_default();
+    let vram_budget_mb = upscale::compute_vram_budget_mb(gpu_vram_mb);
+    let mut web_context = WebContext::new(Some(webview_dir.clone()));
+    // v1.0 8章③⑤：GPU プロセスを分けたゲームごとの WebView2 環境（ゲーム ID → 環境）
+    let mut isolated_envs: HashMap<String, (WebContext, Option<ICoreWebView2Environment>)> = HashMap::new();
+    let any_game_keeps_bg = games.iter().any(|g| g.keep_bg_active == Some(true));
+    let args = browser_args(opt.normal, &settings, vram_budget_mb, any_game_keeps_bg);
+    let watch_tx = spawn_watch_worker(log_dir.clone(), proxy.clone());
+
+    let mut launcher_host: Option<winutil::ChildHost> = None;
+    let mut launcher_wv: Option<native_host::LauncherUi> = None;
+    let mut shared_env: Option<ICoreWebView2Environment> = None;
+    if !opt.child {
+        let phys = window.inner_size();
+        let lhost = winutil::ChildHost::new(main_hwnd, phys.width, phys.height);
+        lhost.show_active(phys.width, phys.height);
+        // v1.0：ランチャーは Direct2D のネイティブ面。起動直後の WebView2 は 0 プロセス
+        launcher_wv = Some(native_host::init(main_hwnd, lhost.0, proxy.clone()));
+        native_host::set_loading_hud_pos(settings.loading_hud_pos);
+        launcher_host = Some(lhost);
+        // v1.3.0：前回サイドパネルを開いたまま終えていたら開き直す（中身は 2 秒ごとの見回りで入る）
+        if settings.kit.panel_open {
+            native_host::side_panel(true, settings.kit.panel_bounds, Value::Null);
+        }
+    }
+
+    let mut sessions: Vec<Session> = Vec::new();
+    let mut next_sid: usize = 1;
+    let mut view_mode = ViewMode::Launcher;
+    let mut focused_sid: Option<usize> = None;
+    let mut last_single_sid: Option<usize> = None;
+    let mut spotlight_sid: Option<usize> = None;
+
+    if let Some(entry) = initial_entry {
+        let url = entry.url();
+        let sid = next_sid;
+        next_sid += 1;
+        let sess = spawn_session_webview(
+            &window,
+            &mut web_context,
+            &mut shared_env,
+            &args,
+            &settings,
+            &auth_path,
+            sid,
+            &url,
+            Some(entry),
+            &proxy,
+            &watch_tx,
+            disabled_fkeys.clone(),
+            fkey_edge,
+            bh_init,
+            game_only_js(),
+            opt.block_ads,
+            effective_cdp,
+            effective_runtime,
+            settings.muted, &mut isolated_envs, &dir,
+        )?;
+        sessions.push(sess);
+        view_mode = ViewMode::Single(sid);
+        focused_sid = Some(sid);
+        last_single_sid = Some(sid);
+        let phys = window.inner_size();
+        if let Some(lh) = launcher_host.as_ref() {
+            lh.park_hidden(phys.width, phys.height);
+        }
+        if let Some(lwv) = launcher_wv.as_ref() {
+            let _ = lwv.set_visible(false);
+        }
+    }
+
+    if !opt.child && settings.auto_restore_last_session && sessions.is_empty() {
+        if let Some(ws) = features::workspace::load_last_session(&dir).filter(|w| !w.all_games().is_empty()) {
+            let _ = ws;
+            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "restore_last_session" }).to_string() });
+        }
+    }
+    if !opt.child && settings.check_updates {
+        let upd_proxy = proxy.clone();
+        std::thread::spawn(move || {
+            if let Some((tag, url)) = icon_fetch::check_latest_github_release(env!("CARGO_PKG_VERSION")) {
+                let _ = upd_proxy.send_event(UserEvent::UpdateAvailable { tag, url });
+            }
+        });
+    }
+
+    let key_proxy = proxy.clone();
+    let df_poll = disabled_fkeys.clone();
+    std::thread::spawn(move || {
+        let mut prev_ctab = false;
+        let mut prev_cstab = false;
+        let mut prev_cm = false;
+        let mut prev_sf5 = false;
+        let mut prev_cf10 = false;
+        let mut prev_sf10 = false;
+        let mut prev_af10 = false;
+        let mut prev_csf10 = false;
+        let mut prev_aleft = false;
+        let mut prev_aright = false;
+        let mut prev_csb = false;
+        let mut prev_cst = false;
+        let mut prev_alt_digits = 0u16;
+        let mut prev_csm = false;
+        let mut prev_ck = false;
+        let mut prev_csl = false;
+        let mut prev_csx = false;
+        let mut prev_csj = false;
+        // v1.6.0（⑨）Alt を押し始めた時刻とルーペを出しているか
+        let mut alt_since: Option<Instant> = None;
+        let mut loupe_shown = false;
+        loop {
+            let (csb, cst) = winutil::poll_global_hotkeys();
+            if csb && !prev_csb {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::BossKey));
+            }
+            if cst && !prev_cst {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleClickThrough));
+            }
+            prev_csb = csb;
+            prev_cst = cst;
+
+            let Some(poll) = winutil::poll_foreground_keys(main_hwnd, df_poll.load(Ordering::Relaxed)) else {
+                if FKEY_HELD.load(Ordering::Relaxed) != 0 {
+                    FKEY_HELD.store(0, Ordering::SeqCst);
+                }
+                prev_ctab = false;
+                prev_cstab = false;
+                prev_cm = false;
+                prev_sf5 = false;
+                prev_cf10 = false;
+                prev_sf10 = false;
+                prev_af10 = false;
+                prev_csf10 = false;
+                prev_aleft = false;
+                prev_aright = false;
+                prev_alt_digits = 0;
+                alt_since = None;
+                if loupe_shown {
+                    loupe_shown = false;
+                    let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::Loupe(false)));
+                }
+                std::thread::sleep(Duration::from_millis(120));
+                continue;
+            };
+            let prev = FKEY_HELD.load(Ordering::SeqCst);
+            let released = prev & !poll.fkeys;
+            if released != 0 {
+                FKEY_HELD.fetch_and(!released, Ordering::SeqCst);
+            }
+            for i in 0..12u32 {
+                if (poll.fkeys & (1 << i)) != 0 {
+                    let vk = VK_F1 + i;
+                    if fkey_edge(vk, true) && key_proxy.send_event(UserEvent::Key(vk)).is_err() {
+                        return;
+                    }
+                }
+            }
+            if poll.shift_f5 && !prev_sf5 {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::HardReload));
+            }
+            if poll.ctrl_f10 && !prev_cf10 {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleClipRec));
+            }
+            if poll.shift_f10 && !prev_sf10 {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleVideoRec));
+            }
+            if poll.alt_f10 && !prev_af10 {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::SaveReplay));
+            }
+            if poll.ctrl_shift_f10 && !prev_csf10 {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleReplayBuffer));
+            }
+            if poll.alt_left && !prev_aleft {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::NavBack));
+            }
+            if poll.alt_right && !prev_aright {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::NavForward));
+            }
+            if poll.ctrl_tab && !prev_ctab {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::CycleNext));
+            }
+            if poll.ctrl_shift_tab && !prev_cstab {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::CyclePrev));
+            }
+            if poll.ctrl_m && !prev_cm {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleMultiView));
+            }
+            if poll.ctrl_shift_m && !prev_csm {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::RedockAll));
+            }
+            prev_csm = poll.ctrl_shift_m;
+            if poll.ctrl_k && !prev_ck {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::Palette));
+            }
+            if poll.ctrl_shift_l && !prev_csl {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::LapAdd));
+            }
+            if poll.ctrl_shift_x && !prev_csx {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::InputLock));
+            }
+            prev_csx = poll.ctrl_shift_x;
+            if poll.ctrl_shift_j && !prev_csj {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::Mark));
+            }
+            prev_csj = poll.ctrl_shift_j;
+            // Alt だけを 0.4 秒押し続けたらルーペ、離したら消す（ほかのキーと一緒なら出さない）
+            if poll.alt_only {
+                let t0 = *alt_since.get_or_insert_with(Instant::now);
+                if !loupe_shown && t0.elapsed() >= Duration::from_millis(400) {
+                    loupe_shown = true;
+                    let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::Loupe(true)));
+                }
+            } else {
+                alt_since = None;
+                if loupe_shown {
+                    loupe_shown = false;
+                    let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::Loupe(false)));
+                }
+            }
+            prev_ck = poll.ctrl_k;
+            prev_csl = poll.ctrl_shift_l;
+            let new_digits = poll.alt_digits & !prev_alt_digits;
+            for d in 0..9usize {
+                if (new_digits & (1 << d)) != 0 {
+                    let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::JumpIndex(d)));
+                }
+            }
+            prev_ctab = poll.ctrl_tab;
+            prev_cstab = poll.ctrl_shift_tab;
+            prev_cm = poll.ctrl_m;
+            prev_sf5 = poll.shift_f5;
+            prev_cf10 = poll.ctrl_f10;
+            prev_sf10 = poll.shift_f10;
+            prev_af10 = poll.alt_f10;
+            prev_csf10 = poll.ctrl_shift_f10;
+            prev_aleft = poll.alt_left;
+            prev_aright = poll.alt_right;
+            prev_alt_digits = poll.alt_digits;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+
+    let tray_proxy = proxy.clone();
+    let tray = winutil::Tray::spawn(move |act| {
+        let _ = tray_proxy.send_event(UserEvent::Tray(act));
+    });
+
+    tray.set_always(settings.tray_always);
+    let discord_rpc = discord::DiscordRpc::spawn(settings.discord_rpc, settings.discord_app_id.clone());
+
+    let ov_proxy = proxy.clone();
+    let upscaler = upscale::Upscaler::spawn(window.hwnd(), move |ev| {
+        let _ = ov_proxy.send_event(UserEvent::Overlay(ev));
+    });
+
+    let rec_proxy = proxy.clone();
+    let mut recorder = recorder::RecordingController::spawn(
+        dir.clone(),
+        upscaler.frame_tap(),
+        settings.muted,
+        move |ev| {
+            let _ = rec_proxy.send_event(UserEvent::Recorder(ev));
+        },
+    );
+    // v1.0 個別録画：メインの録画機が使用中のとき、タイルの「● 録画」でゲームごとに録画機を足す（同時に何本でも）
+    let mut solo_recs: HashMap<usize, (Instant, recorder::RecordingController)> = HashMap::new();
+    let rec_ui_title = recorder.ui_state_arc();
+    let rec_ui_launcher = recorder.ui_state_arc();
+    let rec_ui_sync = recorder.ui_state_arc();
+    let rec_ui_menu = recorder.ui_state_arc();
+    let rec_caps_menu = recorder.caps_arc();
+    if settings.recording.ffmpeg_path.is_some() {
+        let px = proxy.clone();
+        recorder.probe_async(settings.recording.ffmpeg_path.clone(), move |c| {
+            let _ = px.send_event(UserEvent::Recorder(recorder::RecorderEvent::CapabilitiesUpdated(c)));
+        });
+    }
+
+    let usage_proxy = proxy.clone();
+    let do_boost = opt.boost;
+    std::thread::spawn(move || {
+        let mut sampler = mem::Sampler::new(do_boost);
+        loop {
+            let u = sampler.measure();
+            if usage_proxy.send_event(UserEvent::Usage(u)).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    });
+
+    let tick_proxy = proxy.clone();
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_secs(2));
+        if tick_proxy.send_event(UserEvent::Tick).is_err() {
+            break;
+        }
+    });
+
+    spawn_volume_apply(settings.volume, 1200, settings.master_volume_internal);
+
+    let is_child_window = opt.child;
+    let mut menu_open = false;
+    let mut help_open = false;
+    let mut is_focused = true;
+    let mut is_fullscreen = false;
+    let mut hidden_in_tray = false;
+    let mut click_through = false;
+    let mut boss_hidden = false;
+    let mut play_stats = features::playstats::PlayStats::load(&dir);
+    let mut stats_mem_tick: u32 = 0;
+    let mut yield_state = features::fs_yield::YieldState::default();
+    let mut gpu_runtime_paused = false;
+
+    let mut notice: Option<(String, Instant)> = None;
+    let mut session_stalls: HashMap<usize, watch::Stall> = HashMap::new();
+    let mut session_loads: HashMap<usize, watch::LoadProgress> = HashMap::new();
+    let mut last_auto_reload: Option<Instant> = None;
+    let mut last_auth_save = Instant::now();
+    let mut last_mem_gc = Instant::now();
+    let mut gc_session_cursor: usize = 0;
+    let mut last_mem_limit_gc: Option<Instant> = None;
+    let mut last_mem_alert: Option<Instant> = None;
+    let mut mem_alert_shown = false;
+    let mut last_usage: Option<mem::Usage> = None;
+    let mut last_proc_count: usize = 0;
+    let mut usage_tick: u32 = 0;
+    let mut playtime_dirty = false;
+    let mut playtime_tick: u32 = 0;
+    let mut crash_count: u32 = 0;
+    let mut last_crash_summary = String::new();
+    let mut last_cache_mb: Option<u64> = None;
+    let mut last_burst_summary: Value = json!({ "count": 0 });
+    let mut last_rpc_state: Option<(bool, String, String, String)> = None;
+    let mut latest_release: Option<(String, String)> = None;
+
+    // v0.8 分離ウィンドウのドラッグ中の行き先表示（前回送った値）
+    let mut last_drag_hint: &'static str = "";
+    // v1.0 7章
+    let mut hang_watch = freeze_guard::HangWatch::default();
+    let mut last_preventive: Option<Instant> = None;
+    // v0.8.5〜v0.9.0 の追加機能の状態
+    let app_started = Instant::now();
+    let mut idle_state = features::idle::IdleState::default();
+    let mut cold_state = features::cold_reload::ColdReloadState::default();
+    let mut cold_queue: Vec<usize> = Vec::new();
+    let mut alert_color: HashMap<(usize, usize), features::alerts::ColorWatch> = HashMap::new();
+    let mut still_watch: HashMap<usize, features::still::StillWatch> = HashMap::new();
+    let mut alert_audio: HashMap<(usize, usize), features::alerts::AudioWatch> = HashMap::new();
+    let mut hud_stats: HashMap<usize, features::hud::TileStat> = HashMap::new();
+    let mut workspaces = features::workspace::load(&dir);
+    let mut feature_tick: u64 = 0;
+    // v1.6.0（②）GPU の重さの見張り（⑤）時間差で読み直すゲームの列
+    let mut adaptive = features::adaptive::Adaptive::default();
+    let mut stagger_queue: Vec<usize> = Vec::new();
+    let mut bench: Option<features::bench::BenchRun> =
+        features::bench::parse_arg(&std::env::args().collect::<Vec<_>>()).map(features::bench::BenchRun::new);
+    let bench_orig_new_window = settings.launch_new_window;
+    if bench.is_some() {
+        // ベンチマーク中はすべて同じ窓（全体管理ビュー）に並べる。終わったら元の設定に戻してから閉じる
+        settings.launch_new_window = false;
+        let bp = proxy.clone();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            if bp.send_event(UserEvent::Feature(features::FeatureEvent::BenchTick)).is_err() {
+                break;
+            }
+        });
+    }
+    let clip_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut clip_prefix = String::new();
+    let mut clip_frames: Vec<(u32, u32, Vec<u8>)> = Vec::new();
+    let mut clip_in_flight = false;
+
+    let quality_label = |s: &config::Settings| -> &'static str {
+        match s.gpu_upscale.as_str() {
+            "anime4k_cnn" => "AI超解像 (CNN x2)",
+            "anime4k" => "Anime4K Pro",
+            "fsr1" => "FSR 1.0",
+            "cas" => "文字・UIくっきり",
+            _ => match s.css_filter.as_str() {
+                "pixelated" => "ドット絵くっきり",
+                _ => "標準",
+            },
+        }
+    };
+
+    let active_sid_of = |vm: ViewMode| -> Option<usize> {
+        match vm {
+            ViewMode::Single(id) => Some(id),
+            _ => None,
+        }
+    };
+
+    let target_sid_for_focus = focus_target;
+
+    let rec_ui_mute = recorder.ui_state_arc();
+    let apply_effective_mute = move |sessions: &[Session],
+                                settings: &config::Settings,
+                                is_focused: bool,
+                                boss_hidden: bool,
+                                vm: ViewMode,
+                                fsid: Option<usize>| {
+        let global_bg = boss_hidden || features::idle::yield_muted() || features::idle::start_muted() || settings.muted || (settings.auto_mute_bg && !is_focused);
+        let active_audio_sid = window_detach::foreground_active_sid().or(match vm {
+            ViewMode::Single(id) => Some(id),
+            ViewMode::MultiView => fsid.filter(|id| sessions.iter().any(|s| s.sid == *id)).or_else(|| sessions.first().map(|s| s.sid)),
+            ViewMode::Launcher => None,
+        });
+        let rec_target = rec_ui_mute.lock().ok().and_then(|g| (g.is_recording || g.replay_active).then_some(g.target_sid).flatten());
+        let new_active = active_audio_sid.map(|x| x + 1).unwrap_or(0);
+        let duck_changed = ACTIVE_AUDIO.swap(new_active, Ordering::Relaxed) != new_active;
+        if duck_changed && settings.duck_inactive_pct > 0 {
+            sync_iso_volumes(sessions, settings);
+            for s in sessions {
+                let _ = s.webview.evaluate_script(&format!("window.__apPerf && window.__apPerf({{session_vol:{}}})", page_vol(settings, s)));
+            }
+        }
+        for s in sessions {
+            if let Some(c) = s.core.as_ref() {
+                let inactive_mute = settings.mute_inactive_games && settings.duck_inactive_pct == 0 && active_audio_sid != Some(s.sid);
+                // v1.0 8章④：ゲーム別音量 0 もエンジン側で消音。録画中のゲームは消音しない（無音録画を防ぐ）
+                set_webview_muted(
+                    c,
+                    runtime_opt::engine_mute(&settings.runtime_opt, global_bg || s.muted || inactive_mute, s.volume, rec_target == Some(s.sid)),
+                );
+            }
+        }
+    };
+
+    let sync_recorder_mute = |rec: &recorder::RecordingController,
+                              sessions: &[Session],
+                              settings: &config::Settings,
+                              is_focused: bool,
+                              boss_hidden: bool,
+                              vm: ViewMode,
+                              fsid: Option<usize>| {
+        let global_bg = boss_hidden || settings.muted || (settings.auto_mute_bg && !is_focused);
+        let rec_sid = rec.ui_state().target_sid;
+        let sess_muted = rec_sid
+            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+            .map(|s| {
+                let active_audio_sid = match vm {
+                    ViewMode::Single(id) => Some(id),
+                    ViewMode::MultiView => fsid.filter(|id| sessions.iter().any(|x| x.sid == *id)).or_else(|| sessions.first().map(|x| x.sid)),
+                    ViewMode::Launcher => None,
+                };
+                s.muted || (settings.mute_inactive_games && settings.duck_inactive_pct == 0 && active_audio_sid != Some(s.sid))
+            })
+            .unwrap_or(false);
+        rec.set_muted(global_bg || sess_muted);
+    };
+
+    let last_title = std::cell::RefCell::new(String::new());
+    let profile_title = profile_name.clone();
+    let clip_flag_title = clip_active.clone();
+    let refresh_title = move |window: &Window,
+                              sessions: &[Session],
+                              vm: ViewMode,
+                              fsid: Option<usize>,
+                              settings: &config::Settings,
+                              last_usage: &Option<mem::Usage>,
+                              stalls: &HashMap<usize, watch::Stall>,
+                              notice: &Option<(String, Instant)>| {
+        let cur_sess = target_sid_for_focus(vm, fsid, sessions).and_then(|id| sessions.iter().find(|s| s.sid == id));
+        let mut parts: Vec<String> = Vec::new();
+        if let Some((msg, until)) = notice {
+            if Instant::now() < *until {
+                parts.push(msg.clone());
+            }
+        }
+        if let Some(st) = cur_sess.and_then(|s| stalls.get(&s.sid)).or_else(|| stalls.values().next()) {
+            parts.push(format!("【固まり？】通信 {} 件が {} 秒返ってきません → F5 で読直", st.count, st.secs));
+        }
+        let head = match vm {
+            ViewMode::MultiView => format!(
+                "全体管理ビュー ({} 件起動中) - PlayCockpit [{}]",
+                sessions.len(),
+                settings.preset_label()
+            ),
+            ViewMode::Single(_) => match cur_sess {
+                Some(s) => format!("{} - PlayCockpit [{}]", s.label(), settings.preset_label()),
+                None => format!("PlayCockpit [{}]", settings.preset_label()),
+            },
+            ViewMode::Launcher => {
+                if sessions.is_empty() {
+                    format!("PlayCockpit [{}]", settings.preset_label())
+                } else {
+                    format!("PlayCockpit [起動中 {} 件] [{}]", sessions.len(), settings.preset_label())
+                }
+            }
+        };
+        parts.push(head);
+        if let Some(ref p) = profile_title {
+            parts.push(format!("[{p}]"));
+        }
+        if clip_flag_title.load(Ordering::Relaxed) {
+            parts.push("[GIF]".into());
+        }
+        if let Ok(ru) = rec_ui_title.lock() {
+            if ru.is_recording {
+                parts.push(format!("[●REC {:02}:{:02}]", ru.elapsed_secs / 60, ru.elapsed_secs % 60));
+            } else if ru.replay_active {
+                parts.push(format!("[↺{}s]", ru.replay_buffered_secs));
+            }
+        }
+        if settings.muted {
+            parts.push("[消音]".into());
+        }
+        if let Some(u) = last_usage {
+            if u.vram_used_mb > 0 {
+                parts.push(format!("メモリ {} MB / VRAM {} MB / {} プロセス / CPU {:.0}%", u.private_mb, u.vram_used_mb, u.processes, u.cpu_percent));
+            } else {
+                parts.push(format!("メモリ {} MB / {} プロセス / CPU {:.0}%", u.private_mb, u.processes, u.cpu_percent));
+            }
+        }
+        parts.push("F1 キー一覧・F7 ランチャー・Ctrl+M 全体管理".into());
+        let title = parts.join(" | ");
+        let mut prev = last_title.borrow_mut();
+        if *prev != title {
+            window.set_title(&title);
+            *prev = title;
+        }
+    };
+
+    let dir_for_launcher = dir.clone();
+    let profile_for_launcher = profile_name.clone();
+    let push_launcher = move |window: &Window,
+                              launcher_wv: &Option<native_host::LauncherUi>,
+                              games: &[config::GameEntry],
+                              groups: &[config::GameGroup],
+                              sessions: &[Session],
+                              settings: &config::Settings,
+                              vm: ViewMode,
+                              fsid: Option<usize>,
+                              spotlight: Option<usize>,
+                              is_fullscreen: bool,
+                              stalls: &HashMap<usize, watch::Stall>,
+                              latest_release: &Option<(String, String)>| {
+        let Some(_lwv) = launcher_wv.as_ref() else {
+            return;
+        };
+        let running: Vec<Value> = sessions
+            .iter()
+            .map(|s| {
+                json!({
+                    "sid": s.sid,
+                    "key": s.key(),
+                    "name": s.label(),
+                    "id": s.entry.as_ref().map(|g| g.id.as_str()).unwrap_or(""),
+                    "host": s.entry.as_ref().map(|g| g.host.as_str()).unwrap_or(""),
+                    "muted": s.muted,
+                    "volume": s.volume,
+                    "stalled": stalls.contains_key(&s.sid),
+                    "detached": s.detached_win.is_some(),
+                })
+            })
+            .collect();
+        let rec_snap = rec_ui_launcher.lock().map(|g| g.clone()).unwrap_or_default();
+        let mv_on = vm == ViewMode::MultiView;
+        let tiles_json: Vec<Value> = if mv_on {
+            compute_tiles(window, sessions, settings, spotlight, is_fullscreen)
+                .into_iter()
+                .map(|t| {
+                    let s = sessions.iter().find(|x| x.sid == t.sid);
+                    let mut v = t.to_json();
+                    if let Some(m) = v.as_object_mut() {
+                        m.insert("name".into(), json!(s.map(|x| x.label()).unwrap_or_default()));
+                        m.insert("muted".into(), json!(s.map(|x| x.muted).unwrap_or(false)));
+                        m.insert("volume".into(), json!(s.map(|x| x.volume).unwrap_or(100)));
+                        m.insert("fps".into(), json!(s.map(|x| x.last_fps).unwrap_or(0)));
+                        m.insert("stalled".into(), json!(stalls.contains_key(&t.sid)));
+                        m.insert("flash".into(), json!(sidekit::flashing(t.sid)));
+                        m.insert("still".into(), json!(features::still::is_still(t.sid)));
+                        m.insert("focused".into(), json!(fsid == Some(t.sid)));
+                        if let Some(s) = sessions.iter().find(|s| s.sid == t.sid) {
+                            m.insert("locked".into(), json!(winutil::is_input_locked(s.host.0)));
+                        }
+                        m.insert("recording".into(), json!((rec_snap.is_recording && rec_snap.target_sid == Some(t.sid)) || recorder::is_solo_recording(t.sid)));
+                    }
+                    v
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let rel_json = latest_release
+            .as_ref()
+            .map(|(tag, url)| json!({ "tag": tag, "url": url }))
+            .unwrap_or(Value::Null);
+        let payload = json!({
+            "games": games.iter().map(|g| g.to_launcher_json(&dir_for_launcher, &settings.res_target)).collect::<Vec<_>>(),
+            "groups": groups.iter().map(config::GameGroup::to_json).collect::<Vec<_>>(),
+            "catalog": config::catalog_json(&dir_for_launcher),
+            "running": running,
+            "multi_view": mv_on,
+            "mv_fullscreen": mv_on && is_fullscreen,
+            "mv_layout": settings.mv_layout,
+            "mv_inactive_fps": settings.mv_inactive_fps,
+            "tiles": tiles_json,
+            "keep_bg_active": settings.keep_bg_active,
+            "gpu_fps_limit": settings.gpu_fps_limit,
+            "mute_inactive_games": settings.mute_inactive_games,
+            "tile_watch": settings.tile_watch,
+            "global_muted": settings.muted,
+            "rec_full": rec_snap.is_recording && rec_snap.target_sid.is_none(),
+            "rec_full_elapsed": rec_snap.elapsed_secs,
+            "sort_mode": settings.sort_mode,
+            "last_game_key": settings.last_game_key,
+            "last_session_count": features::workspace::last_session_count(&dir_for_launcher),
+            "launch_new_window": settings.launch_new_window,
+            "profile_name": profile_for_launcher.as_deref().unwrap_or(""),
+            "preset_label": settings.preset_label(),
+            "quality_label": quality_label(settings),
+            "res_target": settings.res_target,
+            "res_target_label": config::res_target_label(&settings.res_target),
+            "app_version": env!("CARGO_PKG_VERSION"),
+            "latest_release": rel_json,
+            "global_quality": {
+                "gpu_upscale": settings.gpu_upscale,
+                "gpu_sharpness": settings.gpu_sharpness,
+                "css_filter": settings.css_filter,
+                "integer_scale": settings.integer_scale,
+            },
+        });
+        native_host::launcher_data(payload);
+    };
+
+    let launcher_last_zoom = std::cell::Cell::new(-1.0f64);
+    let launcher_last_perf = std::cell::RefCell::new(String::new());
+    let clip_flag_sync = clip_active.clone();
+    let shaders_dir_sync = dir.join("shaders");
+    let sync_display = move |window: &Window,
+                             _launcher_wv: &Option<native_host::LauncherUi>,
+                             sessions: &[Session],
+                             vm: ViewMode,
+                             fsid: Option<usize>,
+                             spotlight: Option<usize>,
+                             upscaler: &upscale::Upscaler,
+                             settings: &config::Settings,
+                             menu_open: bool,
+                             help_open: bool,
+                             is_fullscreen: bool,
+                             hidden_in_tray: bool,
+                             is_focused: bool,
+                             gpu_runtime_paused: bool| {
+        let bh = bar_height(settings.show_keybar);
+        let dpi = window.scale_factor();
+        LAST_DPI_MILLI.store((dpi.max(0.5) * 1000.0).round() as u64, Ordering::Relaxed);
+        upscale::set_deband(settings.deband);
+        upscale::set_hdr_fix(settings.hdr_gain, settings.hdr_gamma);
+        winutil::refresh_input_locks();
+        // 外部シェーダー（Magpie 形式 .hlsl）：選んだファイルを超解像スレッドへ
+        for (slot, name) in [
+            (shader_chain::SLOT_PRE, &settings.external_shader_pre),
+            (shader_chain::SLOT_MAIN, &settings.external_shader),
+            (shader_chain::SLOT_DOWN, &settings.external_shader_down),
+        ] {
+            shader_chain::set_wanted(
+                slot,
+                &if name.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}{}", shaders_dir_sync.join(name).to_string_lossy(), if settings.ext_fp16 || (settings.adaptive_fp16 && features::adaptive::active()) { "|fp16" } else { "" })
+                },
+            );
+        }
+        // 施策1：ゲーム画面だけ描画倍率 1.0 で描く（ログイン画面など DMM の全体表示中は OS の倍率のまま）
+        // v1.0.2：ゲーム別の描画の細かさ（SSAA は全体管理ビューで 2 本以上・VRAM 80% 超えのとき自動で戻す）
+        let shown_tiles = if vm == ViewMode::MultiView { sessions.iter().filter(|s| s.detached_win.is_none()).count() } else { 1 };
+        for s in sessions {
+            let on_game = s.on_game_host && s.game_only && s.entry.as_ref().map(|g| g.is_dmm()).unwrap_or(true);
+            let tiles = if s.detached_win.is_some() { 1 } else { shown_tiles };
+            let f = if on_game {
+                runtime_opt::raster_factor(s.entry.as_ref().map(|g| &g.runtime_opt), settings.effective_force_dpi_1x(s.entry.as_ref()), tiles)
+            } else {
+                1.0
+            };
+            s.sync_rasterization(f, if s.detached_win.is_some() { s.detached_win.and_then(window_detach::info).map(|w| w.dpi).unwrap_or(dpi) } else { dpi });
+        }
+        let mv_fs = vm == ViewMode::MultiView && is_fullscreen;
+        let clip_rec_on = clip_flag_sync.load(Ordering::Relaxed);
+        let rec_ui_now = rec_ui_sync.lock().map(|g| g.clone()).unwrap_or_default();
+        let rec_min_fps = if settings.recording.override_game_fps_limit
+            && (rec_ui_now.is_recording || rec_ui_now.replay_active)
+        {
+            settings.recording.effective_fps()
+        } else {
+            0
+        };
+
+        let bar_sessions: Vec<Value> = sessions
+            .iter()
+            .map(|s| json!({ "sid": s.sid, "name": s.label() }))
+            .collect();
+        let active_bar_sid = target_sid_for_focus(vm, fsid, sessions);
+
+        let color_json = json!({
+            "b": settings.color_brightness,
+            "c": settings.color_contrast,
+            "s": settings.color_saturation,
+            "w": settings.color_warmth,
+        });
+        let color_vec = [
+            (settings.color_brightness as f32) / 100.0,
+            (settings.color_contrast as f32) / 100.0,
+            (settings.color_saturation as f32) / 100.0,
+            (settings.color_warmth as f32) / 100.0,
+        ];
+
+        let cur_sess = active_sid_of(vm).and_then(|id| sessions.iter().find(|s| s.sid == id));
+        let on_launcher = vm == ViewMode::Launcher || vm == ViewMode::MultiView;
+        let on_game_host = cur_sess.map(|s| s.on_game_host).unwrap_or(false);
+        let game_only = cur_sess.map(|s| s.game_only).unwrap_or(true);
+        let active_entry = cur_sess.and_then(|s| s.entry.as_ref());
+        let is_dmm = active_entry.map(|g| g.is_dmm()).unwrap_or(true);
+        let cur_w = cur_sess.map(|s| s.cur_w).unwrap_or(config::DEFAULT_GAME_W);
+        let cur_h = cur_sess.map(|s| s.cur_h).unwrap_or(config::DEFAULT_GAME_H);
+        let cur_ox = cur_sess.map(|s| s.cur_ox).unwrap_or(0);
+        let cur_oy = cur_sess.map(|s| s.cur_oy).unwrap_or(0);
+        let unreg = cur_sess.map(|s| s.unregistered_game).unwrap_or(false);
+
+        let eff_gpu_str = settings.effective_gpu_upscale(active_entry);
+        let eff_sharp = settings.effective_gpu_sharpness(active_entry);
+        let eff_css = settings.effective_css_filter(active_entry);
+        let eff_int = settings.effective_integer_scale(active_entry);
+
+        let gpu_mode = upscale::GpuMode::parse(eff_gpu_str);
+        let _ = (menu_open, help_open);
+        let minimized = hidden_in_tray || window.is_minimized();
+        // v1.1.1 止める理由を 1 つに決めて超解像へ渡す（F9 の状態欄とキーバーの札に出す）
+        let block_reason = if gpu_mode == upscale::GpuMode::Off {
+            upscale::R_OFF
+        } else if vm == ViewMode::Launcher {
+            upscale::R_LAUNCHER
+        } else if vm == ViewMode::MultiView {
+            upscale::R_MV_GRID
+        } else if gpu_runtime_paused {
+            upscale::R_PAUSED
+        } else if features::idle::yielding() {
+            upscale::R_YIELD
+        } else if minimized {
+            upscale::R_HIDDEN
+        } else if !on_game_host || !is_dmm {
+            upscale::R_DMM_PAGE
+        } else if !game_only {
+            upscale::R_F2_FULL
+        } else {
+            0
+        };
+        let single_gpu_allowed = block_reason == 0;
+
+        let mv_tiles = if vm == ViewMode::MultiView {
+            compute_tiles(window, sessions, settings, spotlight, is_fullscreen)
+        } else {
+            Vec::new()
+        };
+        let spot_tile = if vm == ViewMode::MultiView
+            && settings.mv_layout == "spotlight"
+            && settings.gpu_mv_spotlight
+            && !gpu_runtime_paused
+            && !minimized
+        {
+            mv_tiles.iter().find(|t| t.spotlight).copied()
+        } else {
+            None
+        };
+        let spot_sess = spot_tile.and_then(|t| sessions.iter().find(|s| s.sid == t.sid));
+
+        if let (Some(t), Some(ss)) = (spot_tile, spot_sess) {
+            let s_entry = ss.entry.as_ref();
+            let s_is_dmm = s_entry.map(|g| g.is_dmm()).unwrap_or(true);
+            let smode = upscale::GpuMode::parse(settings.effective_gpu_upscale(s_entry));
+            let s_ok = smode != upscale::GpuMode::Off && ss.on_game_host && ss.game_only && s_is_dmm;
+            upscale::set_block_reason(if !ss.on_game_host { upscale::R_DMM_PAGE } else if !ss.game_only { upscale::R_F2_FULL } else { 0 });
+            let sgw = ss.cur_w.max(320) as f64;
+            let sgh = ss.cur_h.max(240) as f64;
+            let sint = settings.effective_integer_scale(s_entry);
+            let gz = fit_zoom_area(t.w as f64, t.game_h() as f64, sint, sgw, sgh).clamp(0.25, 1.0);
+            let rx = (t.x as f64 * dpi).round() as i32;
+            let ry = (t.game_y() as f64 * dpi).round() as i32;
+            let rw = ((t.w as f64) * dpi).round().max(64.0) as i32;
+            let rh = ((t.game_h() as f64) * dpi).round().max(64.0) as i32;
+            upscaler.configure(
+                smode,
+                settings.effective_gpu_sharpness(s_entry),
+                settings.gpu_compare,
+                s_ok,
+                ss.cur_w,
+                ss.cur_h,
+                (sgw * gz * dpi).round() as f32,
+                (sgh * gz * dpi).round() as f32,
+                gz,
+                sint,
+                false,
+                0,
+                Some((rx, ry, rw, rh)),
+                settings.effective_session_fps_with_recording(
+                    s_entry,
+                    true,
+                    active_bar_sid == Some(ss.sid),
+                    if rec_ui_now.target_sid == Some(ss.sid) { rec_min_fps } else { 0 },
+                ),
+                settings.gpu_bg_throttle,
+                is_focused || menu_open || help_open || native_host::is_native_foreground(),
+                color_vec,
+                settings.disabled_fkeys,
+            );
+        }
+
+        let gw = cur_w.max(320) as f64;
+        let gh = cur_h.max(240) as f64;
+        let eff_stretch = is_dmm && on_game_host && game_only && settings.stretch_fill && !eff_int;
+
+        let (scale, scale_x, scale_y) = if !is_dmm || !on_game_host || !game_only {
+            (1.0, 1.0, 1.0)
+        } else if single_gpu_allowed {
+            let gz = gpu_capture_zoom(window, bh, gw, gh);
+            (gz, gz, gz)
+        } else if eff_stretch {
+            let size = window.inner_size().to_logical::<f64>(dpi);
+            let avail_h = (size.height - bh).max(160.0);
+            let sx = (size.width / gw.max(1.0)).clamp(0.4, 4.0);
+            let sy = (avail_h / gh.max(1.0)).clamp(0.4, 4.0);
+            (sx.min(sy), sx, sy)
+        } else {
+            let z = fit_zoom(window, game_only, eff_int, bh, gw, gh);
+            (z, z, z)
+        };
+
+        // v1.4.0（F-04）前面の分離ウィンドウに付いていく（設定が ON のとき）
+        let followed = if settings.gpu_follow_detached && !gpu_runtime_paused && !features::idle::yielding() && !hidden_in_tray {
+            window_detach::foreground_win()
+                .and_then(window_detach::info)
+                .filter(|w| w.visible && !w.minimized)
+                .and_then(|w| sessions.iter().find(|s| s.sid == w.active).map(|s| (w, s)))
+                .filter(|(_, s)| s.on_game_host && s.game_only && s.entry.as_ref().map(|g| g.is_dmm()).unwrap_or(true))
+                .filter(|(_, s)| upscale::GpuMode::parse(settings.effective_gpu_upscale(s.entry.as_ref())) != upscale::GpuMode::Off)
+        } else {
+            None
+        };
+        if let Some((w, ds)) = followed.as_ref() {
+            let e = ds.entry.as_ref();
+            let ddpi = w.dpi.max(0.5);
+            let lw = w.inner.width as f64 / ddpi;
+            let lh = w.inner.height as f64 / ddpi;
+            let dgw = ds.cur_w.max(320) as f64;
+            let dgh = ds.cur_h.max(240) as f64;
+            let dint = settings.effective_integer_scale(e);
+            let z = fit_zoom_area(lw, (lh - bh).max(160.0), dint, dgw, dgh);
+            upscale::set_target_hwnd(w.hwnd);
+            upscale::set_block_reason(0);
+            upscaler.configure(
+                upscale::GpuMode::parse(settings.effective_gpu_upscale(e)),
+                settings.effective_gpu_sharpness(e),
+                settings.gpu_compare,
+                true,
+                ds.cur_w,
+                ds.cur_h,
+                (dgw * z * ddpi).round() as f32,
+                (dgh * z * ddpi).round() as f32,
+                z,
+                dint,
+                false,
+                (bh * ddpi).round().max(0.0) as u32,
+                None,
+                settings.effective_session_fps_with_recording(e, false, true, 0),
+                settings.gpu_bg_throttle,
+                true,
+                color_vec,
+                settings.disabled_fkeys,
+            );
+        } else {
+            let pc_hwnd = PC_UPSCALE_HWND.load(Ordering::Relaxed);
+            if vm == ViewMode::Launcher
+                && pc_hwnd != 0
+                && !gpu_runtime_paused
+                && !features::idle::yielding()
+                && !hidden_in_tray
+            {
+                let mut pc_rc = windows::Win32::Foundation::RECT::default();
+                let ok_win = unsafe {
+                    use windows::Win32::Foundation::HWND;
+                    use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindowVisible};
+                    let hw = HWND(pc_hwnd as _);
+                    IsWindowVisible(hw).as_bool()
+                        && !IsIconic(hw).as_bool()
+                        && GetClientRect(hw, &mut pc_rc).is_ok()
+                        && pc_rc.right >= 160
+                        && pc_rc.bottom >= 120
+                };
+                if ok_win {
+                    let cw = pc_rc.right as u32;
+                    let ch = pc_rc.bottom as u32;
+                    let mode = if gpu_mode == upscale::GpuMode::Off {
+                        upscale::GpuMode::Anime4kCnn
+                    } else {
+                        gpu_mode
+                    };
+                    upscale::set_target_hwnd(pc_hwnd);
+                    upscale::set_block_reason(0);
+                    upscaler.configure(
+                        mode,
+                        eff_sharp,
+                        settings.gpu_compare,
+                        true,
+                        cw,
+                        ch,
+                        cw as f32,
+                        ch as f32,
+                        1.0,
+                        false,
+                        true,
+                        0,
+                        None,
+                        settings.gpu_fps_limit,
+                        settings.gpu_bg_throttle,
+                        true,
+                        color_vec,
+                        settings.disabled_fkeys,
+                    );
+                } else {
+                    PC_UPSCALE_HWND.store(0, Ordering::Relaxed);
+                    upscale::set_target_hwnd(0);
+                }
+            } else {
+                upscale::set_target_hwnd(0);
+            }
+        }
+        let pc_upscaling = vm == ViewMode::Launcher && PC_UPSCALE_HWND.load(Ordering::Relaxed) != 0;
+        // v1.5.0（B-04）切り抜き：超解像が動いているときだけ、選んだ範囲を元の解像度として扱う
+        let crop = cur_sess.and_then(|s| upscale::crop_of(s.sid)).filter(|_| single_gpu_allowed && spot_tile.is_none() && followed.is_none() && !pc_upscaling);
+        upscale::set_active_crop(crop, cur_w, cur_h);
+        let (cur_w, cur_h) = match crop {
+            Some(c) => (((cur_w as f32) * c[2]).round().max(16.0) as u32, ((cur_h as f32) * c[3]).round().max(16.0) as u32),
+            None => (cur_w, cur_h),
+        };
+        if spot_tile.is_none() && followed.is_none() && !pc_upscaling {
+            upscale::set_block_reason(block_reason);
+            let cap_src_w = (gw * scale * dpi).round() as f32;
+            let cap_src_h = (gh * scale * dpi).round() as f32;
+            let bottom_inset_px = (bh * dpi).round().max(0.0) as u32;
+            upscaler.configure(
+                gpu_mode,
+                eff_sharp,
+                settings.gpu_compare,
+                single_gpu_allowed,
+                cur_w,
+                cur_h,
+                cap_src_w,
+                cap_src_h,
+                scale,
+                eff_int,
+                eff_stretch,
+                bottom_inset_px,
+                None,
+                settings.effective_session_fps_with_recording(
+                    active_entry,
+                    false,
+                    true,
+                    if cur_sess.map(|s| Some(s.sid) == rec_ui_now.target_sid).unwrap_or(false) {
+                        rec_min_fps
+                    } else {
+                        0
+                    },
+                ),
+                settings.gpu_bg_throttle,
+                is_focused || menu_open || help_open || native_host::is_native_foreground(),
+                color_vec,
+                settings.disabled_fkeys,
+            );
+        }
+
+        let (active_wv, zoom_cache, perf_cache) = match cur_sess {
+            Some(s) => (Some(&s.webview), &s.last_applied_zoom, &s.last_applied_perf),
+            None => (None::<&WebView>, &launcher_last_zoom, &launcher_last_perf),
+        };
+        if let Some(wv) = active_wv {
+            if (zoom_cache.get() - 1.0).abs() > 0.0001 {
+                let _ = wv.zoom(1.0);
+                zoom_cache.set(1.0);
+            }
+        }
+
+        let (cfg_gw, cfg_gh) = match active_entry {
+            Some(g) if g.width >= 320 && g.height >= 240 => (g.width, g.height),
+            _ => (0, 0),
+        };
+        let cur_ratio = cur_sess.map(|s| s.css_ratio.get()).unwrap_or(1.0).max(0.5);
+        let active_vol_f = cur_sess.map(|s| (s.volume as f64) / 100.0).unwrap_or(1.0);
+        let payload = json!({
+            "hide_outer_dom": settings.hide_outer_dom,
+            "no_clip_path": settings.no_clip_path,
+            "strip_outer_iframes": settings.strip_outer_iframes,
+            "keep_bg_active": settings.effective_keep_bg_active(active_entry),
+            "gpu_vram_offload": settings.gpu_vram_offload,
+            "fps_limit": page_fps(settings, cur_sess, settings.effective_session_fps_with_recording(
+                active_entry,
+                false,
+                true,
+                if cur_sess.map(|s| Some(s.sid) == rec_ui_now.target_sid).unwrap_or(false) {
+                    rec_min_fps
+                } else {
+                    0
+                },
+            ), rec_ui_now.target_sid, rec_ui_now.is_recording || rec_ui_now.replay_active),
+            "session_vol": cur_sess.map(|s| page_vol(settings, s)).unwrap_or(active_vol_f),
+            "css_filter": eff_css,
+            "gpu_capture": single_gpu_allowed,
+            "fps_report": settings.freeze_guard.draw_hang_detect_enabled,
+            "multi_view": false,
+            "mv_fullscreen": mv_fs,
+            // DPI 1.0 描画中はページの CSS px が物理 px になるので、拡大率と UI 倍率を同じ比で補正する
+            "zoom": 1.0 / cur_ratio,
+            "scale": scale * cur_ratio,
+            "scale_x": scale_x * cur_ratio,
+            "scale_y": scale_y * cur_ratio,
+            "bar_h": bh,
+            "game_w": cfg_gw,
+            "game_h": cfg_gh,
+            "offset_x": cur_ox,
+            "offset_y": cur_oy,
+            "external_game": !is_dmm,
+            "ext_id": active_entry.map(|g| g.id.as_str()).unwrap_or(""),
+            "ext_host": active_entry.map(|g| g.host.as_str()).unwrap_or(""),
+            "unregistered_game": unreg,
+            "disabled_fkeys": settings.disabled_fkeys,
+            "color": color_json,
+            "bar_state": {
+                "show_keybar": settings.show_keybar,
+                "help": help_open,
+                "full_dmm": on_game_host && !game_only,
+                "pin": settings.always_on_top,
+                "muted": settings.muted || features::idle::start_muted(),
+                "quality": settings.effective_quality_modified(active_entry),
+                "launcher": on_launcher,
+                "multi_view": vm == ViewMode::MultiView,
+                "mv_fullscreen": mv_fs,
+                "clip_rec": clip_rec_on,
+                "rec_active": rec_ui_now.is_recording,
+                "rec_elapsed": rec_ui_now.elapsed_secs,
+                "rec_limit": rec_ui_now.limit_secs,
+                "rec_codec": rec_ui_now.codec_badge,
+                "rec_fps": rec_ui_now.fps,
+                "rec_full": rec_ui_now.is_recording && rec_ui_now.target_sid.is_none(),
+                "upscale_status": upscale::status_text(),
+                "perf_graph": settings.perf_graph,
+                "perf_diag": ({
+                    let d = features::perf_diag::snapshot();
+                    json!({ "net": d.net_lvl, "gpu": d.gpu_lvl, "mem": d.mem_lvl, "tip": features::perf_diag::tooltip(&d) })
+                }),
+                "solo_rec": recorder::solo_count(),
+                "replay_active": rec_ui_now.replay_active,
+                "replay_paused": rec_ui_now.replay_paused,
+                "replay_secs": rec_ui_now.replay_buffered_secs,
+                "replay_mb": rec_ui_now.replay_memory_mb,
+                "replay_target_secs": settings.recording.replay_buffer.effective_secs(),
+                "running_count": sessions.len(),
+                "sessions": bar_sessions,
+                "active_sid": active_bar_sid,
+                "menu": menu_open,
+                "fullscreen": is_fullscreen,
+            },
+        });
+        if let Some(wv) = active_wv {
+            let payload_str = payload.to_string();
+            let mut last = perf_cache.borrow_mut();
+            if *last != payload_str {
+                let _ = wv.evaluate_script(&format!("window.__apPerf && window.__apPerf({payload_str})"));
+                *last = payload_str;
+            }
+        }
+        // v1.0：キーバーはネイティブ（ページには描かない）
+        native_host::main_bar(&payload["bar_state"], settings.disabled_fkeys, native_host::bar_px(if mv_fs { 0.0 } else { bh }, window.scale_factor()));
+        native_host::mixer_update(mixer_json(sessions, settings));
+        sync_iso_volumes(sessions, settings);
+        apply_aspect(window, sessions, settings, vm, is_fullscreen);
+
+        if vm == ViewMode::MultiView {
+            for s in sessions {
+                if (s.last_applied_zoom.get() - 1.0).abs() > 0.0001 {
+                    let _ = s.webview.zoom(1.0);
+                    s.last_applied_zoom.set(1.0);
+                }
+                let Some(t) = mv_tiles.iter().find(|x| x.sid == s.sid) else { continue };
+                let s_entry = s.entry.as_ref();
+                let s_is_dmm = s_entry.map(|g| g.is_dmm()).unwrap_or(true);
+                let sgw = s.cur_w.max(320) as f64;
+                let sgh = s.cur_h.max(240) as f64;
+                let sint = settings.effective_integer_scale(s_entry);
+                let is_spot_gpu = spot_tile.map(|st| st.sid == s.sid).unwrap_or(false)
+                    && upscale::GpuMode::parse(settings.effective_gpu_upscale(s_entry)) != upscale::GpuMode::Off
+                    && s.on_game_host
+                    && s.game_only
+                    && s_is_dmm;
+                let z = if s_is_dmm && s.on_game_host && s.game_only {
+                    fit_zoom_area(t.w as f64, t.game_h() as f64, sint, sgw, sgh)
+                } else {
+                    1.0
+                };
+                let (sc_gw, sc_gh) = match s_entry {
+                    Some(g) if g.width >= 320 && g.height >= 240 => (g.width, g.height),
+                    _ => (0, 0),
+                };
+                let spayload = json!({
+                    "hide_outer_dom": settings.hide_outer_dom,
+                    "no_clip_path": settings.no_clip_path,
+                    "strip_outer_iframes": settings.strip_outer_iframes,
+                    "keep_bg_active": settings.effective_keep_bg_active(s_entry),
+                    "gpu_vram_offload": settings.gpu_vram_offload,
+                    "fps_limit": page_fps(settings, Some(s), settings.effective_session_fps_with_recording(
+                        s_entry,
+                        true,
+                        active_bar_sid == Some(s.sid),
+                        if rec_ui_now.target_sid == Some(s.sid) { rec_min_fps } else { 0 },
+                    ), rec_ui_now.target_sid, rec_ui_now.is_recording || rec_ui_now.replay_active),
+                    "session_vol": page_vol(settings, s),
+                    "css_filter": settings.effective_css_filter(s_entry),
+                    "bar_color": settings.bar_color,
+                    "gpu_capture": is_spot_gpu,
+                    "multi_view": true,
+                    "mv_fullscreen": mv_fs,
+                    "zoom": 1.0 / s.css_ratio.get().max(0.5),
+                    "scale": z * s.css_ratio.get().max(0.5),
+                    "scale_x": z * s.css_ratio.get().max(0.5),
+                    "scale_y": z * s.css_ratio.get().max(0.5),
+                    "bar_h": 0.0,
+                    "game_w": sc_gw,
+                    "game_h": sc_gh,
+                    "offset_x": s.cur_ox,
+                    "offset_y": s.cur_oy,
+                    "external_game": !s_is_dmm,
+                    "ext_id": s_entry.map(|g| g.id.as_str()).unwrap_or(""),
+                    "ext_host": s_entry.map(|g| g.host.as_str()).unwrap_or(""),
+                    "unregistered_game": false,
+                    "disabled_fkeys": settings.disabled_fkeys,
+                    "color": color_json,
+                })
+                .to_string();
+                let mut last = s.last_applied_perf.borrow_mut();
+                if *last != spayload {
+                    let _ = s.webview.evaluate_script(&format!("window.__apPerf && window.__apPerf({spayload})"));
+                    *last = spayload;
+                }
+            }
+        }
+        // 分離ウィンドウ（独立タブ窓）の前面タブにも表示設定を送る
+        if window_detach::count() > 0 {
+            sync_detached_views(sessions, settings, &rec_ui_now, rec_min_fps, &color_json, clip_rec_on, menu_open, help_open);
+        }
+    };
+
+    let build_capture_target = move |sess: &Session,
+                                window: &Window,
+                                sessions: &[Session],
+                                settings: &config::Settings,
+                                vm: ViewMode,
+                                spotlight: Option<usize>,
+                                is_fullscreen: bool,
+                                menu_open: bool,
+                                help_open: bool,
+                                hidden_in_tray: bool,
+                                gpu_runtime_paused: bool| -> recorder::CaptureTarget {
+        let dpi = window.scale_factor();
+        let bh = bar_height(settings.show_keybar);
+        let entry = sess.entry.as_ref();
+        // 分離ウィンドウのゲームはその窓をそのまま撮る（GPU 超解像はメインウィンドウだけ）
+        if let Some(info) = sess.detached_win.and_then(window_detach::info) {
+            return recorder::CaptureTarget {
+                sid: Some(sess.sid),
+                game_id: entry.map(|g| g.id.clone()).unwrap_or_else(|| "game".into()),
+                hwnd: info.hwnd,
+                target_pid: sess.web_process_pid(),
+                client_sub_rect: None,
+                bottom_inset_px: (bh * info.dpi).round().max(0.0) as u32,
+                use_upscaler_tap: false,
+            };
+        }
+        let gpu_on = !gpu_runtime_paused
+            && !menu_open
+            && !help_open
+            && !hidden_in_tray
+            && !window.is_minimized()
+            && sess.on_game_host
+            && sess.game_only
+            && upscale::GpuMode::parse(settings.effective_gpu_upscale(entry)) != upscale::GpuMode::Off;
+        if vm == ViewMode::MultiView {
+            let tiles = compute_tiles(window, sessions, settings, spotlight, is_fullscreen);
+            let sub = tiles.iter().find(|t| t.sid == sess.sid).map(|t| {
+                (
+                    (t.x as f64 * dpi).round() as i32,
+                    (t.game_y() as f64 * dpi).round() as i32,
+                    ((t.w as f64) * dpi).round().max(64.0) as u32,
+                    ((t.game_h() as f64) * dpi).round().max(64.0) as u32,
+                )
+            });
+            let is_spot_gpu = gpu_on
+                && settings.mv_layout == "spotlight"
+                && settings.gpu_mv_spotlight
+                && tiles.iter().find(|t| t.spotlight).map(|t| t.sid == sess.sid).unwrap_or(false);
+            recorder::CaptureTarget {
+                sid: Some(sess.sid),
+                game_id: entry.map(|g| g.id.clone()).unwrap_or_else(|| "game".into()),
+                hwnd: main_hwnd,
+                target_pid: sess.web_process_pid(),
+                client_sub_rect: sub,
+                bottom_inset_px: 0,
+                use_upscaler_tap: is_spot_gpu,
+            }
+        } else {
+            recorder::CaptureTarget {
+                sid: Some(sess.sid),
+                game_id: entry.map(|g| g.id.clone()).unwrap_or_else(|| "game".into()),
+                hwnd: main_hwnd,
+                target_pid: sess.web_process_pid(),
+                client_sub_rect: None,
+                bottom_inset_px: (bh * dpi).round().max(0.0) as u32,
+                use_upscaler_tap: gpu_on && vm == ViewMode::Single(sess.sid),
+            }
+        }
+    };
+
+    let gpu_name_for_menu = gpu_name.clone();
+    let dir_for_menu = dir.clone();
+    let auth_for_menu = auth_path.clone();
+    let profile_for_menu = profile_name.clone();
+    let clip_flag_menu = clip_active.clone();
+    let push_menu = move |launcher_wv: &Option<native_host::LauncherUi>,
+                          sessions: &[Session],
+                          games: &[config::GameEntry],
+                          vm: ViewMode,
+                          fsid: Option<usize>,
+                          settings: &config::Settings,
+                          timers: &timer::TimerStore,
+                          boot_flags: BootFlags,
+                          menu_open: bool,
+                          force_tab: Option<&str>,
+                          is_fullscreen: bool,
+                          click_through: bool,
+                          clip_frames_len: usize,
+                          crash_count: u32,
+                          last_crash_summary: &str,
+                          discord_rpc: &discord::DiscordRpc,
+                          last_cache_mb: Option<u64>,
+                          last_burst_summary: &Value,
+                          last_usage: &Option<mem::Usage>,
+                          latest_release: &Option<(String, String)>| {
+        let cur_sess = target_sid_for_focus(vm, fsid, sessions).and_then(|id| sessions.iter().find(|s| s.sid == id));
+        let _ = launcher_wv;
+        let on_game_host = cur_sess.map(|s| s.on_game_host).unwrap_or(false);
+        let active_entry = cur_sess.and_then(|s| s.entry.as_ref());
+        let cur_w = cur_sess.map(|s| s.cur_w).unwrap_or(config::DEFAULT_GAME_W);
+        let cur_h = cur_sess.map(|s| s.cur_h).unwrap_or(config::DEFAULT_GAME_H);
+        let bh = bar_height(settings.show_keybar);
+        let dpi = (LAST_DPI_MILLI.load(Ordering::Relaxed) as f64 / 1000.0).max(0.5);
+        let work = winutil::monitor_work_area_logical(main_hwnd, dpi).map(|(ww, wh)| {
+            (ww.saturating_sub(24).max(640), wh.saturating_sub(bh.round() as u32 + 44).max(360))
+        });
+        let (opt_w, opt_h) = config::optimal_game_resolution(cur_w, cur_h, &settings.res_target, work);
+        let now_u = timer::now_unix_i64();
+        let rel_json = latest_release
+            .as_ref()
+            .map(|(tag, url)| json!({ "tag": tag, "url": url }))
+            .unwrap_or(Value::Null);
+        let all_games_json: Vec<Value> = games
+            .iter()
+            .map(|g| json!({ "key": g.key(), "name": g.name }))
+            .collect();
+        let payload = json!({
+            "open": menu_open,
+            "force_tab": force_tab,
+            "in_game": on_game_host,
+            "game_name": active_entry.map(|g| g.name.as_str()).unwrap_or(""),
+            "game_has_custom_quality": active_entry.map(|g| g.has_custom_quality()).unwrap_or(false),
+            // F9「固まり対策」のチェックの今の値（渡していなかったので、押しても常に OFF に見えていた）
+            "game_runtime_opt": active_entry.map(|g| g.runtime_opt.to_value()).unwrap_or(Value::Null),
+            // 「固まり対策」と「裏のゲームの CPU を抑える」の今の値（これも渡していなかったので、全部既定値の表示のままだった）
+            "freeze_guard": settings.freeze_guard.to_value(),
+            "kit": settings.kit.to_value(),
+            "runtime_opt": settings.runtime_opt.to_value(),
+            "game_fps_limit": active_entry.and_then(|g| g.fps_limit),
+            "cur_w": cur_w,
+            "cur_h": cur_h,
+            "cur_ox": cur_sess.map(|s| s.cur_ox).unwrap_or(0),
+            "cur_oy": cur_sess.map(|s| s.cur_oy).unwrap_or(0),
+            "opt_w": opt_w,
+            "opt_h": opt_h,
+            "aspect_label": config::aspect_label(cur_w, cur_h),
+            "res_target": settings.res_target,
+            "res_target_label": config::res_target_label(&settings.res_target),
+            "auto_optimal_res": settings.auto_optimal_res,
+            "split_services": settings.split_services,
+            "split_renderer": settings.split_renderer,
+            "no_cdp_watch": settings.no_cdp_watch,
+            "runtime_log": settings.runtime_log,
+            "hide_outer_dom": settings.hide_outer_dom,
+            "no_clip_path": settings.no_clip_path,
+            "strip_outer_iframes": settings.strip_outer_iframes,
+            "extra_dmm_block": settings.extra_dmm_block,
+            "auto_reload_secs": settings.auto_reload_secs,
+            "mem_gc_mins": settings.mem_gc_mins,
+            "mem_limit_mb": settings.mem_limit_mb,
+            "mem_auto_reload": settings.mem_auto_reload,
+            "bg_low_memory": settings.bg_low_memory,
+            "keep_bg_active": settings.keep_bg_active,
+            "gpu_vram_offload": settings.gpu_vram_offload,
+            "gpu_name": gpu_name_for_menu.as_str(),
+            "gpu_vram_mb": gpu_vram_mb,
+            "vram_budget_mb": vram_budget_mb,
+            "cur_mem_mb": last_usage.as_ref().map(|u| u.private_mb),
+            "cur_vram_mb": last_usage.as_ref().map(|u| u.vram_used_mb).unwrap_or(0),
+            "cur_vram_budget_mb": last_usage.as_ref().map(|u| u.vram_budget_mb).unwrap_or(0),
+            "preset": settings.preset_name(),
+            "needs_restart": BootFlags::of(settings) != boot_flags,
+            "memory_opt": settings.memory_opt.to_value(),
+            "memory_opt_status": memory_opt::status_json(),
+            "game_memory_opt": active_entry.map(|g| g.memory_opt.to_value()),
+            "dpi_scale": dpi,
+            "v08": settings.v08.to_value(),
+            "detach": {
+                "enabled": settings.window_detach.enabled,
+                "drag_out_threshold_px": settings.window_detach.drag_out_threshold_px,
+                "on_close_detached": settings.window_detach.on_close_detached,
+                "show_tab_bar_single": settings.window_detach.show_tab_bar_single,
+                "remember_detached_bounds": settings.window_detach.remember_detached_bounds,
+            },
+            "detached_count": window_detach::count(),
+            "idle_active": features::idle::is_active(),
+            "yield_active": features::idle::yielding(),
+            "game_key": active_entry.map(|g| g.key()),
+            "ocr_langs": features::ocr::languages_cached(),
+            "privacy_list": settings.v08.privacy_masks.iter().enumerate().map(|(i, m)| json!({
+                "idx": i,
+                "label": m.label,
+                "game": games.iter().find(|g| g.key() == m.game_key).map(|g| g.name.clone()).unwrap_or_else(|| m.game_key.clone()),
+                "here": active_entry.map(|g| g.key() == m.game_key).unwrap_or(false),
+                "rect": [m.x, m.y, m.w, m.h],
+            })).collect::<Vec<_>>(),
+            "alert_list": settings.v08.alerts.iter().enumerate().map(|(i, a)| json!({
+                "idx": i,
+                "kind": a.kind,
+                "label": a.label,
+                "enabled": a.enabled,
+                "game": if a.game_key == "*" { "すべてのゲーム".to_string() } else {
+                    games.iter().find(|g| g.key() == a.game_key).map(|g| g.name.clone()).unwrap_or_else(|| a.game_key.clone())
+                },
+            })).collect::<Vec<_>>(),
+            "upscale_status": upscale::status_text(),
+            "deband": settings.deband,
+            "external_shader": settings.external_shader,
+            "adaptive_fp16": settings.adaptive_fp16,
+            "snap_detached": settings.snap_detached,
+            "loupe": settings.loupe,
+            "adaptive_on": features::adaptive::active(),
+            "night_on": settings.night_on,
+            "night_start": settings.night_start,
+            "night_end": settings.night_end,
+            "night_active": settings.night_saved.is_some(),
+            "external_shader_pre": settings.external_shader_pre,
+            "quality_presets": features::qpreset::to_json(&settings.quality_presets),
+            "gpu_follow_detached": settings.gpu_follow_detached,
+            "ext_fp16": settings.ext_fp16,
+            "perf_graph": settings.perf_graph,
+            "show_loading_gauge": settings.show_loading_gauge,
+            "hdr_gain": settings.hdr_gain,
+            "hdr_gamma": settings.hdr_gamma,
+            "hdr_on": upscale::hdr_active(),
+            "external_shader_down": settings.external_shader_down,
+            "shader_files": shader_chain::list_files(&dir_for_menu.join("shaders")),
+            "shader_catalog": features::shader_dl::CATALOG.iter().map(|e| json!({ "file": e.file, "desc": e.desc, "slot": e.slot })).collect::<Vec<_>>(),
+            "gpu_upscale": settings.effective_gpu_upscale(active_entry),
+            "gpu_sharpness": settings.effective_gpu_sharpness(active_entry),
+            "gpu_compare": settings.gpu_compare,
+            "gpu_fps_limit": settings.gpu_fps_limit,
+            "mv_inactive_fps": settings.mv_inactive_fps,
+            "gpu_mv_spotlight": settings.gpu_mv_spotlight,
+            "gpu_bg_throttle": settings.gpu_bg_throttle,
+            "color_brightness": settings.color_brightness,
+            "color_contrast": settings.color_contrast,
+            "color_saturation": settings.color_saturation,
+            "color_warmth": settings.color_warmth,
+            "css_filter": settings.effective_css_filter(active_entry),
+            "bar_color": settings.bar_color,
+            "integer_scale": settings.effective_integer_scale(active_entry),
+            "stretch_fill": settings.stretch_fill,
+            "win_opacity": settings.win_opacity,
+            "click_through": click_through,
+            "fullscreen": is_fullscreen,
+            "muted": settings.muted,
+            "volume": settings.volume,
+            "master_volume_internal": settings.master_volume_internal,
+            "auto_mute_bg": settings.auto_mute_bg,
+            "mute_inactive_games": settings.mute_inactive_games,
+            "tile_watch": settings.tile_watch,
+            "duck_inactive_pct": settings.duck_inactive_pct,
+            "bar_color": settings.bar_color,
+            "always_on_top": settings.always_on_top,
+            "show_keybar": settings.show_keybar,
+            "launch_new_window": settings.launch_new_window,
+            "auto_restore_last_session": settings.auto_restore_last_session,
+            "minimize_to_tray": settings.minimize_to_tray,
+            "tray_always": settings.tray_always,
+            "shot_to_clipboard": settings.shot_to_clipboard,
+            "shot_by_game": settings.shot_by_game,
+            "shot_upscaled": settings.shot_upscaled,
+            "disabled_fkeys": settings.disabled_fkeys,
+            "check_updates": settings.check_updates,
+            "latest_release": rel_json,
+            "timers": timers.to_json(now_u),
+            "all_games": all_games_json,
+            "profile_name": profile_for_menu.as_deref().unwrap_or(""),
+            "profiles": config::list_profiles(&dir_for_menu),
+            "clip_rec": clip_flag_menu.load(Ordering::Relaxed),
+            "clip_frames": clip_frames_len,
+            "recording_cfg": settings.recording.to_value(),
+            "recording_state": rec_ui_menu.lock().map(|g| g.to_json()).unwrap_or(Value::Null),
+            "recording_caps": rec_caps_menu.lock().map(|g| g.to_json()).unwrap_or(Value::Null),
+            "recording_dir": settings.recording.resolve_output_dirs(&dir_for_menu).0.to_string_lossy().into_owned(),
+            "replay_dir": settings.recording.resolve_output_dirs(&dir_for_menu).1.to_string_lossy().into_owned(),
+            "crash_count": crash_count,
+            "last_crash_summary": last_crash_summary,
+            "discord_rpc": settings.discord_rpc,
+            "discord_app_id": settings.discord_app_id,
+            "discord_status": discord_rpc.status_text(),
+            "cache_mb": last_cache_mb,
+            "cache_clear_pending": settings.clear_cache_next_boot,
+            "storage_clear_pending": settings.clear_storage_next_boot,
+            "browser_speed": {
+                "disable_win_occlusion": settings.bs_disable_occlusion,
+                "enable_quic": settings.bs_quic,
+                "enable_zero_copy": settings.bs_zero_copy,
+                "media_cache_mb": settings.bs_media_cache_mb,
+            },
+            "saved_auth": auth::has_saved_auth_at(&auth_for_menu),
+            "burst_summary": last_burst_summary,
+            "hotkeys": settings.hotkeys.to_value(),
+            "storage_rot": settings.storage_rot.to_value(),
+            "media_total_mb": features::storage_rot::total_media_mb(&dir_for_menu),
+            "notify": settings.notify.to_value(),
+            "defender_cmd": "Add-MpPreference -ExclusionPath '%LOCALAPPDATA%\\PlayCockpit\\WebView2'",
+        });
+        native_host::menu(&payload);
+    };
+
+    let spawn_diag_scan = |webview_dir: PathBuf, log_dir: PathBuf, proxy: EventLoopProxy<UserEvent>| {
+        std::thread::spawn(move || {
+            let cache_mb = winutil::dir_size_bytes(&webview_dir.join("EBWebView").join("Default").join("Cache"))
+                / (1024 * 1024);
+            let mut burst = winutil::recent_burst_summary(&log_dir);
+            // ゲームデータ（IndexedDB / WebStorage）の大きさ
+            let iso = webview_dir.parent().map(|p| p.join("udf_isolated")).unwrap_or_default();
+            burst["storage_mb"] = json!(winutil::webview_storage_bytes(&webview_dir, &iso) / (1024 * 1024));
+            let _ = proxy.send_event(UserEvent::Diag { cache_mb, burst });
+        });
+    };
+
+    let spawn_icon_fetch_batch = |dir: PathBuf, targets: Vec<config::GameEntry>, proxy: EventLoopProxy<UserEvent>| {
+        if targets.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            for g in targets {
+                let meta = icon_fetch::fetch_game_meta(&dir, &g);
+                if (meta.icon_url.is_some() || meta.title.is_some())
+                    && proxy
+                        .send_event(UserEvent::IconFetched {
+                            host: g.host,
+                            id: g.id,
+                            icon_url: meta.icon_url,
+                            title: meta.title,
+                        })
+                        .is_err()
+                {
+                    break;
+                }
+            }
+        });
+    };
+
+    let purge_all_memory = |sessions: &[Session], critical: bool| {
+        features::perf_diag::note_mem_event();
+        for s in sessions {
+            if let Some(c) = s.core.as_ref() {
+                purge_webview_memory(c, critical);
+            }
+        }
+        if critical {
+            std::thread::spawn(|| {
+                std::thread::sleep(Duration::from_millis(400));
+                let _ = mem::trim_process_tree_memory();
+            });
+        }
+    };
+
+    event_loop.run(move |event, elwt, control_flow| {
+        *control_flow = ControlFlow::Wait;
+        // 分離ウィンドウのページからの操作対象は、その IPC を処理している間だけ有効
+        window_detach::set_ctx_sid(None);
+        match event {
+            Event::UserEvent(ue) => match ue {
+                UserEvent::Notice(msg) => {
+                    // v1.1.0：タイトルだけでなく通知にも出す（DNS クリアの結果など）
+                    if msg.starts_with("スクショを保存") {
+                        features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
+                    }
+                    native_host::toast(&msg, None, 5000, msg.starts_with('⚠'));
+                    notice = Some((msg, Instant::now() + Duration::from_secs(6)));
+                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                }
+                UserEvent::NavHost { from, on_game, uri } => {
+                    if let WebViewId::Session(sid) = from {
+                        if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
+                            let is_external = sess.entry.as_ref().map(|g| !g.is_dmm()).unwrap_or(false);
+                            sess.on_game_host = is_external || on_game;
+                            sess.last_applied_zoom.set(-1.0);
+                            sess.last_applied_perf.borrow_mut().clear();
+                            if is_external {
+                                sess.unregistered_game = false;
+                            } else if on_game {
+                                if let Some((host, id)) = config::parse_game_input(&uri, config::HOST_DMM) {
+                                    let need_switch = sess
+                                        .entry
+                                        .as_ref()
+                                        .map(|g| !(g.id == id && g.host == host))
+                                        .unwrap_or(true);
+                                    if need_switch {
+                                        if let Some(found) = games.iter().find(|g| g.id == id && g.host == host).cloned() {
+                                            let (ew, eh) = found.effective_size();
+                                            sess.cur_w = ew;
+                                            sess.cur_h = eh;
+                                            sess.cur_ox = found.offset_x;
+                                            sess.cur_oy = found.offset_y;
+                                            sess.muted = found.muted;
+                                            settings.last_game_key = found.key();
+                                            settings.save(&dir);
+                                            sess.entry = Some(found);
+                                            sess.unregistered_game = false;
+                                        } else {
+                                            let (kw, kh, kox) = config::known_game_metrics(&id);
+                                            let tmp = config::GameEntry::new_basic(
+                                                id.clone(),
+                                                id,
+                                                host.to_string(),
+                                                kw,
+                                                kh,
+                                                kox,
+                                            );
+                                            let (ew, eh) = tmp.effective_size();
+                                            sess.cur_w = ew;
+                                            sess.cur_h = eh;
+                                            sess.cur_ox = tmp.offset_x;
+                                            sess.cur_oy = 0;
+                                            sess.entry = Some(tmp);
+                                            sess.unregistered_game = true;
+                                        }
+                                    }
+                                }
+                            } else {
+                                sess.unregistered_game = false;
+                                session_stalls.remove(&sid);
+                            }
+                            if settings.keep_bg_active {
+                                if let Some(c) = sess.core.as_ref() {
+                                    set_webview_focus_emulation(c, true);
+                                }
+                            }
+                        }
+                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        if active_sid_of(view_mode) == Some(sid) || view_mode == ViewMode::MultiView {
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            if view_mode == ViewMode::MultiView {
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                }
+                UserEvent::Usage(u) => {
+                    runtime_opt::set_vram_usage(u.vram_used_mb, u.vram_budget_mb);
+                    let _ = watch_tx.send(WatchCmd::NoteCpu(u.top_core_percent));
+                    watch::set_pc_cpu(u.cpu_percent);
+                    if u.processes > last_proc_count && settings.volume < 100 {
+                        spawn_volume_apply(settings.volume, 200, settings.master_volume_internal);
+                    }
+                    last_proc_count = u.processes;
+                    usage_tick += 1;
+                    if usage_tick % 12 == 1 {
+                        let _ = watch_tx.send(WatchCmd::UsageLog(json!({
+                            "mb": u.private_mb,
+                            "procs": u.processes,
+                            "cpu": (u.cpu_percent * 10.0).round() / 10.0,
+                            "top_core": (u.top_core_percent * 10.0).round() / 10.0,
+                            "boosted": u.boosted,
+                            "boost_failed": u.boost_failed,
+                        })));
+                    }
+                    let cur_mb = u.private_mb;
+                    let cur_procs = u.processes;
+                    last_usage = Some(u);
+                    // リプレイバッファの RAM（64〜1024 MB）をゲームのメモリリークと誤検知しないよう差し引いて判定する
+                    let game_mb = memory_opt::game_ram_mb(cur_mb, recorder.ui_state().replay_memory_mb as u64);
+                    features::perf_diag::update_net(watch::worst_avg_ms());
+
+                    if settings.mem_gc_mins > 0
+                        && !sessions.is_empty()
+                        && last_mem_gc.elapsed() >= Duration::from_secs(settings.mem_gc_mins * 60)
+                    {
+                        // マルチゲーム同時に GC/メモリ圧迫通知を走らせてカクつくのを防ぐため、1セッションずつ交代で掃除する。
+                        // 遊んでいる画面のゲームには送らない（送れないときは次の見回りでまた試す）
+                        let idle = features::idle::idle_secs();
+                        let n = sessions.len();
+                        let pick = (0..n)
+                            .map(|k| (gc_session_cursor + k) % n)
+                            .find(|&i| memory_opt::periodic_gc_ok(memory_opt::wants_low_memory(sessions[i].sid), idle));
+                        if let Some(idx) = pick {
+                            last_mem_gc = Instant::now();
+                            gc_session_cursor = idx.wrapping_add(1);
+                            if let Some(c) = sessions[idx].core.as_ref() {
+                                features::perf_diag::note_mem_event();
+                                purge_webview_memory(c, false);
+                            }
+                        }
+                    }
+
+                    let eff_mem_limit = if settings.mem_limit_mb == 0 {
+                        0
+                    } else {
+                        settings
+                            .mem_limit_mb
+                            .saturating_mul((sessions.len() as u64).max(1))
+                            .min(32_000)
+                    };
+                    features::perf_diag::update_mem(game_mb, eff_mem_limit);
+                    if eff_mem_limit > 0 && !sessions.is_empty() {
+                        if game_mb >= eff_mem_limit {
+                            let can_limit_gc = last_mem_limit_gc
+                                .map(|t| t.elapsed() >= Duration::from_secs(120))
+                                .unwrap_or(true);
+                            if can_limit_gc {
+                                last_mem_limit_gc = Some(Instant::now());
+                                last_mem_gc = Instant::now();
+                                purge_all_memory(&sessions, false);
+                                notice = Some((
+                                    format!("メモリが {cur_mb} MB に達したため自動メモリ解放を実行しました"),
+                                    Instant::now() + Duration::from_secs(5),
+                                ));
+                            } else if last_mem_limit_gc
+                                .map(|t| t.elapsed() >= Duration::from_secs(15))
+                                .unwrap_or(false)
+                            {
+                                if settings.mem_auto_reload {
+                                    let can_reload = last_auto_reload
+                                        .map(|t| t.elapsed() >= AUTO_RELOAD_GAP)
+                                        .unwrap_or(true);
+                                    if can_reload {
+                                        last_auto_reload = Some(Instant::now());
+                                        last_mem_limit_gc = Some(Instant::now());
+                                        if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                            .and_then(|id| sessions.iter().find(|x| x.sid == id))
+                                        {
+                                            let _ = watch_tx.send(WatchCmd::Reload {
+                                                sid: sess.sid,
+                                                by: "auto_mem_limit".into(),
+                                                usage: json!({ "mb": cur_mb, "procs": cur_procs }),
+                                            });
+                                            if let Some(c) = sess.core.as_ref() {
+                                                unsafe { let _ = c.Reload(); }
+                                            }
+                                        }
+                                        notice = Some((
+                                            format!("メモリが {cur_mb} MB を超えたため安全に自動リフレッシュしました"),
+                                            Instant::now() + Duration::from_secs(6),
+                                        ));
+                                    }
+                                } else {
+                                    let can_alert = last_mem_alert
+                                        .map(|t| t.elapsed() >= Duration::from_secs(180))
+                                        .unwrap_or(true);
+                                    if can_alert {
+                                        last_mem_alert = Some(Instant::now());
+                                        mem_alert_shown = true;
+                                        if let Some(_sess) = active_sid_of(view_mode)
+                                            .and_then(|id| sessions.iter().find(|x| x.sid == id))
+                                        {
+                                            native_host::mem_alert(cur_mb, eff_mem_limit);
+                                            alert_flash(&sessions, None);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if mem_alert_shown && cur_mb + 150 < eff_mem_limit {
+                            mem_alert_shown = false;
+                            if let Some(_sess) = active_sid_of(view_mode)
+                                .and_then(|id| sessions.iter().find(|x| x.sid == id))
+                            {
+                                {}
+                            }
+                        }
+                    } else if mem_alert_shown {
+                        mem_alert_shown = false;
+                        if let Some(_sess) = active_sid_of(view_mode)
+                            .and_then(|id| sessions.iter().find(|x| x.sid == id))
+                        {
+                            {}
+                        }
+                    }
+
+                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                }
+                UserEvent::Stalls(st_map) => {
+                    for sid in st_map.keys() {
+                        if !session_stalls.contains_key(sid) && sessions.iter().any(|s| s.sid == *sid && s.on_game_host) {
+                            alert_flash(&sessions, Some(*sid));
+                        }
+                    }
+                    session_stalls = st_map
+                        .into_iter()
+                        .filter(|(sid, _)| sessions.iter().any(|s| s.sid == *sid && s.on_game_host))
+                        .collect();
+                    if auto_reload_secs > 0 {
+                        if let Some((&st_sid, &st)) = session_stalls
+                            .iter()
+                            .filter(|(_, s)| s.secs >= auto_reload_secs)
+                            .max_by_key(|(_, s)| s.secs)
+                        {
+                            let can_reload = last_auto_reload
+                                .map(|t| t.elapsed() >= AUTO_RELOAD_GAP)
+                                .unwrap_or(true);
+                            if can_reload {
+                                last_auto_reload = Some(Instant::now());
+                                let u_json = last_usage
+                                    .as_ref()
+                                    .map(|u| json!({ "mb": u.private_mb, "procs": u.processes }))
+                                    .unwrap_or(Value::Null);
+                                let _ = watch_tx.send(WatchCmd::Reload {
+                                    sid: st_sid,
+                                    by: "auto_stall".into(),
+                                    usage: u_json,
+                                });
+                                if let Some(sess) = sessions.iter().find(|x| x.sid == st_sid) {
+                                    if let Some(c) = sess.core.as_ref() {
+                                        unsafe { let _ = c.Reload(); }
+                                    }
+                                    notice = Some((
+                                        format!("「{}」の通信が {} 秒返らなかったため自動で読み直しました", sess.label(), st.secs),
+                                        Instant::now() + Duration::from_secs(6),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if view_mode == ViewMode::MultiView {
+                        push_launcher(
+                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                        );
+                    }
+                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                }
+                UserEvent::LoadProgress(lp) => {
+                    session_loads = lp;
+                    refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                }
+                UserEvent::BrowsePicked { kind, path } => {
+                    let pstr = path.to_string_lossy().into_owned();
+                    match kind {
+                        "pc_exe" => {
+                            native_host::launcher_pc_fill_exe(pstr);
+                        }
+                        "pc_ext_exe" => {
+                            native_host::launcher_pc_fill_ext(pstr);
+                        }
+                        "rec_dir" => {
+                            settings.recording.output_dir = pstr;
+                            settings.save(&dir);
+                        }
+                        "mirror" => {
+                            settings.kit.mirror_dir = pstr;
+                            settings.save(&dir);
+                            run_mirror(&dir, &settings.kit.mirror_dir, &proxy);
+                        }
+                        "ffmpeg" => {
+                            settings.recording.ffmpeg_path = Some(pstr);
+                            settings.save(&dir);
+                            let px = proxy.clone();
+                            recorder.probe_async(settings.recording.ffmpeg_path.clone(), move |c| {
+                                let _ = px.send_event(UserEvent::Recorder(recorder::RecorderEvent::CapabilitiesUpdated(c)));
+                            });
+                        }
+                        _ => {}
+                    }
+                    if menu_open {
+                        push_menu(
+                            &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                            boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                            crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                            &last_burst_summary, &last_usage, &latest_release,
+                        );
+                    }
+                }
+                UserEvent::Recorder(rev) => {
+                    if matches!(rev, recorder::RecorderEvent::Saved { .. } | recorder::RecorderEvent::Error(_)) && !solo_recs.is_empty() {
+                        let before = solo_recs.len();
+                        solo_recs.retain(|_, (at, r)| r.ui_state().is_recording || at.elapsed() < Duration::from_secs(5));
+                        if solo_recs.len() != before {
+                            recorder::set_solo_sids(solo_recs.keys().copied().collect());
+                        }
+                    }
+                    match rev {
+                    recorder::RecorderEvent::StatusChanged(_st) => {
+                        {
+                            let st = recorder.ui_state();
+                            sidekit::set_recording(st.is_recording || st.replay_active || !solo_recs.is_empty());
+                            if !st.is_recording && pc_rec_id.is_some() {
+                                pc_rec_id = None;
+                                let (td, _, _) = watch::now_local_hm();
+                                native_host::launcher_pc_data(pc_store.to_ui_json(
+                                    &pc_running,
+                                    pc_rec_id.as_deref(),
+                                    pc_upscale_id.as_deref(),
+                                    &td,
+                                ));
+                            }
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        if menu_open {
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        if view_mode == ViewMode::MultiView {
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    recorder::RecorderEvent::CapabilitiesUpdated(_) => {
+                        if menu_open {
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                    }
+                    recorder::RecorderEvent::Notice(msg) => {
+                        notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
+                        {
+                            native_host::toast(&(msg), None, 5000, false);
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    recorder::RecorderEvent::Error(msg) => {
+                        notice = Some((format!("⚠️ {msg}"), Instant::now() + Duration::from_secs(7)));
+                        {
+                            native_host::toast(&(format!("⚠️ {msg}")), None, 6500, true);
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    recorder::RecorderEvent::Saved { is_replay, filename, duration_secs, size_bytes, .. } => {
+                        let mb = (size_bytes as f64) / (1024.0 * 1024.0);
+                        let sec_r = duration_secs.round().max(1.0) as u32;
+                        let msg = if is_replay {
+                            format!("↺ リプレイを保存しました（直前 {sec_r} 秒 / {filename} / {mb:.1} MB）")
+                        } else {
+                            format!("🎬 録画を保存しました（{filename} / {sec_r}秒 / {mb:.1} MB）")
+                        };
+                        let which = if is_replay { "replays" } else { "recordings" };
+                        notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
+                        features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
+                        {
+                            native_host::toast(&(msg), Some(("📂 フォルダを開く".to_string(), json!({ "t": "open_dir", "which": which }))), 5000, false);
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        if view_mode == ViewMode::MultiView {
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                }
+                }
+                UserEvent::ProcFailed { from, kind, reason, code } => {
+                    let _ = watch_tx.send(WatchCmd::Write(
+                        "process_failed",
+                        json!({ "kind": kind, "reason": reason, "code": code }),
+                    ));
+                    if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED.0
+                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE.0
+                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED.0
+                        || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED.0
+                    {
+                        if let WebViewId::Session(sid) = from {
+                            if recorder.is_busy_for_sid(sid) {
+                                recorder.stop_recording();
+                                recorder.stop_replay(false);
+                            }
+                        } else if recorder.ui_state().is_recording {
+                            recorder.stop_recording();
+                        }
+                        let kind_label = if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED.0 {
+                            "描画プロセス終了"
+                        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE.0 {
+                            "描画プロセス応答なし"
+                        } else if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED.0 {
+                            "GPUプロセス終了"
+                        } else {
+                            "ブラウザ本体終了"
+                        };
+                        let is_gpu = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED.0;
+                        let is_unresp = kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE.0;
+                        // v1.0 7章 1 層目：GPU 終了は設定で自動復旧、応答なしは自動読み直しの設定のときだけ読み直す
+                        let do_reload = if is_gpu {
+                            settings.freeze_guard.auto_recover_gpu_exit
+                        } else if is_unresp {
+                            settings.freeze_guard.draw_hang_auto_reload
+                        } else {
+                            true
+                        };
+                        // v1.0 8章⑤：ANGLE を変えたゲームが起動直後に落ちたら標準へ戻す
+                        if let WebViewId::Session(sid) = from {
+                            if is_gpu || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED.0 {
+                                if let Some(sess) = sessions.iter().find(|s| s.sid == sid) {
+                                    if let Some(e) = sess.entry.as_ref() {
+                                        if runtime_opt::should_fallback_angle(&e.runtime_opt.angle_backend, sess.spawned_at.elapsed().as_secs()) {
+                                            let (eid, ehost, old) = (e.id.clone(), e.host.clone(), e.runtime_opt.angle_backend.clone());
+                                            if let Some(g) = games.iter_mut().find(|g| g.id == eid && g.host == ehost) {
+                                                g.runtime_opt.angle_backend = "default".into();
+                                                config::save_games(&dir, &games);
+                                            }
+                                            let _ = watch_tx.send(WatchCmd::Write("angle_fallback", json!({ "game": eid, "from": old })));
+                                            notice = Some((
+                                                format!("ANGLE「{old}」で起動できなかったため標準（d3d11）に戻しました。いったん停止してから起動し直してください"),
+                                                Instant::now() + Duration::from_secs(10),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let target_name = if let WebViewId::Session(sid) = from {
+                            if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                if do_reload {
+                                    if let Some(c) = sess.core.as_ref() {
+                                        unsafe { let _ = c.Reload(); }
+                                    }
+                                    sess.fresh_at = Instant::now();
+                                }
+                                sess.label()
+                            } else {
+                                "ゲーム".to_string()
+                            }
+                        } else {
+                            "ランチャー".to_string()
+                        };
+                        crash_count = crash_count.saturating_add(1);
+                        last_crash_summary = format!("{target_name}: {kind_label} (code={code})");
+                        let msg = if do_reload {
+                            format!("⚠️「{target_name}」で{kind_label}が発生したため自動復旧しました（累計 {crash_count} 回）")
+                        } else {
+                            format!("⚠️「{target_name}」で{kind_label}が発生しました。止まったままなら F5 で読み直してください（累計 {crash_count} 回）")
+                        };
+                        notice = Some((msg.clone(), Instant::now() + Duration::from_secs(8)));
+                        {
+                            native_host::toast(&(msg), Some(("📂 ログを開く".to_string(), json!({ "t": "open_dir", "which": "logs" }))), 8500, false);
+                        }
+                        if menu_open {
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                }
+                UserEvent::Feature(fe) => match fe {
+                    features::FeatureEvent::HudStats(stats) => {
+                        hud_stats.clear();
+                        for st in stats {
+                            hud_stats.insert(st.sid, st);
+                        }
+                        let rec_now = recorder.ui_state();
+                        let tiles: Vec<Value> = sessions
+                            .iter()
+                            .map(|s| {
+                                let (stage, soft) = memory_opt::stage_of(s.sid);
+                                let st = hud_stats.get(&s.sid);
+                                json!({
+                                    "sid": s.sid,
+                                    "ram_mb": st.map(|x| x.ws_mb).unwrap_or(0),
+                                    "private_mb": st.map(|x| x.private_mb).unwrap_or(0),
+                                    "procs": st.map(|x| x.procs).unwrap_or(0),
+                                    "badge": features::hud::badge_for(stage, soft, false),
+                                    "detached": s.detached_win.is_some(),
+                                })
+                            })
+                            .collect();
+                        let payload = json!({
+                            "enabled": settings.v08.perf_hud_enabled,
+                            "tiles": tiles,
+                            "total_mb": last_usage.as_ref().map(|u| u.private_mb).unwrap_or(0),
+                            "vram_mb": last_usage.as_ref().map(|u| u.vram_used_mb).unwrap_or(0),
+                            "vram_budget_mb": last_usage.as_ref().map(|u| u.vram_budget_mb).unwrap_or(0),
+                            "dropped": if rec_now.is_recording || rec_now.replay_active { rec_now.dropped_frames } else { 0 },
+                            "idle_saver": features::idle::is_active(),
+                            "detached_windows": window_detach::count(),
+                        });
+                        if let Some(_lwv) = launcher_wv.as_ref() {
+                            native_host::hud(payload);
+                        }
+                        // 分離ウィンドウはタイトルに RAM と状態を出す
+                        for w in window_detach::snapshot() {
+                            if let Some(s) = sessions.iter().find(|s| s.sid == w.active) {
+                                let (stage, soft) = memory_opt::stage_of(s.sid);
+                                let ram = hud_stats.get(&s.sid).map(|x| x.private_mb).unwrap_or(0);
+                                let extra = if w.tabs.len() >= 2 { format!("（タブ {} 件）", w.tabs.len()) } else { String::new() };
+                                window_detach::set_title(
+                                    w.id,
+                                    &format!("{}{extra} ・ RAM {ram} MB ・ {} - PlayCockpit 分離ウィンドウ", s.label(), features::hud::badge_for(stage, soft, false)),
+                                );
+                            }
+                        }
+                    }
+                    features::FeatureEvent::AlertColor { sid, rule, rgb } if rule == features::still::PROBE_RULE => {
+                        let ch = features::still::feed(still_watch.entry(sid).or_default(), sid, rgb);
+                        if ch != features::still::Change::None {
+                            if ch == features::still::Change::Moved {
+                                sidekit::flash(sid);
+                            }
+                            if view_mode == ViewMode::MultiView {
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                        }
+                    }
+                    features::FeatureEvent::AlertColor { sid, rule, rgb } => {
+                        let Some(r) = settings.v08.alerts.get(rule).cloned() else { return };
+                        let now = app_started.elapsed().as_secs();
+                        let fired = alert_color.entry((sid, rule)).or_default().feed(rgb, r.threshold, now, r.cooldown_sec);
+                        if fired {
+                            let game = sessions.iter().find(|s| s.sid == sid).map(|s| s.label()).unwrap_or_default();
+                            let label = if r.label.is_empty() { "画面が変わりました".to_string() } else { r.label.clone() };
+                            let text = format!("【{game}】{label}");
+                            tray.notify("PlayCockpit", &text);
+                            notify_event(&settings, "alert", &text, None, 8000);
+                            notice = Some((format!("🔔 {text}"), Instant::now() + Duration::from_secs(8)));
+                            alert_flash(&sessions, Some(sid));
+                            if view_mode == ViewMode::MultiView {
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                            let _ = watch_tx.send(WatchCmd::Write("alert", json!({ "sid": sid, "rule": rule, "kind": "color", "rgb": rgb })));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                    features::FeatureEvent::JobDone { kind, ok, message, path } => {
+                        let label = match kind.as_str() {
+                            "trim" => "切り出し",
+                            "compress" => "Discord 向け圧縮",
+                            "stitch" => "スクショの結合",
+                            _ => "処理",
+                        };
+                        let msg = if ok { format!("{label}が終わりました：{message}") } else { format!("{label}に失敗しました：{message}") };
+                        notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
+                        let _ = watch_tx.send(WatchCmd::Write("gallery_job", json!({ "kind": kind, "ok": ok, "path": path })));
+                        if let Some(_lwv) = launcher_wv.as_ref() {
+                            let list = features::gallery::list_with_favs(&media_dirs_for(&settings, &dir, &clip_dir, &shot_dir), 300, Some(&dir));
+                            {
+                                native_host::gallery_job(&msg);
+                                native_host::gallery(json!({ "items": list, "ffmpeg": recorder.capabilities().ffmpeg_exe.is_some() }));
+                                let _ = ok;
+                            };
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    features::FeatureEvent::OcrText(res) => {
+                        let (msg, text) = match res {
+                            Ok(t) if !t.trim().is_empty() => {
+                                let copied = features::ocr::copy_text_to_clipboard(&t);
+                                (
+                                    if copied {
+                                        format!("📝 {} 文字を読み取り、クリップボードへ入れました", t.chars().count())
+                                    } else {
+                                        format!("📝 {} 文字を読み取りました（クリップボードへは入れられませんでした）", t.chars().count())
+                                    },
+                                    t,
+                                )
+                            }
+                            Ok(_) => ("📝 文字が見つかりませんでした".to_string(), String::new()),
+                            Err(e) => (format!("📝 {e}"), String::new()),
+                        };
+                        notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
+                        if let Some(s) = target_sid_for_focus(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                            let preview: String = text.chars().take(200).collect();
+                            let body = if preview.is_empty() { msg.clone() } else { format!("{msg}\n{preview}") };
+                            // v1.4.0（C-03）読み取った文字で Google・Wiki・翻訳
+                            let (gname, wiki) = s.entry.as_ref().map(|g| (g.name.clone(), g.wiki_search.clone())).unwrap_or_default();
+                            let acts: Vec<(String, Value)> = features::ocr::lookup_links(&text, &gname, &wiki)
+                                .into_iter()
+                                .map(|(label, url)| (label, json!({ "t": "open_url", "url": url })))
+                                .collect();
+                            native_host::toast_multi(&body, acts, 15000, false);
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    features::FeatureEvent::DisplayWake => {
+                        // v1.0 7章 3 層目：表示中の WebView2 の見え方だけ付け直す（読み直しはしない）
+                        if settings.freeze_guard.resync_on_display_wake {
+                            let mut n = 0;
+                            for s in &sessions {
+                                let shown = match s.detached_win {
+                                    Some(_) => window_detach::is_shown(s.sid),
+                                    None => match view_mode {
+                                        ViewMode::Single(id) => id == s.sid,
+                                        ViewMode::MultiView => true,
+                                        ViewMode::Launcher => false,
+                                    },
+                                };
+                                if shown {
+                                    let _ = s.webview.set_visible(false);
+                                    let _ = s.webview.set_visible(true);
+                                    unsafe {
+                                        let _ = wry::WebViewExtWindows::controller(&s.webview).NotifyParentWindowPositionChanged();
+                                    }
+                                    n += 1;
+                                }
+                            }
+                            let _ = watch_tx.send(WatchCmd::Write("display_wake_resync", json!({ "views": n })));
+                        }
+                    }
+                    features::FeatureEvent::BenchTick => {
+                        let Some(b) = bench.as_mut() else { return };
+                        if b.finished {
+                            return;
+                        }
+                        if b.in_measure() {
+                            let t = b.elapsed() - features::bench::WARMUP_SECS;
+                            let total = last_usage.as_ref().map(|u| u.private_mb).unwrap_or(0);
+                            for s in &sessions {
+                                b.samples.push(features::bench::Sample {
+                                    t,
+                                    sid: s.sid,
+                                    game: s.label(),
+                                    fps: s.last_fps as u32,
+                                    total_ram_mb: total,
+                                    game_ram_mb: hud_stats.get(&s.sid).map(|x| x.private_mb).unwrap_or(0),
+                                });
+                            }
+                        } else if b.done() {
+                            b.finished = true;
+                            let (date, h, m) = watch::now_local_hm();
+                            let stamp = format!("{}_{h:02}{m:02}", date.replace('-', ""));
+                            let msg = match features::bench::write_csv(&log_dir, &b.samples, &stamp) {
+                                Ok(p) => format!("ベンチマーク完了：{}", p.display()),
+                                Err(e) => format!("ベンチマークの保存に失敗しました：{e}"),
+                            };
+                            let _ = watch_tx.send(WatchCmd::Write("benchmark", json!({ "message": msg, "samples": b.samples.len() })));
+                            notice = Some((msg, Instant::now() + Duration::from_secs(10)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            settings.launch_new_window = bench_orig_new_window;
+                            unsafe {
+                                let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+                                    Some(windows::Win32::Foundation::HWND(main_hwnd as *mut _)),
+                                    windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+                                    windows::Win32::Foundation::WPARAM(0),
+                                    windows::Win32::Foundation::LPARAM(0),
+                                );
+                            }
+                        }
+                    }
+                },
+                UserEvent::DragPoll => {
+                    if let Some(sid) = window_detach::drag_tracker::dragging_sid() {
+                        if let (Some(cur), Some((main_rect, thr))) = (
+                            window_detach::drag_tracker::cursor_pos(),
+                            window_detach::drop_main_rect(main_hwnd, settings.window_detach.drag_out_threshold_px),
+                        ) {
+                            let from_win = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.detached_win);
+                            let hint: &'static str = match window_detach::drag_tracker::classify(
+                                cur,
+                                main_rect,
+                                &window_detach::window_rects(),
+                                thr,
+                            ) {
+                                window_detach::DropTarget::MainWindow => if from_win.is_some() { "redock" } else { "reorder" },
+                                window_detach::DropTarget::Detached(id) => if from_win == Some(id) { "stay" } else { "merge" },
+                                window_detach::DropTarget::NewWindow => if settings.window_detach.enabled { "detach" } else { "stay" },
+                            };
+                            if hint != last_drag_hint {
+                                last_drag_hint = hint;
+                                native_host::drag_hint(hint);
+                            }
+                        }
+                    }
+                }
+                UserEvent::Tick => {
+                    {
+                        // v1.0 7章・8章の見回り
+                        runtime_opt::set_cap_config(&settings.runtime_opt);
+                        let live_now: Vec<usize> = sessions.iter().map(|s| s.sid).collect();
+                        isolated_envs.retain(|id, _| sessions.iter().any(|s| s.entry.as_ref().map(|g| &g.id) == Some(id)));
+                        if sessions.is_empty() {
+                            // 全ゲーム停止：共有の WebView2 環境を手放して、次の起動で GPU プロセスを新しくする
+                            if shared_env.is_some() {
+                                shared_env = None;
+                            }
+                            hang_watch.disarm();
+                        }
+                        let idle_now = features::idle::idle_secs();
+                        let rec_now = recorder.ui_state();
+                        let any_rec = rec_now.is_recording || rec_now.replay_active || recorder::solo_count() > 0;
+                        if settings.freeze_guard.draw_hang_detect_enabled {
+                            let active = target_sid_for_focus(view_mode, focused_sid, &sessions).filter(|id| {
+                                sessions.iter().any(|s| {
+                                    s.sid == *id
+                                        && s.on_game_host
+                                        && (s.detached_win.map(|_| window_detach::is_shown(*id)).unwrap_or(!window.is_minimized() && !hidden_in_tray))
+                                })
+                            });
+                            match active {
+                                Some(sid) if is_focused && idle_now < 3 && !recorder.is_busy_for_sid(sid) => {
+                                    hang_watch.on_input(sid, Instant::now());
+                                }
+                                None => hang_watch.disarm(),
+                                _ => {}
+                            }
+                            if let Some(sid) = active {
+                                let draw = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.last_draw_at);
+                                if let Some(hung) = hang_watch.check(
+                                    Instant::now(),
+                                    draw,
+                                    freeze_guard::last_network(sid),
+                                    effective_cdp,
+                                    Duration::from_secs(settings.freeze_guard.draw_hang_timeout_sec),
+                                ) {
+                                    let name = sessions.iter().find(|s| s.sid == hung).map(|s| s.label()).unwrap_or_default();
+                                    let auto = settings.freeze_guard.draw_hang_auto_reload && !recorder.is_busy_for_sid(hung);
+                                    if auto {
+                                        if let Some(s) = sessions.iter_mut().find(|s| s.sid == hung) {
+                                            if let Some(c) = s.core.as_ref() {
+                                                unsafe {
+                                                    let _ = c.Reload();
+                                                }
+                                            }
+                                            s.fresh_at = Instant::now();
+                                        }
+                                    }
+                                    let msg = if auto {
+                                        format!("「{name}」が {} 秒以上反応しなかったため読み直しました", settings.freeze_guard.draw_hang_timeout_sec)
+                                    } else {
+                                        format!("「{name}」が {} 秒以上反応していません。止まったままなら F5 で読み直してください", settings.freeze_guard.draw_hang_timeout_sec)
+                                    };
+                                    notice = Some((msg, Instant::now() + Duration::from_secs(10)));
+                                    let _ = watch_tx.send(WatchCmd::Write("draw_hang", json!({ "sid": hung, "auto_reload": auto })));
+                                }
+                            }
+                        }
+                        // 4 層目：予防リフレッシュ（1 分に 1 本まで）
+                        if last_preventive.map(|t| t.elapsed() >= Duration::from_secs(60)).unwrap_or(true) {
+                            let fresh: Vec<(usize, Instant)> = sessions.iter().map(|s| (s.sid, s.fresh_at)).collect();
+                            if let Some(sid) = freeze_guard::pick_preventive(&settings.freeze_guard, idle_now, any_rec, &fresh, Instant::now()) {
+                                if let Some(s) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                    if let Some(c) = s.core.as_ref() {
+                                        unsafe {
+                                            let _ = c.Reload();
+                                        }
+                                    }
+                                    s.fresh_at = Instant::now();
+                                    last_preventive = Some(Instant::now());
+                                    let _ = watch_tx.send(WatchCmd::Reload { sid, by: "preventive".into(), usage: json!({ "idle_secs": idle_now }) });
+                                }
+                            }
+                        }
+                        let _ = live_now;
+                        // v0.8 分離ウィンドウ：止めたゲームのタブを外し、空になった窓を閉じる
+                        for (_, sid) in window_detach::all_tabs() {
+                            if !sessions.iter().any(|s| s.sid == sid) {
+                                window_detach::remove_tab(sid);
+                            }
+                        }
+                        window_detach::prune_empty();
+                        for sid in 1..next_sid {
+                            if !sessions.iter().any(|s| s.sid == sid) {
+                                runtime_opt::forget(sid);
+                                freeze_guard::forget_network(sid);
+                            }
+                        }
+                    }
+                    {
+                        // v0.8.5〜v0.9.0 の見回り（放置省電力・コールドリロード・HUD・アラート・音量補正）
+                        feature_tick = feature_tick.wrapping_add(1);
+                        let now_secs = app_started.elapsed().as_secs();
+                        let idle_s = features::idle::idle_secs();
+                        // v1.6.0（⑤）全部の読み直しは 2 秒に 1 本ずつ（CPU の山を作らない）。録画中のゲームは飛ばす
+                        if !stagger_queue.is_empty() {
+                            let sid = stagger_queue.remove(0);
+                            if !recorder.is_busy_for_sid(sid) {
+                                if let Some(c) = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.core.as_ref()) {
+                                    unsafe {
+                                        let _ = c.Reload();
+                                    }
+                                    let _ = watch_tx.send(WatchCmd::Reload { sid, by: "mv_all".into(), usage: Value::Null });
+                                }
+                            }
+                            if stagger_queue.is_empty() {
+                                notice = Some(("全部の読み直しが終わりました".into(), Instant::now() + Duration::from_secs(4)));
+                            }
+                        }
+                        // v1.6.0（③）全体管理ビューのタイルを 6 秒ごとに測る（OFF・ほかの表示のときは静止の表を空に）
+                        if settings.tile_watch && view_mode == ViewMode::MultiView {
+                            if feature_tick.is_multiple_of(3) {
+                                for s in sessions.iter().filter(|s| s.detached_win.is_none() && s.on_game_host && s.game_only) {
+                                    if let Some(c) = s.core.as_ref() {
+                                        features::alerts::probe_color(c, s.sid, features::still::PROBE_RULE, [0.0, 0.0, 1.0, 1.0], proxy.clone());
+                                    }
+                                }
+                            }
+                        } else if !still_watch.is_empty() {
+                            for sid in still_watch.keys() {
+                                features::still::clear(*sid);
+                            }
+                            still_watch.clear();
+                        }
+                        // v1.6.0（②）外部シェーダーが重い（GPU 16 ms 超えが 6 秒続く）なら FP16 へ
+                        {
+                            let ext_on = !settings.external_shader.is_empty() && !settings.ext_fp16;
+                            if adaptive.tick(settings.adaptive_fp16 && ext_on, upscale::perf().map(|p| p.0)) {
+                                native_host::toast("GPU が重いので外部シェーダーを半精度（FP16）に切り替えました", None, 5000, true);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                        // v1.6.0（⑥）夜のプロファイル
+                        {
+                            let (_, h, _) = watch::now_local_hm();
+                            let inside = features::night::in_window(h, settings.night_start, settings.night_end);
+                            let step = features::night::step(settings.night_on, inside, settings.night_saved.is_some());
+                            if step != features::night::Step::None {
+                                if step == features::night::Step::Enter {
+                                    settings.night_saved = Some((settings.color_warmth, settings.volume, settings.mv_inactive_fps));
+                                    let (w, v, f) = features::night::night_values(settings.color_warmth, settings.volume, settings.mv_inactive_fps);
+                                    settings.color_warmth = w;
+                                    settings.volume = v;
+                                    settings.mv_inactive_fps = f;
+                                    native_host::toast("夜のプロファイル：ナイトモード・音量 30%・裏の FPS 15 にしました", None, 5000, true);
+                                } else if let Some((w, v, f)) = settings.night_saved.take() {
+                                    settings.color_warmth = w;
+                                    settings.volume = v;
+                                    settings.mv_inactive_fps = f;
+                                    native_host::toast("夜のプロファイルを終えて、元の設定に戻しました", None, 5000, true);
+                                }
+                                settings.save(&dir);
+                                if !settings.master_volume_internal {
+                                    winutil::set_tree_volume(&non_iso_tree_pids(), settings.volume as f32 / 100.0);
+                                }
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                        // v1.4.0（A-01）ほかのアプリが全画面で前面：省電力＋消音＋超解像を止める。録画中は譲らない
+                        {
+                            let rec_now = recorder.ui_state();
+                            let recording = rec_now.is_recording || rec_now.replay_active || recorder::solo_count() > 0;
+                            let want = settings.v08.idle.yield_fullscreen
+                                && !recording
+                                && !sessions.is_empty()
+                                && !boss_hidden
+                                && features::fs_yield::other_app_fullscreen(main_hwnd);
+                            if let Some(on) = yield_state.update(want) {
+                                features::idle::set_yield(on, settings.v08.idle.yield_mute);
+                                let _ = watch_tx.send(WatchCmd::Write("fs_yield", json!({ "on": on })));
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                        if let Some(on) = idle_state.update(idle_s, &settings.v08.idle) {
+                            features::idle::set_active(on);
+                            let _ = watch_tx.send(WatchCmd::Write("idle_saver", json!({ "on": on, "idle_secs": idle_s })));
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                        }
+                        // #9 コールドリロード：1 回の見回りで 1 本ずつ。途中で操作が戻ったら残りはやめる
+                        if !cold_queue.is_empty() {
+                            if idle_s < settings.v08.cold_reload.require_idle_sec {
+                                cold_queue.clear();
+                            } else {
+                                let sid = cold_queue.remove(0);
+                                if !recorder.is_busy_for_sid(sid) {
+                                    if let Some(c) = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.core.as_ref()) {
+                                        unsafe {
+                                            let _ = c.Reload();
+                                        }
+                                        let _ = watch_tx.send(WatchCmd::Reload { sid, by: "cold_reload".into(), usage: json!({ "idle_secs": idle_s }) });
+                                    }
+                                }
+                            }
+                        } else if settings.v08.cold_reload.enabled && !sessions.is_empty() {
+                            let (date, h, m) = watch::now_local_hm();
+                            let lim = if settings.mem_limit_mb == 0 {
+                                0
+                            } else {
+                                settings.mem_limit_mb.saturating_mul(sessions.len() as u64).min(32_000)
+                            };
+                            let game_mb = last_usage
+                                .as_ref()
+                                .map(|u| memory_opt::game_ram_mb(u.private_mb, recorder.ui_state().replay_memory_mb as u64))
+                                .unwrap_or(0);
+                            if let Some(trig) = features::cold_reload::decide(
+                                &settings.v08.cold_reload,
+                                &cold_state,
+                                &date,
+                                (h as u32, m as u32),
+                                idle_s,
+                                lim > 0 && game_mb >= lim,
+                                now_secs,
+                            ) {
+                                match trig {
+                                    features::cold_reload::Trigger::Scheduled => cold_state.last_scheduled_date = date.clone(),
+                                    features::cold_reload::Trigger::MemoryLimit => cold_state.last_mem_reload_at = Some(now_secs),
+                                }
+                                cold_queue = sessions.iter().filter(|s| !recorder.is_busy_for_sid(s.sid)).map(|s| s.sid).collect();
+                                notice = Some((
+                                    format!("放置中のため、ゲームを順に読み直してメモリを戻します（{} 本）", cold_queue.len()),
+                                    Instant::now() + Duration::from_secs(8),
+                                ));
+                                let _ = watch_tx.send(WatchCmd::Write("cold_reload", json!({ "trigger": if matches!(trig, features::cold_reload::Trigger::MemoryLimit) { "memory_limit" } else { "schedule" }, "count": cold_queue.len() })));
+                            }
+                        }
+                        // #1 HUD：全体管理ビューか分離ウィンドウがあるときだけ数える
+                        if settings.v08.perf_hud_enabled && (view_mode == ViewMode::MultiView || window_detach::count() > 0) {
+                            let targets: Vec<(usize, ICoreWebView2)> =
+                                sessions.iter().filter_map(|s| s.core.clone().map(|c| (s.sid, c))).collect();
+                            features::hud::collect_and_measure(targets, proxy.clone());
+                        }
+                        // #6 アラート
+                        if !settings.v08.alerts.is_empty() {
+                            for s in &sessions {
+                                let key = s.key();
+                                for (i, r) in settings.v08.alerts.iter().enumerate() {
+                                    if !r.applies_to(&key) {
+                                        continue;
+                                    }
+                                    let Some(c) = s.core.as_ref() else { continue };
+                                    if r.kind == "color" {
+                                        if feature_tick.is_multiple_of(2) && s.on_game_host && s.game_only {
+                                            features::alerts::probe_color(c, s.sid, i, r.rect, proxy.clone());
+                                        }
+                                    } else if let Some(playing) = features::alerts::is_playing_audio(c) {
+                                        if alert_audio.entry((s.sid, i)).or_default().feed(playing, now_secs, r.cooldown_sec) {
+                                            let label = if r.label.is_empty() { "音が鳴りました".to_string() } else { r.label.clone() };
+                                            let text = format!("【{}】{label}", s.label());
+                                            tray.notify("PlayCockpit", &text);
+                                            notify_event(&settings, "alert", &text, None, 8000);
+                                            notice = Some((format!("🔔 {text}"), Instant::now() + Duration::from_secs(8)));
+                                            let _ = watch_tx.send(WatchCmd::Write("alert", json!({ "sid": s.sid, "rule": i, "kind": "audio" })));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        let live: Vec<usize> = sessions.iter().map(|s| s.sid).collect();
+                        alert_color.retain(|(sid, _), _| live.contains(sid));
+                        alert_audio.retain(|(sid, _), _| live.contains(sid));
+                        hud_stats.retain(|sid, _| live.contains(sid));
+                        // #8 音量計の ON/OFF を各ページへ（10 秒ごと）
+                        if feature_tick % 5 == 1 {
+                            let on = settings.v08.audio_normalizer_enabled;
+                            for s in &sessions {
+                                let _ = s.webview.evaluate_script(&format!("window.__apAudioMeter && window.__apAudioMeter({on})"));
+                            }
+                            features::normalizer::shared_forget(&live);
+                        }
+                    }
+                    {
+                        // 省メモリ＆低負荷チューニング（Stage 0/1/2・ランチャー休止）の見回り
+                        // v1.1.1 録っているゲームはすべて守る（個別録画・全画面録画も）
+                        let prot: Vec<usize> = sessions.iter().map(|s| s.sid).filter(|sid| recorder.is_busy_for_sid(*sid)).collect();
+                        memory_opt::set_protected(prot);
+                        let window_hidden = window.is_minimized() || hidden_in_tray || boss_hidden;
+                        let views = memopt_views(&sessions, view_mode, focused_sid, window_hidden, &settings);
+                        if memory_opt::tick(
+                            &sessions,
+                            &views,
+                            &settings.memory_opt,
+                            window.inner_size(),
+                        ) {
+                            layout_views(
+                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                            );
+                        }
+                        for ev in memory_opt::drain_log() {
+                            let _ = watch_tx.send(WatchCmd::Write("memopt", ev));
+                        }
+                    }
+                    if let Some((_, until)) = &notice {
+                        if Instant::now() >= *until {
+                            notice = None;
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                    let (local_date, local_h, local_m) = watch::now_local_hm();
+                    stats_mem_tick = stats_mem_tick.wrapping_add(1);
+                    if stats_mem_tick.is_multiple_of(30) {
+                        play_stats.save_if_dirty(&dir);
+                    }
+                    // プレイ時間トラッキング（2秒ごとに起動中の各ゲームに加算し、60秒ごと・終了時に保存）
+                    for s in &sessions {
+                        if s.on_game_host {
+                            if let Some(se) = s.entry.as_ref() {
+                                if let Some(g) = games.iter_mut().find(|x| x.id == se.id && x.host == se.host) {
+                                    g.add_play_secs(2, &local_date);
+                                    playtime_dirty = true;
+                                    // v1.5.0（C-04）日別・時間帯の統計とメモリ
+                                    play_stats.add_secs(&g.key(), &g.name, &local_date, local_h, 2);
+                                    if let Some(st) = hud_stats.get(&s.sid) {
+                                        if stats_mem_tick.is_multiple_of(15) {
+                                            play_stats.add_mem(&g.key(), st.private_mb);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    playtime_tick = playtime_tick.wrapping_add(1);
+                    if playtime_dirty && playtime_tick.is_multiple_of(30) {
+                        playtime_dirty = false;
+                        config::save_games(&dir, &games);
+                    }
+                    if view_mode == ViewMode::MultiView {
+                        if let Some(_lwv) = launcher_wv.as_ref() {
+                            let mut fps_map = serde_json::Map::new();
+                            for s in &sessions {
+                                let fresh = s.fps_updated_at.map(|t| t.elapsed() < Duration::from_secs(5)).unwrap_or(false);
+                                if fresh {
+                                    fps_map.insert(s.sid.to_string(), json!(s.last_fps));
+                                }
+                            }
+                            if !fps_map.is_empty() {
+                                native_host::tile_fps(&fps_map);
+                            }
+                        }
+                    }
+                    // v1.3.0：録画の状態（個別録画の出入りも）・1 分前通知・パネル・同期フォルダ（1 分ごと）・点滅の後片づけ
+                    {
+                        let st = recorder.ui_state();
+                        sidekit::set_recording(st.is_recording || st.replay_active || !solo_recs.is_empty());
+                    }
+                    if settings.kit.pre_notify {
+                        for label in kit.due_soon(&timers.items, timer::now_unix_i64()) {
+                            let msg = format!("⏰ あと 1 分：{label}");
+                            notify_event(&settings, "timer", &msg, None, 6000);
+                            notice = Some((msg, Instant::now() + Duration::from_secs(6)));
+                        }
+                    }
+                    kit.refresh_dirty_stats(&dir);
+                    // v1.4.0（F-08）専用環境のゲームが裏にいる間は、1 分ごとにその環境のプロセスのメモリを返す
+                    if kit_tick.is_multiple_of(30) {
+                        let roots: Vec<u32> = sessions
+                            .iter()
+                            .filter(|s| memory_opt::stage_of(s.sid).0 != memory_opt::Stage::Active && !recorder.is_busy_for_sid(s.sid))
+                            .filter_map(|s| s.audio_root)
+                            .collect();
+                        if !roots.is_empty() {
+                            bg_worker::run(move || {
+                                let pids: Vec<u32> = roots.into_iter().flat_map(mem::webview_tree_of).collect();
+                                mem::trim_pids(&pids);
+                            });
+                        }
+                    }
+                    // v1.4.0（A-04）イベント・メンテの予定の知らせ
+                    for msg in kit.due_events(&dir, timer::now_unix_i64()) {
+                        notify_event(&settings, "timer", &msg, None, 10000);
+                        tray.notify("PlayCockpit", &msg);
+                        notice = Some((msg, Instant::now() + Duration::from_secs(10)));
+                    }
+                    push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
+                    sync_memo_overlay(main_hwnd, &sessions, view_mode, focused_sid, &kit, hidden_in_tray || boss_hidden || window.is_minimized());
+                    kit_tick = kit_tick.wrapping_add(1);
+                    if kit_tick.is_multiple_of(30) && !settings.kit.mirror_dir.is_empty() {
+                        let (a, b) = (dir.clone(), std::path::PathBuf::from(&settings.kit.mirror_dir));
+                        bg_worker::run(move || {
+                            sidekit::mirror(&a, &b);
+                        });
+                    }
+                    if sidekit::flash_ended() && view_mode == ViewMode::MultiView {
+                        push_launcher(
+                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                        );
+                    }
+                    let fired = timers.poll_due(timer::now_unix_i64(), &local_date, local_h, local_m);
+                    if !fired.is_empty() {
+                        timers.save(&dir);
+                        let mut first_game_key = String::new();
+                        let mut need_focus_win = false;
+                        let mut target_switch_sid: Option<usize> = None;
+                        for t in &fired {
+                            if first_game_key.is_empty() && !t.game_key.is_empty() {
+                                first_game_key = t.game_key.clone();
+                            }
+                            if t.auto_focus {
+                                need_focus_win = true;
+                                if !t.game_key.is_empty() {
+                                    target_switch_sid = sessions.iter().find(|s| s.key() == t.game_key).map(|s| s.sid);
+                                }
+                            }
+                            if t.action == "reload_all" {
+                                for s in &sessions {
+                                    if let Some(c) = s.core.as_ref() {
+                                        cdp_call(c, "Page.reload", r#"{"ignoreCache":true}"#);
+                                    }
+                                }
+                            } else if t.action == "reload_game" && !t.game_key.is_empty() {
+                                if let Some(s) = sessions.iter().find(|s| s.key() == t.game_key) {
+                                    if let Some(c) = s.core.as_ref() {
+                                        cdp_call(c, "Page.reload", r#"{"ignoreCache":true}"#);
+                                    }
+                                }
+                            }
+                        }
+                        if need_focus_win {
+                            boss_hidden = false;
+                            hidden_in_tray = false;
+                            if !settings.minimize_to_tray {
+                                tray.hide();
+                            }
+                            window.set_visible(true);
+                            window.set_minimized(false);
+                            window.set_focus();
+                            if let Some(tsid) = target_switch_sid {
+                                let next_vm = if view_mode == ViewMode::MultiView {
+                                    focused_sid = Some(tsid);
+                                    ViewMode::MultiView
+                                } else {
+                                    ViewMode::Single(tsid)
+                                };
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, next_vm,
+                                );
+                            }
+                            apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                        }
+                        let labels: Vec<String> = fired.iter().map(|t| t.label.clone()).collect();
+                        let msg = format!("⏰ タイマー通知：{}", labels.join(" / "));
+                        tray.notify("PlayCockpit リマインダー", &msg);
+                        notice = Some((msg.clone(), Instant::now() + Duration::from_secs(10)));
+                        {
+                            let act = (!first_game_key.is_empty())
+                                .then(|| ("🎮 ゲームへ移動".to_string(), json!({ "t": "jump_game_key", "key": first_game_key })));
+                            notify_event(&settings, "timer", &msg, act, 8500);
+                            // v1.3.0 #9：窓とタイルを点滅
+                            let fsid = sessions.iter().find(|s| !first_game_key.is_empty() && s.key() == first_game_key).map(|s| s.sid);
+                            alert_flash(&sessions, fsid);
+                        }
+                        if menu_open {
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    let cur_sess = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                        .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        .or_else(|| sessions.last());
+                    let next_pc = features::pc_games::scan_running_pc_games(&pc_store.games, &pc_running);
+                    let pc_state_changed = next_pc.len() != pc_running.len()
+                        || next_pc.keys().any(|k| {
+                            let n = &next_pc[k];
+                            pc_running.get(k).map(|o| o.pid != n.pid || o.hwnd != n.hwnd).unwrap_or(true)
+                        });
+                    pc_running = next_pc;
+                    let now_u_pc = timer::now_unix_i64();
+                    let mut pc_up_dropped = false;
+                    for (gid, r) in &mut pc_running {
+                        if let Some(g) = pc_store.games.iter_mut().find(|x| x.id == *gid) {
+                            if g.priority_boost && !r.boosted && features::pc_games::boost_process_priority(r.pid) {
+                                r.boosted = true;
+                            }
+                            if g.remember_window_pos && r.hwnd != 0 {
+                                if !r.pos_restored {
+                                    r.pos_restored = true;
+                                    if let (Some(x), Some(y), Some(w), Some(h)) = (g.win_x, g.win_y, g.win_w, g.win_h) {
+                                        let _ = features::pc_games::apply_window_rect(r.hwnd, x, y, w, h);
+                                    }
+                                } else if pc_save_tick.is_multiple_of(5) {
+                                    if let Some((x, y, w, h)) = features::pc_games::capture_window_rect(r.hwnd) {
+                                        if g.win_x != Some(x) || g.win_y != Some(y) || g.win_w != Some(w) || g.win_h != Some(h) {
+                                            g.win_x = Some(x);
+                                            g.win_y = Some(y);
+                                            g.win_w = Some(w);
+                                            g.win_h = Some(h);
+                                            pc_dirty = true;
+                                        }
+                                    }
+                                }
+                            }
+                            g.add_play_secs(2, &local_date, now_u_pc);
+                            pc_dirty = true;
+                        }
+                    }
+                    if let Some(ref up_id) = pc_upscale_id {
+                        match pc_running.get(up_id).filter(|r| r.hwnd != 0) {
+                            Some(r) => {
+                                if PC_UPSCALE_HWND.load(Ordering::Relaxed) != r.hwnd {
+                                    PC_UPSCALE_HWND.store(r.hwnd, Ordering::Relaxed);
+                                    pc_up_dropped = true;
+                                }
+                            }
+                            None => {
+                                pc_upscale_id = None;
+                                PC_UPSCALE_HWND.store(0, Ordering::Relaxed);
+                                pc_up_dropped = true;
+                            }
+                        }
+                    }
+                    if pc_up_dropped {
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                    }
+                    if pc_rec_id.is_some() && !recorder.ui_state().is_recording {
+                        pc_rec_id = None;
+                    }
+                    pc_save_tick = pc_save_tick.wrapping_add(1);
+                    if pc_dirty && pc_save_tick.is_multiple_of(15) {
+                        pc_store.save(&dir);
+                        pc_dirty = false;
+                    }
+                    if pc_state_changed || !pc_running.is_empty() || pc_up_dropped {
+                        native_host::launcher_pc_data(pc_store.to_ui_json(
+                            &pc_running,
+                            pc_rec_id.as_deref(),
+                            pc_upscale_id.as_deref(),
+                            &local_date,
+                        ));
+                    }
+                    let (det, st_txt) = match cur_sess.and_then(|s| s.entry.as_ref()) {
+                        Some(g) => (
+                            g.name.clone(),
+                            if view_mode == ViewMode::MultiView {
+                                format!("全体管理ビュー ({}タイトル)", sessions.len())
+                            } else {
+                                "プレイ中".to_string()
+                            },
+                        ),
+                        None => {
+                            if let Some(pg) = pc_store.games.iter().find(|g| pc_running.contains_key(&g.id)) {
+                                (pg.name.clone(), "PC版プレイ中".to_string())
+                            } else {
+                                ("PlayCockpit".to_string(), "ランチャー待機中".to_string())
+                            }
+                        }
+                    };
+                    // v1.3.1（A-02）ボスキーで隠している間は Discord のプレイ中表示も消す
+                    let rpc_on = settings.discord_rpc && !boss_hidden;
+                    let rpc_key = (rpc_on, settings.discord_app_id.clone(), det.clone(), st_txt.clone());
+                    if last_rpc_state.as_ref() != Some(&rpc_key) {
+                        discord_rpc.configure(rpc_on, &settings.discord_app_id, &det, &st_txt);
+                        last_rpc_state = Some(rpc_key);
+                    }
+                    if last_auth_save.elapsed() >= Duration::from_secs(60) {
+                        if let Some(c) = sessions
+                            .iter()
+                            .find(|s| s.on_game_host && s.logged_in_seen && s.entry.as_ref().map(|g| g.is_dmm()).unwrap_or(true))
+                            .and_then(|s| s.core.as_ref())
+                        {
+                            last_auth_save = Instant::now();
+                            auth::save_dmm_cookies_async_at(c, auth_path.clone());
+                        }
+                    }
+                }
+                UserEvent::Diag { cache_mb, burst } => {
+                    last_cache_mb = Some(cache_mb);
+                    last_burst_summary = burst.clone();
+                    if menu_open {
+                        {
+                            native_host::diag(json!(cache_mb), burst.clone());
+                        }
+                    }
+                }
+                UserEvent::IconFetched { host, id, icon_url, title } => {
+                    let mut updated_name: Option<String> = None;
+                    if let Some(saved) = games.iter_mut().find(|g| g.id == id && g.host == host) {
+                        let mut changed = false;
+                        if let Some(url) = icon_url {
+                            if saved.icon_url != url {
+                                saved.icon_url = url;
+                                changed = true;
+                            }
+                        }
+                        if let Some(ft) = title {
+                            if !config::is_placeholder_title(&ft) && should_replace_title(&saved.name, &saved.id, &saved.host) {
+                                saved.name = ft.clone();
+                                updated_name = Some(ft);
+                                changed = true;
+                            }
+                        }
+                        if changed {
+                            config::save_games(&dir, &games);
+                        }
+                    }
+                    if let Some(new_nm) = updated_name {
+                        for s in &mut sessions {
+                            if let Some(cur) = s.entry.as_mut() {
+                                if cur.id == id && cur.host == host {
+                                    cur.name = new_nm.clone();
+                                }
+                            }
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    push_launcher(
+                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                    );
+                }
+                UserEvent::MemPurged { before_mb, after_mb } => {
+                    if let Some(u) = last_usage.as_mut() {
+                        u.private_mb = after_mb;
+                    }
+                    let diff = before_mb.saturating_sub(after_mb);
+                    notice = Some((
+                        if diff > 0 {
+                            format!("メモリ解放完了：{before_mb} MB → {after_mb} MB（-{diff} MB）")
+                        } else {
+                            format!("メモリ解放を実行しました（現在 {after_mb} MB）")
+                        },
+                        Instant::now() + Duration::from_secs(5),
+                    ));
+                    {
+                        native_host::purge_result(before_mb as i64, after_mb as i64);
+                        if mem_alert_shown && (settings.mem_limit_mb == 0 || after_mb < settings.mem_limit_mb) {
+                            mem_alert_shown = false;
+                            {}
+                        }
+                    }
+                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                }
+                UserEvent::UpdateAvailable { tag, url } => {
+                    latest_release = Some((tag, url));
+                    push_launcher(
+                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                    );
+                }
+                UserEvent::UpdateChecked(res) => {
+                    match res {
+                        Some((tag, url)) => {
+                            latest_release = Some((tag.clone(), url));
+                            notice = Some((format!("新しいバージョン {tag} が公開されています"), Instant::now() + Duration::from_secs(6)));
+                        }
+                        None => {
+                            notice = Some((format!("現在の v{} が最新です", env!("CARGO_PKG_VERSION")), Instant::now() + Duration::from_secs(4)));
+                        }
+                    }
+                    push_launcher(
+                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                    );
+                    if menu_open {
+                        push_menu(
+                            &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                            boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                            crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                            &last_burst_summary, &last_usage, &latest_release,
+                        );
+                    }
+                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                }
+                UserEvent::Tray(act) => match act {
+                    winutil::TrayAction::Mixer => {
+                        native_host::mixer_at_cursor(mixer_json(&sessions, &settings));
+                    }
+                    winutil::TrayAction::Show => {
+                        boss_hidden = false;
+                        hidden_in_tray = false;
+                        if !settings.minimize_to_tray {
+                            tray.hide();
+                        }
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                    }
+                    winutil::TrayAction::Launcher => {
+                        boss_hidden = false;
+                        hidden_in_tray = false;
+                        tray.hide();
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                        if is_child_window {
+                            if !winutil::focus_existing_launcher(&dir) {
+                                winutil::spawn_launcher_window();
+                            }
+                        } else {
+                            switch_view(
+                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
+                            );
+                            apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                    winutil::TrayAction::ToggleMute => {
+                        settings.muted = !settings.muted;
+                        settings.save(&dir);
+                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    winutil::TrayAction::ToggleClickThrough => {
+                        let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleClickThrough));
+                    }
+                    winutil::TrayAction::Exit => {
+                        window.set_visible(false);
+                        winutil::hide_all_tops();
+                        upscaler.shutdown();
+                        for (_, r) in solo_recs.values_mut() {
+                        r.stop_and_finalize(Duration::from_secs(3));
+                    }
+                    recorder.stop_and_finalize(Duration::from_secs(3));
+                        tray.shutdown();
+                        discord_rpc.shutdown();
+                        bg_worker::flush(Duration::from_millis(1500));
+                        winutil::exit_after(500);
+                        *control_flow = ControlFlow::Exit;
+                    }
+                },
+                UserEvent::Overlay(ev) => match ev {
+                    upscale::OverlayEvent::Mouse(params) => {
+                        let spot_id = if view_mode == ViewMode::MultiView && settings.mv_layout == "spotlight" {
+                            spotlight_sid.filter(|id| sessions.iter().any(|s| s.sid == *id)).or_else(|| sessions.first().map(|s| s.sid))
+                        } else {
+                            active_sid_of(view_mode)
+                        };
+                        if let Some(sess) = spot_id.and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                            if let Some(c) = sess.core.as_ref() {
+                                cdp_call(c, "Input.dispatchMouseEvent", &params);
+                            }
+                        }
+                    }
+                    upscale::OverlayEvent::Key(vk) => {
+                        if fkey_edge(vk, true) {
+                            let _ = proxy.send_event(UserEvent::Key(vk));
+                        }
+                    }
+                    upscale::OverlayEvent::KeyCdp(params) => {
+                        let spot_id = if view_mode == ViewMode::MultiView && settings.mv_layout == "spotlight" {
+                            spotlight_sid.filter(|id| sessions.iter().any(|s| s.sid == *id)).or_else(|| sessions.first().map(|s| s.sid))
+                        } else {
+                            active_sid_of(view_mode)
+                        };
+                        if let Some(sess) = spot_id.and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                            if let Some(c) = sess.core.as_ref() {
+                                cdp_call(c, "Input.dispatchKeyEvent", &params);
+                            }
+                        }
+                    }
+                    upscale::OverlayEvent::Screenshot { w, h, mut rgb } => {
+                        if let Some(s) = active_sid_of(view_mode).and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                            features::privacy::apply_rgb(w, h, &mut rgb, &features::privacy::masks_for(&settings.v08.privacy_masks, &s.key()));
+                        }
+                        let prefix = active_sid_of(view_mode)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                            .and_then(|s| s.entry.as_ref())
+                            .map(|g| g.id.clone())
+                            .unwrap_or_else(|| "upscaled".to_string());
+                        shots::save_shot_async(
+                            shot_dir.clone(),
+                            prefix,
+                            settings.shot_to_clipboard,
+                            proxy.clone(),
+                            move || {
+                                let png = codec::encode_png_rgb(w, h, &rgb)?;
+                                Some((w, h, rgb, png))
+                            },
+                        );
+                    }
+                    upscale::OverlayEvent::Compare { w, h, mut rgb } => {
+                        // 左右とも同じ大きさなので、目隠しは左右それぞれに当てる
+                        if let Some(s) = active_sid_of(view_mode).and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                            let masks = features::privacy::masks_for(&settings.v08.privacy_masks, &s.key());
+                            if !masks.is_empty() {
+                                let half = (w.saturating_sub(8)) / 2;
+                                let mut l = vec![0u8; (half * h * 3) as usize];
+                                let mut r = l.clone();
+                                let row = (half * 3) as usize;
+                                let full = (w * 3) as usize;
+                                for y in 0..h as usize {
+                                    l[y * row..(y + 1) * row].copy_from_slice(&rgb[y * full..y * full + row]);
+                                    r[y * row..(y + 1) * row].copy_from_slice(&rgb[y * full + full - row..(y + 1) * full]);
+                                }
+                                features::privacy::apply_rgb(half, h, &mut l, &masks);
+                                features::privacy::apply_rgb(half, h, &mut r, &masks);
+                                for y in 0..h as usize {
+                                    rgb[y * full..y * full + row].copy_from_slice(&l[y * row..(y + 1) * row]);
+                                    rgb[y * full + full - row..(y + 1) * full].copy_from_slice(&r[y * row..(y + 1) * row]);
+                                }
+                            }
+                        }
+                        shots::save_shot_async(shot_dir.clone(), "compare".into(), false, proxy.clone(), move || {
+                            let png = codec::encode_png_rgb(w, h, &rgb)?;
+                            Some((w, h, rgb, png))
+                        });
+                    }
+                    upscale::OverlayEvent::Error(msg) => {
+                        // 設定ファイルを勝手に書き換えてユーザーのGPU設定を壊さない（一時休止して通知のみ出す）
+                        gpu_runtime_paused = true;
+                        {
+                            native_host::toast(&(format!("{msg}（設定値は保持され、この画面のみ元画質で継続します）")), None, 8500, false);
+                        }
+                        notice = Some((msg, Instant::now() + Duration::from_secs(6)));
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                },
+                UserEvent::ClipTick => {
+                    if !clip_active.load(Ordering::Relaxed) || clip_in_flight {
+                        return;
+                    }
+                    if clip_frames.len() >= 50 {
+                        let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleClipRec));
+                        return;
+                    }
+                    let bh = bar_height(settings.show_keybar);
+                    if let Some(s) = target_sid_for_focus(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|x| x.sid == id)) {
+                        if let Some(c) = s.core.as_ref() {
+                            clip_in_flight = true;
+                            let entry = s.entry.as_ref();
+                            let eff_int = settings.effective_integer_scale(entry);
+                            let gw = s.cur_w.max(320) as f64;
+                            let gh = s.cur_h.max(240) as f64;
+                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                            if view_mode == ViewMode::MultiView {
+                                let tiles = compute_tiles(&window, &sessions, &settings, spotlight_sid, is_fullscreen);
+                                if let Some(t) = tiles.iter().find(|x| x.sid == s.sid) {
+                                    let z = if s.on_game_host && s.game_only { fit_zoom_area(t.w as f64, t.game_h() as f64, eff_int, gw, gh) } else { 1.0 };
+                                    let ox = ((t.w as f64 / z) - gw).max(0.0) / 2.0;
+                                    let oy = ((t.game_h() as f64 / z) - gh).max(0.0) / 2.0;
+                                    cdp_clip_frame(c, &proxy, Some(s.sid), (ox, oy), t.w as f64 / z, t.game_h() as f64 / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
+                                }
+                            } else {
+                                let z = if !s.on_game_host { 1.0 } else { fit_zoom(&window, s.game_only, eff_int, bh, gw, gh) };
+                                let origin = game_origin(&window, s.game_only, eff_int, false, bh, gw, gh);
+                                cdp_clip_frame(c, &proxy, Some(s.sid), origin, sz.width / z, sz.height / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
+                            }
+                        }
+                    }
+                }
+                UserEvent::ClipFrame { sid, json: raw, origin, css_w, css_h, game_w, game_h, crop } => {
+                    clip_in_flight = false;
+                    if !clip_active.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let clip_masks = sid
+                        .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        .map(|s| features::privacy::masks_for(&settings.v08.privacy_masks, &s.key()))
+                        .unwrap_or_default();
+                    if let Some((w, h, mut rgb)) = serde_json::from_str::<Value>(&raw)
+                        .ok()
+                        .and_then(|v| codec::base64_decode(v["data"].as_str()?))
+                        .and_then(|bytes| {
+                            if crop {
+                                shots::crop_and_encode_shot(&bytes, origin, css_w, css_h, game_w, game_h).map(|(w, h, r, _)| (w, h, r))
+                            } else {
+                                codec::decode_png_rgb(&bytes)
+                            }
+                        })
+                    {
+                        if crop {
+                            features::privacy::apply_rgb(w, h, &mut rgb, &clip_masks);
+                        }
+                        let (sw, sh, srgb) = codec::downscale_rgb_bilinear(w, h, &rgb, 640);
+                        clip_frames.push((sw, sh, srgb));
+                        if clip_frames.len() >= 50 {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleClipRec));
+                        }
+                    }
+                }
+                UserEvent::ClipSaved { filename, frames } => {
+                    let msg = format!("🎬 GIFクリップ保存完了（{frames}フレーム）：{filename}");
+                    notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
+                    features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
+                    {
+                        native_host::toast(&(msg), Some(("📂 クリップフォルダ".to_string(), json!({ "t": "open_dir", "which": "clips" }))), 8500, false);
+                    }
+                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                }
+                UserEvent::Shot { sid, json: raw, origin, css_w, css_h, game_w, game_h, crop } => {
+                    let shot_masks = sid
+                        .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        .map(|s| features::privacy::masks_for(&settings.v08.privacy_masks, &s.key()))
+                        .unwrap_or_default();
+                    let prefix = sid
+                        .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        .and_then(|s| s.entry.as_ref())
+                        .map(|g| g.id.clone())
+                        .unwrap_or_else(|| "launcher".to_string());
+                    shots::save_shot_async(
+                        shot_dir.clone(),
+                        prefix,
+                        settings.shot_to_clipboard,
+                        proxy.clone(),
+                        move || {
+                            let v = serde_json::from_str::<Value>(&raw).ok()?;
+                            let b64 = v["data"].as_str()?;
+                            let bytes = codec::base64_decode(b64)?;
+                            if crop {
+                                let r = shots::crop_and_encode_shot(&bytes, origin, css_w, css_h, game_w, game_h)?;
+                                if shot_masks.is_empty() {
+                                    Some(r)
+                                } else {
+                                    // プライバシーマスク：保存する画像にだけモザイク
+                                    let (w, h, mut rgb, _) = r;
+                                    features::privacy::apply_rgb(w, h, &mut rgb, &shot_masks);
+                                    let png = codec::encode_png_rgb(w, h, &rgb)?;
+                                    Some((w, h, rgb, png))
+                                }
+                            } else if let Some((cw, ch, rgb, _)) =
+                                shots::crop_and_encode_shot(&bytes, (0.0, 0.0), css_w, css_h, css_w as u32, css_h as u32)
+                            {
+                                Some((cw, ch, rgb, bytes))
+                            } else {
+                                Some((0, 0, Vec::new(), bytes))
+                            }
+                        },
+                    );
+                }
+                UserEvent::Hotkey(act) => match act {
+                    HotkeyAction::BossKey => {
+                        boss_hidden = !boss_hidden;
+                        window_detach::set_all_visible(!boss_hidden);
+                        if boss_hidden {
+                            menu_open = false;
+                            help_open = false;
+                            hidden_in_tray = true;
+                            tray.show();
+                            window.set_visible(false);
+                            recorder.on_boss_key(settings.recording.replay_buffer.clear_on_boss_key);
+                            // Discord の表示は次の見回りを待たずに消す
+                            if settings.discord_rpc {
+                                discord_rpc.configure(false, &settings.discord_app_id, "", "");
+                                last_rpc_state = None;
+                            }
+                        } else {
+                            hidden_in_tray = false;
+                            if !settings.minimize_to_tray {
+                                tray.hide();
+                            }
+                            window.set_visible(true);
+                            window.set_minimized(false);
+                            window.set_focus();
+                            if view_mode != ViewMode::Launcher {
+                                recorder.set_paused(false);
+                            }
+                        }
+                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    HotkeyAction::ToggleClickThrough if window_detach::pip_toggle_click_through().is_some() => {
+                        // v1.4.0（A-03）PiP があるときは PiP のクリック透過を切り替える
+                        let on = window_detach::snapshot().iter().filter_map(|w| w.pip).any(|p| p.click_through);
+                        native_host::toast(if on { "PiP のクリック透過 ON（Ctrl+Shift+T で解除）" } else { "PiP のクリック透過 OFF" }, None, 4000, false);
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                    }
+                    HotkeyAction::ToggleClickThrough => {
+                        click_through = !click_through;
+                        winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, click_through);
+                        if click_through {
+                            tray.show();
+                        } else if !settings.minimize_to_tray && !hidden_in_tray {
+                            tray.hide();
+                        }
+                        notice = Some((
+                            if click_through { "クリック透過 ON（Ctrl+Shift+T またはトレイで解除）".into() } else { "クリック透過 OFF".into() },
+                            Instant::now() + Duration::from_secs(5),
+                        ));
+                        if menu_open {
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    HotkeyAction::HardReload => {
+                        if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        {
+                            sess.last_applied_perf.borrow_mut().clear();
+                            if let Some(c) = sess.core.as_ref() {
+                                cdp_call(c, "Page.reload", r#"{"ignoreCache":true}"#);
+                            }
+                            notice = Some((
+                                format!("「{}」をキャッシュ無視で強制再読込しました", sess.label()),
+                                Instant::now() + Duration::from_secs(4),
+                            ));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                    HotkeyAction::NavBack => {
+                        if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        {
+                            if let Some(c) = sess.core.as_ref() {
+                                if nav_back(c) {
+                                    notice = Some(("前のページへ戻りました".into(), Instant::now() + Duration::from_secs(2)));
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                    }
+                    HotkeyAction::NavForward => {
+                        if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        {
+                            if let Some(c) = sess.core.as_ref() {
+                                if nav_forward(c) {
+                                    notice = Some(("次のページへ進みました".into(), Instant::now() + Duration::from_secs(2)));
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                    }
+                    HotkeyAction::ToggleClipRec => {
+                        if !try_accept_combo(1) {
+                            return;
+                        }
+                        if clip_active.load(Ordering::Relaxed) {
+                            clip_active.store(false, Ordering::Relaxed);
+                            clip_in_flight = false;
+                            let frames = std::mem::take(&mut clip_frames);
+                            if frames.is_empty() {
+                                notice = Some(("録画フレームがありませんでした".into(), Instant::now() + Duration::from_secs(3)));
+                            } else {
+                                let prefix = if clip_prefix.is_empty() { "clip".to_string() } else { clip_prefix.clone() };
+                                let cdir = clip_dir.clone();
+                                let cpx = proxy.clone();
+                                notice = Some((format!("GIFクリップを生成中（{}フレーム）…", frames.len()), Instant::now() + Duration::from_secs(6)));
+                                std::thread::spawn(move || {
+                                    let (tw, th) = (frames[0].0, frames[0].1);
+                                    let mut norm_frames: Vec<Vec<u8>> = Vec::with_capacity(frames.len());
+                                    for (fw, fh, frgb) in frames {
+                                        if fw == tw && fh == th {
+                                            norm_frames.push(frgb);
+                                        } else {
+                                            let (_, _, scaled) = codec::downscale_rgb_bilinear(fw, fh, &frgb, tw);
+                                            if scaled.len() >= (tw as usize) * (th as usize) * 3 {
+                                                norm_frames.push(scaled);
+                                            }
+                                        }
+                                    }
+                                    if let Some(gif) = codec::encode_gif_rgb(tw, th, &norm_frames, 20) {
+                                        let _ = std::fs::create_dir_all(&cdir);
+                                        let (_, stamp) = watch::now_local();
+                                        let clean = stamp.replace([' ', ':'], "-");
+                                        let fname = format!("{prefix}-{clean}.gif");
+                                        if std::fs::write(cdir.join(&fname), &gif).is_ok() {
+                                            let _ = cpx.send_event(UserEvent::ClipSaved {
+                                                filename: fname,
+                                                frames: norm_frames.len(),
+                                            });
+                                        }
+                                    }
+                                });
+                            }
+                        } else if sessions.is_empty() {
+                            notice = Some(("録画するゲームを先に起動してください".into(), Instant::now() + Duration::from_secs(3)));
+                        } else {
+                            clip_frames.clear();
+                            clip_in_flight = false;
+                            clip_prefix = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                                .and_then(|s| s.entry.as_ref())
+                                .map(|g| g.id.clone())
+                                .unwrap_or_else(|| "clip".to_string());
+                            clip_active.store(true, Ordering::Relaxed);
+                            let flag = clip_active.clone();
+                            let px = proxy.clone();
+                            std::thread::spawn(move || {
+                                while flag.load(Ordering::Relaxed) {
+                                    if px.send_event(UserEvent::ClipTick).is_err() {
+                                        break;
+                                    }
+                                    std::thread::sleep(Duration::from_millis(200));
+                                }
+                            });
+                            notice = Some(("⏺ GIFクリップ録画を開始しました（Ctrl+F10で停止・最大10秒）".into(), Instant::now() + Duration::from_secs(5)));
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        if menu_open {
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    HotkeyAction::ToggleVideoRec => {
+                        if !try_accept_combo(2) {
+                            return;
+                        }
+                        let st = recorder.ui_state();
+                        if st.is_recording {
+                            recorder.stop_recording();
+                            notice = Some(("録画を停止して保存しています…".into(), Instant::now() + Duration::from_secs(4)));
+                        } else if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        {
+                            let tgt = build_capture_target(
+                                sess, &window, &sessions, &settings, view_mode, spotlight_sid,
+                                is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
+                            );
+                            sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
+                            recorder.start_recording(tgt, {
+                                let rs = recorder.ui_state();
+                                memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, false, rs.replay_active.then_some(rs.fps))
+                            });
+                            notice = Some((format!("● 動画録画を開始しました（{}）", sess.label()), Instant::now() + Duration::from_secs(4)));
+                        } else {
+                            notice = Some(("録画するゲームを先に起動してください".into(), Instant::now() + Duration::from_secs(3)));
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    HotkeyAction::SaveReplay => {
+                        if !try_accept_combo(3) {
+                            return;
+                        }
+                        let gid = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                            .and_then(|s| s.entry.as_ref())
+                            .map(|g| g.id.clone())
+                            .unwrap_or_else(|| "game".to_string());
+                        recorder.save_replay(gid, settings.recording.clone());
+                    }
+                    HotkeyAction::ToggleReplayBuffer => {
+                        if !try_accept_combo(4) {
+                            return;
+                        }
+                        let st = recorder.ui_state();
+                        if st.replay_active {
+                            recorder.stop_replay(true);
+                            settings.recording.replay_buffer.enabled = false;
+                            settings.save(&dir);
+                            notice = Some(("↺ リプレイバッファを停止しました".into(), Instant::now() + Duration::from_secs(4)));
+                        } else if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        {
+                            let tgt = build_capture_target(
+                                sess, &window, &sessions, &settings, view_mode, spotlight_sid,
+                                is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
+                            );
+                            sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            settings.recording.replay_buffer.enabled = true;
+                            settings.save(&dir);
+                            features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
+                            recorder.start_replay(tgt, memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, true, None));
+                            notice = Some((
+                                format!("↺ リプレイバッファ待機を開始しました（直前{}秒）", settings.recording.replay_buffer.effective_secs()),
+                                Instant::now() + Duration::from_secs(4),
+                            ));
+                        } else {
+                            notice = Some(("リプレイ待機を開始するには先にゲームを起動してください".into(), Instant::now() + Duration::from_secs(3)));
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    HotkeyAction::Palette => {
+                        native_host::palette_toggle(palette_commands(&games, &sessions));
+                    }
+                    HotkeyAction::Mark => {
+                        features::marks::add(timer::now_unix_i64());
+                        let r = recorder.ui_state();
+                        let msg = if r.is_recording || r.replay_active || recorder::solo_count() > 0 {
+                            "🔖 しおりを打ちました（ギャラリーの切り出しで前後 10 秒を選べます）"
+                        } else {
+                            "🔖 しおりを打ちました（録画・リプレイ中の動画で使えます）"
+                        };
+                        native_host::toast(msg, None, 3000, true);
+                    }
+                    HotkeyAction::Loupe(on) => {
+                        if on && settings.loupe {
+                            native_ui::loupe::show();
+                        } else {
+                            native_ui::loupe::hide();
+                        }
+                    }
+                    HotkeyAction::InputLock => {
+                        let sid = target_sid_for_focus(view_mode, focused_sid, &sessions);
+                        let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "input_lock", "sid": sid }).to_string() });
+                    }
+                    HotkeyAction::LapAdd => {
+                        let cur = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                            .and_then(|s| s.entry.as_ref().map(|e| (e.key(), e.name.clone())));
+                        if let Some((key, name)) = cur {
+                            let c = kit.lap_add(&dir, &key, &name, 1);
+                            notice = Some((format!("🔁 {name}：{c} 周"), Instant::now() + Duration::from_secs(3)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
+                        }
+                    }
+                    HotkeyAction::RedockAll => {
+                        let tabs = window_detach::all_tabs();
+                        if tabs.is_empty() {
+                            notice = Some(("分離ウィンドウはありません".into(), Instant::now() + Duration::from_secs(3)));
+                        }
+                        for (_, sid) in tabs {
+                            let _ = proxy.send_event(UserEvent::Ipc {
+                                from: WebViewId::Launcher,
+                                body: json!({ "t": "detach_move", "sid": sid, "target": "main" }).to_string(),
+                            });
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    HotkeyAction::ToggleMultiView if window_detach::foreground_win().is_some() => {
+                        // 分離ウィンドウで Ctrl+M：メインウィンドウの全体管理ビューへフォーカスを移す
+                        window_detach::clear_foreground();
+                        window.set_visible(true);
+                        window.set_minimized(false);
+                        window.set_focus();
+                        if view_mode != ViewMode::MultiView && !is_child_window {
+                            let _ = proxy.send_event(UserEvent::Ipc {
+                                from: WebViewId::Launcher,
+                                body: json!({ "t": "mv_enter" }).to_string(),
+                            });
+                        }
+                    }
+                    HotkeyAction::CycleNext | HotkeyAction::CyclePrev | HotkeyAction::JumpIndex(_)
+                        if window_detach::foreground_win().is_some() =>
+                    {
+                        // 分離ウィンドウの中ではその窓のタブを切り替える
+                        if let Some(wid) = window_detach::foreground_win() {
+                            let changed = match act {
+                                HotkeyAction::CycleNext => window_detach::cycle_tab(wid, true),
+                                HotkeyAction::CyclePrev => window_detach::cycle_tab(wid, false),
+                                HotkeyAction::JumpIndex(i) => window_detach::jump_tab(wid, i),
+                                _ => None,
+                            };
+                            if changed.is_some() {
+                                layout_detached_windows(&sessions, &settings);
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                    }
+                    HotkeyAction::ToggleMultiView => {
+                        if !is_child_window {
+                            gpu_runtime_paused = false;
+                            let next = if view_mode == ViewMode::MultiView {
+                                ViewMode::Launcher
+                            } else {
+                                ViewMode::MultiView
+                            };
+                            switch_view(
+                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                &mut menu_open, &mut help_open, is_fullscreen, next,
+                            );
+                            apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                    HotkeyAction::CycleNext | HotkeyAction::CyclePrev => {
+                        if !sessions.is_empty() && !is_child_window {
+                            gpu_runtime_paused = false;
+                            let cur = target_sid_for_focus(view_mode, focused_sid, &sessions);
+                            let idx = cur.and_then(|id| sessions.iter().position(|s| s.sid == id)).unwrap_or(0);
+                            let next_idx = if matches!(act, HotkeyAction::CycleNext) {
+                                (idx + 1) % sessions.len()
+                            } else {
+                                (idx + sessions.len() - 1) % sessions.len()
+                            };
+                            let nsid = sessions[next_idx].sid;
+                            if view_mode == ViewMode::MultiView {
+                                focused_sid = Some(nsid);
+                                if let Some(s) = sessions.iter().find(|x| x.sid == nsid) {
+                                    let _ = s.webview.focus();
+                                }
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            } else {
+                                if let Some(s) = sessions.get(next_idx) {
+                                    if settings.auto_optimal_res && s.on_game_host {
+                                        let _ = apply_optimal_window_size(&window, s.cur_w, s.cur_h, &settings, is_fullscreen);
+                                    }
+                                }
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Single(nsid),
+                                );
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                    HotkeyAction::JumpIndex(idx) => {
+                        if let Some(s) = sessions.get(idx) {
+                            let nsid = s.sid;
+                            if !is_child_window {
+                                gpu_runtime_paused = false;
+                                if settings.auto_optimal_res && s.on_game_host && view_mode != ViewMode::MultiView {
+                                    let _ = apply_optimal_window_size(&window, s.cur_w, s.cur_h, &settings, is_fullscreen);
+                                }
+                                let next_vm = if view_mode == ViewMode::MultiView {
+                                    focused_sid = Some(nsid);
+                                    ViewMode::MultiView
+                                } else {
+                                    ViewMode::Single(nsid)
+                                };
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, next_vm,
+                                );
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                    }
+                },
+                UserEvent::Key(vk) if (vk == 0x76 || vk == 0x7A) && window_detach::foreground_win().is_some() => {
+                    if let Some(wid) = window_detach::foreground_win() {
+                        if vk == 0x7A {
+                            window_detach::toggle_fullscreen(wid);
+                            layout_detached_windows(&sessions, &settings);
+                        } else {
+                            // F7：メインウィンドウのランチャーへ
+                            window_detach::clear_foreground();
+                            window.set_visible(true);
+                            window.set_minimized(false);
+                            window.set_focus();
+                            if !is_child_window && view_mode != ViewMode::Launcher {
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
+                                );
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                    }
+                }
+                UserEvent::Key(vk) => match vk {
+                    0x70 => {
+                        help_open = !help_open;
+                        if help_open && menu_open {
+                            menu_open = false;
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, false, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        if view_mode == ViewMode::MultiView {
+                            layout_views(
+                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                            );
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        {
+                            native_host::help(help_open);
+                        }
+                    }
+                    0x71 => {
+                        if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        {
+                            if sess.on_game_host {
+                                let _ = sess.webview.evaluate_script("window.__apToggle && window.__apToggle()");
+                            }
+                        }
+                    }
+                    0x72 => {
+                        settings.always_on_top = !settings.always_on_top;
+                        settings.save(&dir);
+                        window.set_always_on_top(settings.always_on_top);
+                        window_detach::set_all_always_on_top(settings.always_on_top);
+                        notice = Some((
+                            if settings.always_on_top { "常に手前に表示：ON".into() } else { "常に手前に表示：OFF".into() },
+                            Instant::now() + Duration::from_secs(3),
+                        ));
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    0x73 => {
+                        if features::idle::start_muted() {
+                            // --mute で始めた消音を F4 で解く（設定は変えない）
+                            features::idle::set_start_muted(false);
+                        } else {
+                            settings.muted = !settings.muted;
+                            settings.save(&dir);
+                        }
+                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        if menu_open {
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        if view_mode == ViewMode::MultiView {
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    0x74 => {
+                        if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                        {
+                            let u_json = last_usage
+                                .as_ref()
+                                .map(|u| json!({ "mb": u.private_mb, "procs": u.processes }))
+                                .unwrap_or(Value::Null);
+                            let _ = watch_tx.send(WatchCmd::Reload { sid: sess.sid, by: "f5".into(), usage: u_json });
+                            if let Some(c) = sess.core.as_ref() {
+                                unsafe { let _ = c.Reload(); }
+                            }
+                        } else {
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                    }
+                    0x75 => {
+                        gpu_runtime_paused = false;
+                        if let Some(sess) = active_sid_of(view_mode).and_then(|id| sessions.iter_mut().find(|s| s.sid == id)) {
+                            if let Some(cur) = sess.entry.as_mut() {
+                                if cur.has_custom_quality() {
+                                    cur.gpu_upscale = Some("off".into());
+                                    cur.css_filter = Some("off".into());
+                                    cur.integer_scale = Some(false);
+                                    if let Some(s) = games.iter_mut().find(|g| g.id == cur.id && g.host == cur.host) {
+                                        s.gpu_upscale = cur.gpu_upscale.clone();
+                                        s.css_filter = cur.css_filter.clone();
+                                        s.integer_scale = cur.integer_scale;
+                                        config::save_games(&dir, &games);
+                                    }
+                                } else {
+                                    settings.gpu_upscale = "off".to_string();
+                                    settings.css_filter = "off".to_string();
+                                    settings.integer_scale = false;
+                                }
+                            } else {
+                                settings.gpu_upscale = "off".to_string();
+                                settings.css_filter = "off".to_string();
+                                settings.integer_scale = false;
+                            }
+                        } else {
+                            settings.gpu_upscale = "off".to_string();
+                            settings.css_filter = "off".to_string();
+                            settings.integer_scale = false;
+                        }
+                        settings.gpu_compare = false;
+                        settings.save(&dir);
+                        notice = Some(("元の画質（標準）に戻しました".into(), Instant::now() + Duration::from_secs(3)));
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        if menu_open {
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        if view_mode == ViewMode::Launcher {
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    0x76 => {
+                        if is_child_window {
+                            if !winutil::focus_existing_launcher(&dir) {
+                                winutil::spawn_launcher_window();
+                            }
+                            notice = Some(("ランチャーを表示しました（このゲームは起動を維持しています）".into(), Instant::now() + Duration::from_secs(4)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        } else if view_mode != ViewMode::Launcher {
+                            if !recorder.ui_state().is_recording && recorder.ui_state().replay_active {
+                                recorder.set_paused(true);
+                            }
+                            switch_view(
+                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
+                            );
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            notice = Some(("ゲームを起動したままランチャーへ戻りました（もう一度 F7 でゲームへ復帰）".into(), Instant::now() + Duration::from_secs(4)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        } else {
+                            let target = last_single_sid
+                                .filter(|id| sessions.iter().any(|s| s.sid == *id))
+                                .or_else(|| sessions.last().map(|s| s.sid));
+                            if let Some(tid) = target {
+                                gpu_runtime_paused = false;
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Single(tid),
+                                );
+                                if !boss_hidden && recorder.ui_state().replay_paused {
+                                    recorder.set_paused(false);
+                                }
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                    }
+                    0x77 => {
+                        let u_json = last_usage
+                            .as_ref()
+                            .map(|u| json!({ "mb": u.private_mb, "procs": u.processes, "cpu": u.cpu_percent, "top_core": u.top_core_percent }))
+                            .unwrap_or(Value::Null);
+                        let _ = watch_tx.send(WatchCmd::LagMark {
+                            sid: target_sid_for_focus(view_mode, focused_sid, &sessions),
+                            usage: u_json,
+                        });
+                        notice = Some(("ラグの印をログに記録しました".into(), Instant::now() + Duration::from_secs(3)));
+                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                    }
+                    0x78 => {
+                        menu_open = !menu_open;
+                        if menu_open && help_open {
+                            help_open = false;
+                            {
+                                native_host::help(false);
+                            }
+                        }
+                        if view_mode == ViewMode::MultiView {
+                            layout_views(
+                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                            );
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                        push_menu(
+                            &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                            boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                            crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                            &last_burst_summary, &last_usage, &latest_release,
+                        );
+                        if menu_open {
+                            spawn_diag_scan(webview_dir.clone(), log_dir.clone(), proxy.clone());
+                        }
+                    }
+                    0x79 => {
+                        let cur_sess = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                            .and_then(|id| sessions.iter().find(|s| s.sid == id));
+                        if let Some(s) = cur_sess {
+                            let entry = s.entry.as_ref();
+                            let eff_gpu = settings.effective_gpu_upscale(entry);
+                            let gpu_mode = upscale::GpuMode::parse(eff_gpu);
+                            let gpu_active = !gpu_runtime_paused
+                                && view_mode != ViewMode::MultiView
+                                && gpu_mode != upscale::GpuMode::Off
+                                && s.on_game_host
+                                && s.game_only
+                                && upscale::pill().0;
+                            if gpu_active && settings.shot_upscaled {
+                                upscaler.request_screenshot();
+                            } else if let Some(c) = s.core.as_ref() {
+                                let bh = bar_height(settings.show_keybar);
+                                let eff_int = settings.effective_integer_scale(entry);
+                                let gw = s.cur_w.max(320) as f64;
+                                let gh = s.cur_h.max(240) as f64;
+                                let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                                if let Some(info) = s.detached_win.and_then(window_detach::info) {
+                                    let lw = info.inner.width as f64 / info.dpi.max(0.5);
+                                    let lh = info.inner.height as f64 / info.dpi.max(0.5);
+                                    let avail = (lh - bh).max(160.0);
+                                    let z = if s.on_game_host && s.game_only { fit_zoom_area(lw, avail, eff_int, gw, gh) } else { 1.0 };
+                                    let ox = ((lw / z) - gw).max(0.0) / 2.0;
+                                    let oy = ((avail / z) - gh).max(0.0) / 2.0;
+                                    cdp_shot(c, &proxy, Some(s.sid), (ox, oy), lw / z, lh / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
+                                } else if view_mode == ViewMode::MultiView {
+                                    let tiles = compute_tiles(&window, &sessions, &settings, spotlight_sid, is_fullscreen);
+                                    if let Some(t) = tiles.iter().find(|x| x.sid == s.sid) {
+                                        let z = if s.on_game_host && s.game_only {
+                                            fit_zoom_area(t.w as f64, t.game_h() as f64, eff_int, gw, gh)
+                                        } else {
+                                            1.0
+                                        };
+                                        let ox = ((t.w as f64 / z) - gw).max(0.0) / 2.0;
+                                        let oy = ((t.game_h() as f64 / z) - gh).max(0.0) / 2.0;
+                                        cdp_shot(c, &proxy, Some(s.sid), (ox, oy), t.w as f64 / z, t.game_h() as f64 / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
+                                    }
+                                } else if s.on_game_host && s.game_only && settings.stretch_fill && !eff_int {
+                                    let avail_h = (sz.height - bh).max(160.0);
+                                    let sy = (avail_h / gh.max(1.0)).clamp(0.4, 4.0);
+                                    cdp_shot(c, &proxy, Some(s.sid), (0.0, 0.0), gw, (sz.height / sy).max(gh), s.cur_w, s.cur_h, true);
+                                } else {
+                                    let z = if !s.on_game_host { 1.0 } else { fit_zoom(&window, s.game_only, eff_int, bh, gw, gh) };
+                                    let origin = game_origin(&window, s.game_only, eff_int, false, bh, gw, gh);
+                                    cdp_shot(c, &proxy, Some(s.sid), origin, sz.width / z, sz.height / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
+                                }
+                            }
+                        }
+                    }
+                    0x7A => {
+                        is_fullscreen = !is_fullscreen;
+                        window.set_fullscreen(if is_fullscreen { Some(Fullscreen::Borderless(None)) } else { None });
+                        if view_mode == ViewMode::MultiView {
+                            layout_views(
+                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                            );
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                    }
+                    _ => {}
+                },
+                UserEvent::Ipc { from, body } => {
+                    let Ok(v) = serde_json::from_str::<Value>(&body) else {
+                        return;
+                    };
+                    if let WebViewId::Session(from_sid) = from {
+                        if sessions.iter().any(|s| s.sid == from_sid && s.detached_win.is_some()) {
+                            window_detach::set_ctx_sid(Some(from_sid));
+                        }
+                    }
+                    match v["t"].as_str() {
+                        Some("launcher_ready") if bench.as_ref().map(|b| !b.launched).unwrap_or(false) => {
+                            // --benchmark：お気に入り（無ければ登録順）から最大 4 本を全体管理ビューに並べる
+                            if let Some(b) = bench.as_mut() {
+                                b.launched = true;
+                                b.started = Instant::now();
+                            }
+                            let mut pick: Vec<config::GameEntry> = games.iter().filter(|g| g.favorite).cloned().collect();
+                            if pick.is_empty() {
+                                pick = games.clone();
+                            }
+                            for g in pick.into_iter().take(features::bench::MAX_GAMES) {
+                                let _ = proxy.send_event(UserEvent::Ipc {
+                                    from: WebViewId::Launcher,
+                                    body: json!({ "t": "launcher_play", "id": g.id, "host": g.host, "new_window": false, "in_window": true }).to_string(),
+                                });
+                            }
+                            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "mv_enter" }).to_string() });
+                            notice = Some((
+                                format!("ベンチマーク中：慣らし {} 秒のあと記録します", features::bench::WARMUP_SECS),
+                                Instant::now() + Duration::from_secs(10),
+                            ));
+                            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "launcher_ready" }).to_string() });
+                        }
+                        Some("launcher_ready") => {
+                            if let Some(m) = first_run_msg.take() {
+                                native_host::toast(&m, None, 10000, false);
+                            }
+                            // v1.5.0（D-02）起動オプション：最初の 1 回だけ
+                            if !cli_applied {
+                                cli_applied = true;
+                                if let Some(name) = opt.workspace.clone() {
+                                    if workspaces.iter().any(|w| w.name == name) {
+                                        let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "ws_apply", "name": name }).to_string() });
+                                    } else {
+                                        native_host::toast(&format!("ワークスペース「{name}」が見つかりませんでした"), None, 6000, true);
+                                    }
+                                }
+                                if let Some(pc_id) = opt.pc_game.clone() {
+                                    if let Some(pg) = pc_store.games.iter().find(|g| g.id.eq_ignore_ascii_case(&pc_id)) {
+                                        match features::pc_games::launch_game(pg, &pc_store.external) {
+                                            Ok(m) => native_host::toast(&m, None, 5000, false),
+                                            Err(e) => native_host::toast(&e, None, 7000, true),
+                                        }
+                                    } else {
+                                        native_host::toast(&format!("PCゲーム「{pc_id}」が見つかりません"), None, 6000, true);
+                                    }
+                                }
+                                if opt.minimized {
+                                    if settings.minimize_to_tray {
+                                        hidden_in_tray = true;
+                                        tray.show();
+                                        window.set_visible(false);
+                                    } else {
+                                        window.set_minimized(true);
+                                    }
+                                }
+                            }
+                            let mut healed = false;
+                            for g in &mut games {
+                                if should_replace_title(&g.name, &g.id, &g.host) {
+                                    if let Some(cname) = config::lookup_catalog_name(&dir, &g.id, &g.host) {
+                                        g.name = cname;
+                                        healed = true;
+                                    } else if config::looks_verbose_title(&g.name) {
+                                        let simp = config::simplify_game_title(&g.name);
+                                        if !config::is_placeholder_title(&simp) && simp != g.name {
+                                            g.name = simp;
+                                            healed = true;
+                                        }
+                                    }
+                                }
+                            }
+                            if healed {
+                                config::save_games(&dir, &games);
+                            }
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            let (td, _, _) = watch::now_local_hm();
+                            pc_running = features::pc_games::scan_running_pc_games(&pc_store.games, &pc_running);
+                            native_host::launcher_pc_data(pc_store.to_ui_json(
+                                &pc_running,
+                                pc_rec_id.as_deref(),
+                                pc_upscale_id.as_deref(),
+                                &td,
+                            ));
+                            let missing: Vec<config::GameEntry> = games
+                                .iter()
+                                .filter(|g| config::load_game_icon_data_uri(&dir, g).is_none() || should_replace_title(&g.name, &g.id, &g.host))
+                                .cloned()
+                                .collect();
+                            spawn_icon_fetch_batch(dir.clone(), missing, proxy.clone());
+                            if view_mode == ViewMode::Launcher {
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                        Some("open_settings_tab") => {
+                            let tab = v["tab"].as_str().unwrap_or("display");
+                            menu_open = true;
+                            if help_open {
+                                help_open = false;
+                                if let Some(_lwv) = launcher_wv.as_ref() {
+                                    native_host::help(false);
+                                }
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, true, Some(tab), is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                            spawn_diag_scan(webview_dir.clone(), log_dir.clone(), proxy.clone());
+                        }
+                        Some("mv_enter") => {
+                            if !is_child_window {
+                                gpu_runtime_paused = false;
+                                apply_mv_tile_order(&mut sessions, &settings.mv_tile_order);
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, ViewMode::MultiView,
+                                );
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("mv_exit") => {
+                            if !is_child_window {
+                                gpu_runtime_paused = false;
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
+                                );
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("mv_toggle") => {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleMultiView));
+                        }
+                        Some("mv_close_all") => {
+                            recorder.stop_recording();
+                            recorder.stop_replay(true);
+                            let count = sessions.len();
+                            for s in &sessions {
+                                let _ = watch_tx.send(WatchCmd::RemoveSession(s.sid));
+                            }
+                            session_stalls.clear();
+                            for s in &sessions {
+                                window_detach::remove_tab(s.sid);
+                            }
+                            sessions.clear();
+                            window_detach::prune_empty();
+                            focused_sid = None;
+                            last_single_sid = None;
+                            spotlight_sid = None;
+                            switch_view(
+                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
+                            );
+                            std::thread::spawn(|| {
+                                std::thread::sleep(Duration::from_millis(500));
+                                let _ = mem::trim_process_tree_memory();
+                            });
+                            apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            notice = Some((format!("起動中だった {count} 件のゲームをすべて停止しました"), Instant::now() + Duration::from_secs(5)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("mv_reorder") => {
+                            let f_sid = v["from_sid"].as_u64().map(|n| n as usize).unwrap_or(0);
+                            let t_sid = v["to_sid"].as_u64().map(|n| n as usize).unwrap_or(0);
+                            if let (Some(i), Some(j)) = (
+                                sessions.iter().position(|s| s.sid == f_sid),
+                                sessions.iter().position(|s| s.sid == t_sid),
+                            ) {
+                                if i != j {
+                                    let item = sessions.remove(i);
+                                    sessions.insert(j, item);
+                                    settings.mv_tile_order = sessions.iter().map(|s| s.key()).collect();
+                                    settings.save(&dir);
+                                    if view_mode == ViewMode::MultiView {
+                                        layout_views(
+                                            &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                            view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                        );
+                                        push_launcher(
+                                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                        );
+                                        sync_display(
+                                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Some("iso_volume_ext") => {
+                            // sndvol などで変えられた Windows 側の音量を、ゲーム別音量（全体音量・自動補正で割り戻す）と消音へ反映する
+                            let (Some(root), Some(vol)) = (v["root"].as_u64().map(|n| n as u32), v["vol"].as_f64()) else { return };
+                            let mute = v["mute"].as_bool().unwrap_or(false);
+                            let Some(s) = sessions.iter_mut().find(|x| x.audio_root == Some(root)) else { return };
+                            let denom = settings.volume as f64 / 100.0
+                                * features::normalizer::shared_gain(s.sid, settings.v08.audio_normalizer_enabled) as f64;
+                            let new_vol = if denom > 0.001 { ((vol / denom) * 100.0).round().clamp(0.0, 100.0) as u8 } else { s.volume };
+                            s.volume = new_vol;
+                            // F4（全体の消音）中に外で消音を外しても、全体の消音を優先して Windows 側も消音へ戻す
+                            if !(settings.muted && mute) {
+                                s.muted = mute;
+                            }
+                            if settings.muted && !mute {
+                                notice = Some(("全体が消音中です（F4 で解除）".into(), Instant::now() + Duration::from_secs(4)));
+                            }
+                            if let Some(ref mut e) = s.entry {
+                                e.volume = new_vol;
+                                if let Some(saved) = games.iter_mut().find(|g| g.id == e.id && g.host == e.host) {
+                                    saved.volume = new_vol;
+                                    config::save_games(&dir, &games);
+                                }
+                            }
+                            apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        Some("mv_session_volume") => {
+                            if let (Some(sid), Some(vol)) = (
+                                v["sid"].as_u64().map(|n| n as usize),
+                                v["volume"].as_u64().map(|n| n.min(100) as u8),
+                            ) {
+                                if let Some(s) = sessions.iter_mut().find(|x| x.sid == sid) {
+                                    s.volume = vol;
+                                    if let Some(ref mut e) = s.entry {
+                                        e.volume = vol;
+                                        if let Some(saved) = games.iter_mut().find(|g| g.id == e.id && g.host == e.host) {
+                                            saved.volume = vol;
+                                            config::save_games(&dir, &games);
+                                        }
+                                    }
+                                }
+                                // 0 にしたらエンジン側も消音・0 から戻したら解除
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                // タイルのつまみへ新しい値を送り直す（送っていなかったので、離すと元の値へ戻って見えた）
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                        }
+                        Some("tile_fps") => {
+                            if let WebViewId::Session(sid) = from {
+                                if let Some(fps) = v["fps"].as_u64().map(|n| n.min(240) as u16) {
+                                    if let Some(s) = sessions.iter_mut().find(|x| x.sid == sid) {
+                                        s.last_fps = fps;
+                                        s.fps_updated_at = Some(Instant::now());
+                                        if fps > 0 {
+                                            s.last_draw_at = Some(Instant::now());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Some("mv_layout") => {
+                            if let Some(l) = v["layout"].as_str() {
+                                gpu_runtime_paused = false;
+                                settings.mv_layout = config::norm_mv_layout(l);
+                                settings.save(&dir);
+                                if view_mode == ViewMode::MultiView {
+                                    layout_views(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                    );
+                                    push_launcher(
+                                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                    );
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                }
+                            }
+                        }
+                        Some("mv_spotlight") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                gpu_runtime_paused = false;
+                                spotlight_sid = Some(sid);
+                                focused_sid = Some(sid);
+                                settings.mv_layout = "spotlight".to_string();
+                                settings.save(&dir);
+                                if view_mode == ViewMode::MultiView {
+                                    layout_views(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                    );
+                                    apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                    push_launcher(
+                                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                    );
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                    sync_memo_overlay(main_hwnd, &sessions, view_mode, focused_sid, &kit, hidden_in_tray || boss_hidden || window.is_minimized());
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                        Some("mv_spotlight_swap") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                if let Some(target_idx) = sessions.iter().position(|s| s.sid == sid) {
+                                    let cur_spot_idx = spotlight_sid
+                                        .and_then(|sp| sessions.iter().position(|s| s.sid == sp))
+                                        .or_else(|| sessions.iter().position(|s| s.detached_win.is_none()))
+                                        .unwrap_or(0);
+                                    swap_spotlight_in_order(&mut sessions, cur_spot_idx, target_idx);
+                                    gpu_runtime_paused = false;
+                                    spotlight_sid = Some(sid);
+                                    focused_sid = Some(sid);
+                                    settings.mv_layout = "spotlight".to_string();
+                                    settings.mv_tile_order = sessions.iter().map(|s| s.key()).collect();
+                                    settings.save(&dir);
+                                    if view_mode == ViewMode::MultiView {
+                                        layout_views(
+                                            &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                            view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                        );
+                                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                        push_launcher(
+                                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                        );
+                                        sync_display(
+                                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                        );
+                                        sync_memo_overlay(main_hwnd, &sessions, view_mode, focused_sid, &kit, hidden_in_tray || boss_hidden || window.is_minimized());
+                                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                    }
+                                }
+                            }
+                        }
+                        Some("mv_expand") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                if let Some((cw, ch, on_game)) = sessions.iter().find(|s| s.sid == sid).map(|s| (s.cur_w, s.cur_h, s.on_game_host)) {
+                                    gpu_runtime_paused = false;
+                                    if settings.auto_optimal_res && on_game {
+                                        let _ = apply_optimal_window_size(&window, cw, ch, &settings, is_fullscreen);
+                                    }
+                                    switch_view(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                        &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Single(sid),
+                                    );
+                                    apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                        Some("tile_focus") => {
+                            let sid_opt = v["sid"].as_u64().map(|n| n as usize).or(match from {
+                                WebViewId::Session(sid) => Some(sid),
+                                _ => None,
+                            });
+                            if let Some(sid) = sid_opt {
+                                if focused_sid != Some(sid) {
+                                    focused_sid = Some(sid);
+                                    apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                    if view_mode == ViewMode::MultiView {
+                                        push_launcher(
+                                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                        );
+                                        sync_display(
+                                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                        );
+                                    }
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                        Some("mv_toggle_session_mute") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                if let Some(s) = sessions.iter_mut().find(|x| x.sid == sid) {
+                                    s.muted = !s.muted;
+                                }
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                // 音量ミキサーのボタンの表示もすぐ変える
+                                native_host::mixer_update(mixer_json(&sessions, &settings));
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                        }
+                        Some("mv_reload_session") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                if let Some(s) = sessions.iter().find(|x| x.sid == sid) {
+                                    let u_json = last_usage.as_ref().map(|u| json!({ "mb": u.private_mb, "procs": u.processes })).unwrap_or(Value::Null);
+                                    let _ = watch_tx.send(WatchCmd::Reload { sid, by: "mv_tile".into(), usage: u_json });
+                                    if let Some(c) = s.core.as_ref() {
+                                        unsafe { let _ = c.Reload(); }
+                                    }
+                                }
+                            }
+                        }
+                        Some("mv_reload_all") => {
+                            // v1.6.0（⑤）2 秒ずつずらして 1 本ずつ（見回りで読み直す）
+                            stagger_queue = sessions.iter().map(|s| s.sid).collect();
+                            notice = Some((format!("起動中 {} 件を 2 秒ずつずらして読み直します", sessions.len()), Instant::now() + Duration::from_secs(4)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("mv_shot_all") => {
+                            let tiles = compute_tiles(&window, &sessions, &settings, spotlight_sid, is_fullscreen);
+                            for s in &sessions {
+                                if let Some(c) = s.core.as_ref() {
+                                    if let Some(t) = tiles.iter().find(|x| x.sid == s.sid) {
+                                        let eff_int = settings.effective_integer_scale(s.entry.as_ref());
+                                        let gw = s.cur_w.max(320) as f64;
+                                        let gh = s.cur_h.max(240) as f64;
+                                        let z = if s.on_game_host && s.game_only {
+                                            fit_zoom_area(t.w as f64, t.game_h() as f64, eff_int, gw, gh)
+                                        } else {
+                                            1.0
+                                        };
+                                        let ox = ((t.w as f64 / z) - gw).max(0.0) / 2.0;
+                                        let oy = ((t.game_h() as f64 / z) - gh).max(0.0) / 2.0;
+                                        cdp_shot(c, &proxy, Some(s.sid), (ox, oy), t.w as f64 / z, t.game_h() as f64 / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
+                                    }
+                                }
+                            }
+                        }
+                        Some("launcher_browse") => {
+                            if let Some(url) = v["url"].as_str() {
+                                if url.starts_with("https://games.dmm.com/") || url.starts_with("https://games.dmm.co.jp/") {
+                                    let existing_sid = sessions.iter().find(|s| s.entry.is_none()).map(|s| s.sid);
+                                    let target_sid = if let Some(sid) = existing_sid {
+                                        if let Some(s) = sessions.iter().find(|x| x.sid == sid) {
+                                            let _ = s.webview.load_url(url);
+                                        }
+                                        Some(sid)
+                                    } else {
+                                        let sid = next_sid;
+                                        next_sid += 1;
+                                        let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused);
+                                        match spawn_session_webview(
+                                            &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, url, None,
+                                            &proxy, &watch_tx, disabled_fkeys.clone(), fkey_edge,
+                                            bar_height(settings.show_keybar), game_only_js(), opt.block_ads, effective_cdp,
+                                            effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                        ) {
+                                            Ok(sess) => {
+                                                sessions.push(sess);
+                                                Some(sid)
+                                            }
+                                            Err(_) => None,
+                                        }
+                                    };
+                                    if let Some(sid) = target_sid {
+                                        switch_view(
+                                            &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                            &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                            &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Single(sid),
+                                        );
+                                        push_launcher(
+                                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                        );
+                                        sync_display(
+                                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                        );
+                                        notice = Some(("気になるゲームを開くと上部に追加ボタンが出ます（F7 でランチャーへ戻ります）".into(), Instant::now() + Duration::from_secs(8)));
+                                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                    }
+                                }
+                            }
+                        }
+                        Some("launcher_play") => {
+                            let id = v["id"].as_str().unwrap_or("");
+                            let host = config::normalize_game_host(v["host"].as_str().unwrap_or(config::HOST_FANZA));
+                            let force_new = v["new_window"].as_bool().unwrap_or(false);
+                            let now_u = timer::now_unix_i64();
+                            if let Some(idx) = games.iter().position(|g| g.id == id && g.host == host) {
+                                games[idx].last_played = now_u;
+                                let entry = games[idx].clone();
+                                settings.last_game_key = entry.key();
+                                settings.save(&dir);
+                                config::save_games(&dir, &games);
+
+                                if (force_new || settings.launch_new_window) && v["in_window"].as_bool() != Some(true) {
+                                    let stem = entry.safe_icon_stem();
+                                    let msg = if winutil::focus_existing_child(&dir, &stem) {
+                                        format!("「{}」の別枠ウィンドウを前面に表示しました。", entry.name)
+                                    } else if winutil::spawn_game_window(&entry.url(), profile_name.as_deref()) {
+                                        format!("「{}」を別ウィンドウで起動しました。", entry.name)
+                                    } else {
+                                        "別ウィンドウの起動に失敗しました。".to_string()
+                                    };
+                                    push_launcher(
+                                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                    );
+                                    if let Some(_lwv) = launcher_wv.as_ref() {
+                                        native_host::notice(&(msg));
+                                    }
+                                    notice = Some((msg, Instant::now() + Duration::from_secs(5)));
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                } else {
+                                    gpu_runtime_paused = false;
+                                    let existing = sessions
+                                        .iter()
+                                        .find(|s| s.entry.as_ref().map(|g| g.id == entry.id && g.host == entry.host).unwrap_or(false))
+                                        .map(|s| s.sid);
+                                    let target_sid = if let Some(sid) = existing {
+                                        Some(sid)
+                                    } else {
+                                        let sid = next_sid;
+                                        next_sid += 1;
+                                        let url = entry.url();
+                                        let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                        match spawn_session_webview(
+                                            &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
+                                            Some(entry), &proxy, &watch_tx, disabled_fkeys.clone(),
+                                            fkey_edge, bar_height(settings.show_keybar), game_only_js(), opt.block_ads,
+                                            effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                        ) {
+                                            Ok(sess) => {
+                                                sessions.push(sess);
+                                                spawn_volume_apply(settings.volume, 700, settings.master_volume_internal);
+                                                Some(sid)
+                                            }
+                                            Err(_) => None,
+                                        }
+                                    };
+                                    if let Some(sid) = target_sid {
+                                        if view_mode != ViewMode::MultiView && settings.auto_optimal_res {
+                                            if let Some(s) = sessions.iter().find(|x| x.sid == sid) {
+                                                let _ = apply_optimal_window_size(&window, s.cur_w, s.cur_h, &settings, is_fullscreen);
+                                            }
+                                        }
+                                        let next_vm = if view_mode == ViewMode::MultiView {
+                                            focused_sid = Some(sid);
+                                            ViewMode::MultiView
+                                        } else {
+                                            ViewMode::Single(sid)
+                                        };
+                                        switch_view(
+                                            &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                            &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                            &mut menu_open, &mut help_open, is_fullscreen, next_vm,
+                                        );
+                                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                        push_launcher(
+                                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                        );
+                                        sync_display(
+                                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                        );
+                                        if settings.recording.replay_buffer.auto_start_on_game_launch && !recorder.ui_state().replay_active {
+                                            if let Some(sess) = sessions.iter().find(|s| s.sid == sid) {
+                                                let tgt = build_capture_target(
+                                                    sess, &window, &sessions, &settings, view_mode, spotlight_sid,
+                                                    is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
+                                                );
+                                                features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
+                            recorder.start_replay(tgt, memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, true, None));
+                                            }
+                                        }
+                                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                    }
+                                }
+                            }
+                        }
+                        Some("launcher_launch_favorites") => {
+                            let favs: Vec<config::GameEntry> = games.iter().filter(|g| g.favorite).cloned().collect();
+                            if favs.is_empty() {
+                                if let Some(_lwv) = launcher_wv.as_ref() {
+                                    native_host::notice("★お気に入り登録されたゲームがありません。カードの ☆ を押してお気に入りに追加してください。");
+                                }
+                                return;
+                            }
+                            let now_u = timer::now_unix_i64();
+                            for g in &mut games {
+                                if g.favorite {
+                                    g.last_played = now_u;
+                                }
+                            }
+                            config::save_games(&dir, &games);
+
+                            let mut launched = 0usize;
+                            for entry in &favs {
+                                let already = sessions.iter().any(|s| {
+                                    s.entry.as_ref().map(|g| g.id == entry.id && g.host == entry.host).unwrap_or(false)
+                                });
+                                if already {
+                                    continue;
+                                }
+                                let sid = next_sid;
+                                next_sid += 1;
+                                let url = entry.url();
+                                let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                if let Ok(sess) = spawn_session_webview(
+                                    &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
+                                    Some(entry.clone()), &proxy, &watch_tx,
+                                    disabled_fkeys.clone(), fkey_edge, bar_height(settings.show_keybar),
+                                    game_only_js(), opt.block_ads, effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                ) {
+                                    sessions.push(sess);
+                                    launched += 1;
+                                }
+                            }
+                            apply_mv_tile_order(&mut sessions, &settings.mv_tile_order);
+                            spawn_volume_apply(settings.volume, 900, settings.master_volume_internal);
+                            gpu_runtime_paused = false;
+                            if sessions.len() >= 2 {
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, ViewMode::MultiView,
+                                );
+                            } else if let Some(first_sid) = sessions.first().map(|s| s.sid) {
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Single(first_sid),
+                                );
+                            }
+                            apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            notice = Some((format!("お気に入り {} 件を起動しました", launched.max(favs.len())), Instant::now() + Duration::from_secs(5)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("group_save") => {
+                            let orig = v["orig_name"].as_str().unwrap_or("").trim();
+                            let name = v["name"].as_str().unwrap_or("").trim().to_string();
+                            let layout = config::norm_mv_layout(v["layout"].as_str().unwrap_or("auto"));
+                            let keys: Vec<String> = v["keys"]
+                                .as_array()
+                                .map(|a| a.iter().filter_map(|x| x.as_str().map(|s| s.trim().to_string())).filter(|s| !s.is_empty()).collect())
+                                .unwrap_or_default();
+                            if !name.is_empty() && !keys.is_empty() {
+                                if !orig.is_empty() && orig != name {
+                                    groups.retain(|g| g.name != orig);
+                                }
+                                if let Some(existing) = groups.iter_mut().find(|g| g.name == name) {
+                                    existing.keys = keys;
+                                    existing.layout = layout;
+                                } else {
+                                    groups.push(config::GameGroup { name: name.clone(), keys, layout });
+                                }
+                                config::save_groups(&dir, &groups);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                notice = Some((format!("起動グループ「{name}」を保存しました"), Instant::now() + Duration::from_secs(4)));
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("group_delete") => {
+                            let name = v["name"].as_str().unwrap_or("").trim();
+                            groups.retain(|g| g.name != name);
+                            config::save_groups(&dir, &groups);
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        Some("group_launch") => {
+                            let name = v["name"].as_str().unwrap_or("").trim();
+                            if let Some(grp) = groups.iter().find(|g| g.name == name).cloned() {
+                                let now_u = timer::now_unix_i64();
+                                let mut launched = 0usize;
+                                let mut target_sids: Vec<usize> = Vec::new();
+                                for key in &grp.keys {
+                                    if let Some(entry) = games.iter_mut().find(|g| g.key() == *key) {
+                                        entry.last_played = now_u;
+                                        let cloned = entry.clone();
+                                        if let Some(esid) = sessions.iter().find(|s| s.key() == *key).map(|s| s.sid) {
+                                            target_sids.push(esid);
+                                            continue;
+                                        }
+                                        let sid = next_sid;
+                                        next_sid += 1;
+                                        let url = cloned.url();
+                                        let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                        if let Ok(sess) = spawn_session_webview(
+                                            &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
+                                            Some(cloned), &proxy, &watch_tx,
+                                            disabled_fkeys.clone(), fkey_edge, bar_height(settings.show_keybar),
+                                            game_only_js(), opt.block_ads, effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                        ) {
+                                            sessions.push(sess);
+                                            target_sids.push(sid);
+                                            launched += 1;
+                                        }
+                                    }
+                                }
+                                config::save_games(&dir, &games);
+                                settings.mv_layout = config::norm_mv_layout(&grp.layout);
+                                settings.save(&dir);
+                                spawn_volume_apply(settings.volume, 900, settings.master_volume_internal);
+                                gpu_runtime_paused = false;
+                                if sessions.len() >= 2 {
+                                    spotlight_sid = target_sids.first().copied();
+                                    switch_view(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                        &mut menu_open, &mut help_open, is_fullscreen, ViewMode::MultiView,
+                                    );
+                                } else if let Some(first_sid) = target_sids.first().copied().or_else(|| sessions.first().map(|s| s.sid)) {
+                                    switch_view(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                        &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Single(first_sid),
+                                    );
+                                }
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                notice = Some((
+                                    format!("グループ「{}」を起動しました（新規 {launched} 件）", grp.name),
+                                    Instant::now() + Duration::from_secs(5),
+                                ));
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("jump_game_key") => {
+                            let key = v["key"].as_str().unwrap_or("");
+                            if let Some(tsid) = sessions.iter().find(|s| s.key() == key).map(|s| s.sid) {
+                                let next_vm = if view_mode == ViewMode::MultiView {
+                                    focused_sid = Some(tsid);
+                                    ViewMode::MultiView
+                                } else {
+                                    ViewMode::Single(tsid)
+                                };
+                                switch_view(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                    &mut menu_open, &mut help_open, is_fullscreen, next_vm,
+                                );
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("profile_launch") => {
+                            let raw = v["name"].as_str().unwrap_or("");
+                            let clean = config::sanitize_profile_name(raw);
+                            let launch_arg = clean.as_deref().unwrap_or("");
+                            if let Some(ref p) = clean {
+                                let _ = std::fs::create_dir_all(dir.join("profiles").join(p));
+                            }
+                            if winutil::spawn_profile_window(launch_arg) {
+                                let label = clean.as_deref().unwrap_or("標準");
+                                notice = Some((
+                                    format!("プロファイル「{label}」を別ウィンドウで起動しました"),
+                                    Instant::now() + Duration::from_secs(5),
+                                ));
+                            } else {
+                                notice = Some(("別プロファイルの起動に失敗しました".into(), Instant::now() + Duration::from_secs(4)));
+                            }
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("toggle_clip_rec") => {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleClipRec));
+                        }
+                        Some("toggle_video_rec") => {
+                            if let Some(req_sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                let st = recorder.ui_state();
+                                if st.is_recording && st.target_sid == Some(req_sid) {
+                                    recorder.stop_recording();
+                                    notice = Some(("録画を停止して保存しています…".into(), Instant::now() + Duration::from_secs(4)));
+                                } else if let Some((_, r)) = solo_recs.get(&req_sid) {
+                                    r.stop_recording();
+                                    notice = Some(("個別録画を停止して保存しています…".into(), Instant::now() + Duration::from_secs(4)));
+                                } else if st.is_recording {
+                                    // 個別録画：このゲームだけの録画機を足す（ほかの録画は続けたまま）
+                                    if let Some(sess) = sessions.iter().find(|s| s.sid == req_sid) {
+                                        let mut tgt = build_capture_target(
+                                            sess, &window, &sessions, &settings, view_mode, spotlight_sid,
+                                            is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
+                                        );
+                                        tgt.use_upscaler_tap = false;
+                                        let px = proxy.clone();
+                                        let r = recorder::RecordingController::spawn(dir.clone(), upscaler.frame_tap(), settings.muted, move |ev| {
+                                            let _ = px.send_event(UserEvent::Recorder(ev));
+                                        });
+                                        r.start_recording(
+                                            tgt,
+                                            memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, false, None),
+                                        );
+                                        solo_recs.insert(req_sid, (Instant::now(), r));
+                                        recorder::set_solo_sids(solo_recs.keys().copied().collect());
+                                        notice = Some((
+                                            format!("● 個別録画を開始しました（{}・同時 {} 本）", sess.label(), solo_recs.len() + 1),
+                                            Instant::now() + Duration::from_secs(4),
+                                        ));
+                                    }
+                                } else if let Some(sess) = sessions.iter().find(|s| s.sid == req_sid) {
+                                    let tgt = build_capture_target(
+                                        sess, &window, &sessions, &settings, view_mode, spotlight_sid,
+                                        is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
+                                    );
+                                    sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                    features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
+                            recorder.start_recording(tgt, {
+                                let rs = recorder.ui_state();
+                                memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, false, rs.replay_active.then_some(rs.fps))
+                            });
+                                    notice = Some((format!("● タイル録画を開始しました（{}）", sess.label()), Instant::now() + Duration::from_secs(4)));
+                                }
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            } else {
+                                let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleVideoRec));
+                            }
+                        }
+                        Some("toggle_full_rec") => {
+                            // v1.0 全画面録画：メイン窓の中身をまるごと（全体管理ビューなら全タイルと見出しごと・キーバーは除く）
+                            let st = recorder.ui_state();
+                            if st.is_recording {
+                                recorder.stop_recording();
+                                notice = Some(("録画を停止して保存しています…".into(), Instant::now() + Duration::from_secs(4)));
+                            } else if sessions.is_empty() {
+                                notice = Some(("録画するゲームを先に起動してください".into(), Instant::now() + Duration::from_secs(3)));
+                            } else {
+                                let pid = sessions
+                                    .iter()
+                                    .find(|s| s.detached_win.is_none())
+                                    .or(sessions.first())
+                                    .map(|s| s.web_process_pid())
+                                    .unwrap_or(0);
+                                let bh = if is_fullscreen { 0.0 } else { bar_height(settings.show_keybar) };
+                                let tgt = recorder::CaptureTarget {
+                                    sid: None,
+                                    game_id: if view_mode == ViewMode::MultiView { "multiview".into() } else { "window".into() },
+                                    hwnd: main_hwnd,
+                                    target_pid: pid,
+                                    client_sub_rect: None,
+                                    bottom_inset_px: (bh * window.scale_factor()).round().max(0.0) as u32,
+                                    use_upscaler_tap: false,
+                                };
+                                sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                features::privacy::set_recording_masks(Vec::new());
+                                recorder.start_recording(tgt, {
+                                    let rs = recorder.ui_state();
+                                    memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, false, rs.replay_active.then_some(rs.fps))
+                                });
+                                notice = Some(("● 全画面録画を開始しました（もう一度押すと停止して保存）".into(), Instant::now() + Duration::from_secs(4)));
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("save_replay") => {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::SaveReplay));
+                        }
+                        Some("toggle_replay_buffer") => {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleReplayBuffer));
+                        }
+                        Some("recording_cfg") => {
+                            let ff_changed = settings.recording.apply_patch(&v);
+                            settings.save(&dir);
+                            if ff_changed {
+                                let px = proxy.clone();
+                                recorder.probe_async(settings.recording.ffmpeg_path.clone(), move |c| {
+                                    let _ = px.send_event(UserEvent::Recorder(recorder::RecorderEvent::CapabilitiesUpdated(c)));
+                                });
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("recording_probe") => {
+                            let px = proxy.clone();
+                            recorder.probe_async(settings.recording.ffmpeg_path.clone(), move |c| {
+                                let _ = px.send_event(UserEvent::Recorder(recorder::RecorderEvent::CapabilitiesUpdated(c)));
+                            });
+                        }
+                        Some("browse_recording_dir") => {
+                            let px = proxy.clone();
+                            let (cur_dir, _) = settings.recording.resolve_output_dirs(&dir);
+                            std::thread::spawn(move || {
+                                if let Some(p) = winutil::pick_folder_dialog(Some(&cur_dir)) {
+                                    let _ = px.send_event(UserEvent::BrowsePicked { kind: "rec_dir", path: p });
+                                }
+                            });
+                        }
+                        Some("browse_ffmpeg_path") => {
+                            let px = proxy.clone();
+                            let init = settings
+                                .recording
+                                .ffmpeg_path
+                                .as_deref()
+                                .and_then(|s| std::path::Path::new(s).parent().map(|p| p.to_path_buf()));
+                            std::thread::spawn(move || {
+                                if let Some(p) = winutil::pick_exe_dialog(init.as_deref()) {
+                                    let _ = px.send_event(UserEvent::BrowsePicked { kind: "ffmpeg", path: p });
+                                }
+                            });
+                        }
+                        Some("clear_dmm_shell_cache") => {
+                            for s in &sessions {
+                                if let Some(c) = s.core.as_ref() {
+                                    clear_dmm_shell_cache(c);
+                                }
+                            }
+                            notice = Some((
+                                "DMM 外枠キャッシュ＆ServiceWorker を即時消去しました（ログイン＆2GB資産は保持）".into(),
+                                Instant::now() + Duration::from_secs(6),
+                            ));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("launcher_reorder") => {
+                            let from_k = v["from_key"].as_str().unwrap_or("");
+                            let to_k = v["to_key"].as_str().unwrap_or("");
+                            if let (Some(i), Some(j)) = (
+                                games.iter().position(|g| g.key() == from_k),
+                                games.iter().position(|g| g.key() == to_k),
+                            ) {
+                                if i != j && games[i].favorite == games[j].favorite {
+                                    let item = games.remove(i);
+                                    // 落とした相手の位置に入る（前から動かせば相手の後ろ、後ろから動かせば相手の前）
+                                    games.insert(j, item);
+                                    config::save_games(&dir, &games);
+                                    push_launcher(
+                                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                    );
+                                }
+                            }
+                        }
+                        Some("launcher_create_shortcut") => {
+                            let id = v["id"].as_str().unwrap_or("");
+                            let host = config::normalize_game_host(v["host"].as_str().unwrap_or(config::HOST_FANZA));
+                            let name = v["name"].as_str().unwrap_or(id);
+                            let url = games
+                                .iter()
+                                .find(|g| g.id == id && g.host == host)
+                                .map(|g| g.url())
+                                .unwrap_or_else(|| format!("https://{host}/game/{id}"));
+                            let msg = match winutil::create_desktop_shortcut(name, &url, id) {
+                                Ok(p) => format!("デスクトップにショートカットを作成しました（{}）", p.file_name().unwrap_or_default().to_string_lossy()),
+                                Err(e) => format!("ショートカット作成に失敗しました：{e}"),
+                            };
+                            if let Some(_lwv) = launcher_wv.as_ref() {
+                                native_host::notice(&(msg));
+                            }
+                        }
+                        Some("audio_level") => {
+                            // #8 ページの音量計からの報告（自動補正をかける前の大きさ）
+                            if !settings.v08.audio_normalizer_enabled {
+                                return;
+                            }
+                            let WebViewId::Session(src_sid) = from else { return };
+                            let Some(rms) = v["rms"].as_f64() else { return };
+                            let before = features::normalizer::shared_gain(src_sid, true);
+                            let after = features::normalizer::feed_shared(src_sid, rms as f32);
+                            if (after - before).abs() >= 0.015 {
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                        Some("v08_set") => {
+                            // v0.8〜v0.9 の設定（F9）。届いた項目だけ上書きし、範囲の確認は from_json に任せる
+                            let mut cur = settings.v08.to_value();
+                            if let (Some(obj), Some(src)) = (cur.as_object_mut(), v.as_object()) {
+                                for (k, val) in src {
+                                    if k == "t" || !obj.contains_key(k) || k == "privacy_masks" || k == "alerts" {
+                                        continue;
+                                    }
+                                    match (obj.get_mut(k), val) {
+                                        (Some(Value::Object(dst)), Value::Object(inner)) => {
+                                            for (ik, iv) in inner {
+                                                dst.insert(ik.clone(), iv.clone());
+                                            }
+                                        }
+                                        _ => {
+                                            obj.insert(k.clone(), val.clone());
+                                        }
+                                    }
+                                }
+                            }
+                            settings.v08 = features::V08Config::from_json(&cur);
+                            if !settings.v08.audio_normalizer_enabled {
+                                features::normalizer::shared_reset();
+                            }
+                            if !settings.v08.idle.enabled && features::idle::is_active() {
+                                features::idle::set_active(false);
+                                idle_state.active = false;
+                            }
+                            settings.save(&dir);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("hotkey_set") => {
+                            if let Some(id) = v["id"].as_str() {
+                                let mods = v["mods"].as_u64().unwrap_or(0) as u8;
+                                let vk = v["vk"].as_u64().unwrap_or(0) as u32;
+                                settings.hotkeys.set(id, features::hotkeys::HotkeyBind::new(mods, vk));
+                                features::hotkeys::set_active(&settings.hotkeys);
+                                settings.save(&dir);
+                                if menu_open {
+                                    push_menu(
+                                        &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                        boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                        crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                        &last_burst_summary, &last_usage, &latest_release,
+                                    );
+                                }
+                            }
+                        }
+                        Some("hotkey_reset") => {
+                            let id = v["id"].as_str().unwrap_or("");
+                            if id.is_empty() {
+                                settings.hotkeys = features::hotkeys::HotkeyMap::default();
+                            } else {
+                                settings.hotkeys.reset_one(id);
+                            }
+                            features::hotkeys::set_active(&settings.hotkeys);
+                            settings.save(&dir);
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("storage_rot_set") => {
+                            settings.storage_rot = features::storage_rot::StorageRotConfig::from_json(&v);
+                            settings.save(&dir);
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("storage_rot_now") => {
+                            let d = dir.clone();
+                            let cfg = settings.storage_rot.clone();
+                            let px = proxy.clone();
+                            std::thread::spawn(move || {
+                                let (n, mb) = features::storage_rot::run_cleanup(&d, &cfg);
+                                let msg = if n == 0 {
+                                    "整理対象のファイルはありませんでした".to_string()
+                                } else {
+                                    format!("メディアを整理しました（{n} 件 / {mb} MB 削減）")
+                                };
+                                let _ = px.send_event(UserEvent::Notice(msg));
+                            });
+                        }
+                        Some("notify_pick_wav") => {
+                            if let Some(p) = winutil::pick_file_dialog("WAV 音声 (*.wav)", "*.wav") {
+                                settings.notify.wav_path = p.to_string_lossy().into_owned();
+                                settings.save(&dir);
+                                if menu_open {
+                                    push_menu(
+                                        &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                        boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                        crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                        &last_burst_summary, &last_usage, &latest_release,
+                                    );
+                                }
+                            }
+                        }
+                        Some("notify_clear_wav") => {
+                            settings.notify.wav_path.clear();
+                            settings.save(&dir);
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("notify_test_wav") => {
+                            features::notify_cfg::play_sound(&settings.notify.wav_path);
+                        }
+                        Some("notify_route_set") => {
+                            if let Some(kind) = v["kind"].as_str() {
+                                let cur = settings.notify.route(kind);
+                                let nr = features::notify_cfg::NotifyRoute {
+                                    sound: v["sound"].as_bool().unwrap_or(cur.sound),
+                                    toast: v["toast"].as_bool().unwrap_or(cur.toast),
+                                    webhook: v["webhook"].as_bool().unwrap_or(cur.webhook),
+                                    night_webhook_only: v["night_webhook_only"].as_bool().unwrap_or(cur.night_webhook_only),
+                                };
+                                settings.notify.routes.insert(kind.to_string(), nr);
+                                settings.save(&dir);
+                                if menu_open {
+                                    push_menu(
+                                        &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                        boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                        crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                        &last_burst_summary, &last_usage, &latest_release,
+                                    );
+                                }
+                            }
+                        }
+                        Some("crop_toggle") => {
+                            // v1.5.0（B-04）切り抜き表示：かかっていれば外す、なければ範囲を選んでもらう
+                            if let Some(sid) = target_sid_for_focus(view_mode, focused_sid, &sessions) {
+                                if upscale::crop_of(sid).is_some() {
+                                    upscale::set_crop_for(sid, None);
+                                    native_host::toast("切り抜き表示をやめました", None, 3000, false);
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                } else if !upscale::pill().0 {
+                                    native_host::toast("切り抜き表示は GPU 超解像が動いているときに使えます（キーバーの札が緑のとき）", None, 6000, true);
+                                } else {
+                                    let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "select_rect_start", "mode": "crop" }).to_string() });
+                                }
+                            }
+                        }
+                        Some("select_rect_start") => {
+                            // プライバシーマスク・OCR・画面アラートの範囲をゲーム画面の上でドラッグして選ぶ
+                            let mode = match v["mode"].as_str().unwrap_or("") {
+                                "privacy" => "privacy",
+                                "ocr" => "ocr",
+                                "alert" => "alert",
+                                "crop" => "crop",
+                                _ => return,
+                            };
+                            let Some(s) = target_sid_for_focus(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)) else {
+                                notice = Some(("先にゲーム画面を表示してください".into(), Instant::now() + Duration::from_secs(4)));
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                return;
+                            };
+                            menu_open = false;
+                            native_host::menu(&json!({ "open": false }));
+                            let _ = s.webview.evaluate_script(&format!(
+                                "window.__apSelectRect && window.__apSelectRect({})",
+                                json!(mode)
+                            ));
+                            let _ = s.webview.focus();
+                        }
+                        Some("rect_selected") => {
+                            let WebViewId::Session(src_sid) = from else { return };
+                            let Some(s) = sessions.iter().find(|s| s.sid == src_sid) else { return };
+                            let arr4 = |k: &str| -> Option<[f64; 4]> {
+                                let a: Vec<f64> = v[k].as_array()?.iter().filter_map(|x| x.as_f64()).collect();
+                                (a.len() == 4).then(|| [a[0], a[1], a[2], a[3]])
+                            };
+                            let key = s.key();
+                            match v["mode"].as_str().unwrap_or("") {
+                                "privacy" => {
+                                    let Some(g) = arr4("game") else { return };
+                                    let n = settings.v08.privacy_masks.iter().filter(|m| m.game_key == key).count();
+                                    if n >= features::privacy::MAX_MASKS_PER_GAME {
+                                        notice = Some(("このゲームのマスクは 8 個までです".into(), Instant::now() + Duration::from_secs(4)));
+                                    } else if let Some(m) = features::privacy::PrivacyMask::from_json(&json!({
+                                        "game_key": key, "x": g[0], "y": g[1], "w": g[2], "h": g[3],
+                                        "label": format!("範囲{}", n + 1),
+                                    })) {
+                                        settings.v08.privacy_masks.push(m);
+                                        settings.save(&dir);
+                                        notice = Some(("🙈 プライバシーマスクを追加しました（スクショ・GIF・動画にだけモザイク）".into(), Instant::now() + Duration::from_secs(5)));
+                                    }
+                                }
+                                "alert" => {
+                                    let Some(g) = arr4("game") else { return };
+                                    if let Some(r) = features::alerts::AlertRule::from_json(&json!({
+                                        "kind": "color", "game_key": key, "rect": [g[0], g[1], g[2], g[3]],
+                                        "label": format!("画面の変化（{}）", s.label()),
+                                    })) {
+                                        settings.v08.alerts.push(r);
+                                        settings.save(&dir);
+                                        notice = Some(("🔔 画面の変化アラートを追加しました（今の色を基準にします）".into(), Instant::now() + Duration::from_secs(5)));
+                                    }
+                                }
+                                "crop" => {
+                                    let Some(g) = arr4("game") else { return };
+                                    upscale::set_crop_for(s.sid, Some([g[0] as f32, g[1] as f32, g[2] as f32, g[3] as f32]));
+                                    native_host::toast("✂ 選んだ範囲を拡大表示しています（もう一度「切り抜き」でやめます・超解像後の録画ならこの範囲が録られます）", None, 6000, false);
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                }
+                                "ocr" => {
+                                    let (Some(vr), Some(vw)) = (arr4("view"), v["vw"].as_f64()) else { return };
+                                    if let Some(c) = s.core.as_ref() {
+                                        features::ocr::capture_and_recognize(c, vr, vw, proxy.clone());
+                                        notice = Some(("📝 文字を読み取っています…".into(), Instant::now() + Duration::from_secs(3)));
+                                    }
+                                }
+                                _ => {}
+                            }
+                            let rs = recorder.ui_state();
+                            if let Some(t) = rs.target_sid.and_then(|id| sessions.iter().find(|x| x.sid == id)) {
+                                features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &t.key()));
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("privacy_del") | Some("alert_del") | Some("alert_toggle") => {
+                            let Some(idx) = v["idx"].as_u64().map(|n| n as usize) else { return };
+                            match v["t"].as_str() {
+                                Some("privacy_del") if idx < settings.v08.privacy_masks.len() => {
+                                    settings.v08.privacy_masks.remove(idx);
+                                }
+                                Some("alert_del") if idx < settings.v08.alerts.len() => {
+                                    settings.v08.alerts.remove(idx);
+                                    alert_color.clear();
+                                    alert_audio.clear();
+                                }
+                                Some("alert_toggle") if idx < settings.v08.alerts.len() => {
+                                    let a = &mut settings.v08.alerts[idx];
+                                    a.enabled = !a.enabled;
+                                    alert_color.clear();
+                                }
+                                _ => return,
+                            }
+                            settings.save(&dir);
+                            let rs = recorder.ui_state();
+                            if let Some(t) = rs.target_sid.and_then(|id| sessions.iter().find(|x| x.sid == id)) {
+                                features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &t.key()));
+                            }
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("alert_add_audio") => {
+                            let scope_all = v["scope"].as_str() == Some("all");
+                            let key = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                                .map(|s| s.key());
+                            if !scope_all && key.is_none() {
+                                notice = Some(("先にゲームを表示してください".into(), Instant::now() + Duration::from_secs(4)));
+                            } else if let Some(r) = features::alerts::AlertRule::from_json(&json!({
+                                "kind": "audio",
+                                "game_key": if scope_all { "*".to_string() } else { key.unwrap_or_default() },
+                                "label": "音が鳴りました",
+                            })) {
+                                settings.v08.alerts.push(r);
+                                settings.save(&dir);
+                                notice = Some(("🔔 音のアラートを追加しました（無音 → 音が鳴ったら通知）".into(), Instant::now() + Duration::from_secs(5)));
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("ws_save") => {
+                            let name: String = v["name"].as_str().unwrap_or("").trim().chars().take(40).collect();
+                            if name.is_empty() {
+                                return;
+                            }
+                            let ws = build_workspace(&name, &window, is_fullscreen, view_mode, &settings, &sessions);
+                            features::workspace::upsert(&mut workspaces, ws);
+                            features::workspace::save(&dir, &workspaces);
+                            notice = Some((format!("💾 ワークスペース「{name}」を保存しました"), Instant::now() + Duration::from_secs(4)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "ws_list" }).to_string() });
+                        }
+                        Some("ws_list") => {
+                            if let Some(_lwv) = launcher_wv.as_ref() {
+                                let names: Vec<Value> = workspaces
+                                    .iter()
+                                    .map(|w| json!({ "name": w.name, "games": w.all_games().len(), "detached": w.detached.len(), "view": w.view }))
+                                    .collect();
+                                native_host::workspaces(Value::Array(names));
+                            }
+                        }
+                        Some("ws_delete") => {
+                            let name = v["name"].as_str().unwrap_or("");
+                            workspaces.retain(|w| w.name != name);
+                            features::workspace::save(&dir, &workspaces);
+                            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "ws_list" }).to_string() });
+                        }
+                        Some("ws_apply") => {
+                            // 足りないゲームを起動してから（同じ順番で処理される）配置を戻す
+                            let name = v["name"].as_str().unwrap_or("").to_string();
+                            let Some(ws) = workspaces.iter().find(|w| w.name == name).cloned() else { return };
+                            if is_child_window {
+                                return;
+                            }
+                            for k in ws.all_games() {
+                                if sessions.iter().any(|s| s.key() == k) {
+                                    continue;
+                                }
+                                if let Some(g) = games.iter().find(|g| g.key() == k) {
+                                    let _ = proxy.send_event(UserEvent::Ipc {
+                                        from: WebViewId::Launcher,
+                                        body: json!({ "t": "launcher_play", "id": g.id, "host": g.host, "new_window": false, "in_window": true }).to_string(),
+                                    });
+                                }
+                            }
+                            let _ = proxy.send_event(UserEvent::Ipc {
+                                from: WebViewId::Launcher,
+                                body: json!({ "t": "ws_arrange", "name": name }).to_string(),
+                            });
+                        }
+                        Some("restore_last_session") => {
+                            if is_child_window {
+                                return;
+                            }
+                            let Some(ws) = features::workspace::load_last_session(&dir) else { return };
+                            for k in ws.all_games() {
+                                if sessions.iter().any(|s| s.key() == k) {
+                                    continue;
+                                }
+                                if let Some(g) = games.iter().find(|g| g.key() == k) {
+                                    let _ = proxy.send_event(UserEvent::Ipc {
+                                        from: WebViewId::Launcher,
+                                        body: json!({ "t": "launcher_play", "id": g.id, "host": g.host, "new_window": false, "in_window": true }).to_string(),
+                                    });
+                                }
+                            }
+                            let _ = proxy.send_event(UserEvent::Ipc {
+                                from: WebViewId::Launcher,
+                                body: json!({ "t": "ws_arrange", "last_session": true }).to_string(),
+                            });
+                        }
+                        Some("ws_arrange") => {
+                            let is_last = v["last_session"].as_bool() == Some(true);
+                            let name = v["name"].as_str().unwrap_or("").to_string();
+                            let ws_opt = if is_last {
+                                features::workspace::load_last_session(&dir)
+                            } else {
+                                workspaces.iter().find(|w| w.name == name).cloned()
+                            };
+                            let Some(ws) = ws_opt else { return };
+                            let sid_of = |k: &str| sessions.iter().find(|s| s.key() == k).map(|s| s.sid);
+                            if ws.main_maximized {
+                                window.set_maximized(true);
+                            } else if let Some(b) = ws.main_bounds {
+                                window.set_maximized(false);
+                                if winutil::is_pos_on_screen(b[0], b[1], b[2], b[3]) {
+                                    window.set_outer_position(PhysicalPosition::new(b[0], b[1]));
+                                }
+                                window.set_inner_size(PhysicalSize::new(b[2].max(640) as u32, b[3].max(480) as u32));
+                            }
+                            if !ws.mv_layout.is_empty() {
+                                settings.mv_layout = ws.mv_layout.clone();
+                            }
+                            let mut queue: Vec<Value> = Vec::new();
+                            for k in &ws.main_games {
+                                if let Some(sid) = sid_of(k) {
+                                    if sessions.iter().any(|s| s.sid == sid && s.detached_win.is_some()) {
+                                        queue.push(json!({ "t": "detach_move", "sid": sid, "target": "main", "no_switch": true }));
+                                    }
+                                }
+                            }
+                            for d in &ws.detached {
+                                let sids: Vec<usize> = d.tabs.iter().filter_map(|k| sid_of(k)).collect();
+                                let Some(first) = sids.first().copied() else { continue };
+                                queue.push(json!({ "t": "detach_move", "sid": first, "target": "new", "bounds": d.bounds, "no_focus": true }));
+                                for sid in sids.iter().skip(1) {
+                                    queue.push(json!({ "t": "detach_move", "sid": sid, "target": "with", "with_sid": first }));
+                                }
+                                if let Some(a) = d.active.as_deref().and_then(sid_of) {
+                                    queue.push(json!({ "t": "detach_move", "sid": a, "target": "with", "with_sid": first }));
+                                }
+                            }
+                            match ws.view.as_str() {
+                                "multi" => queue.push(json!({ "t": "mv_enter" })),
+                                "single" => {
+                                    if let Some(sid) = ws.single_game.as_deref().and_then(sid_of) {
+                                        queue.push(json!({ "t": "launcher_switch_session", "sid": sid }));
+                                    }
+                                }
+                                _ => {}
+                            }
+                            for m in queue {
+                                let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: m.to_string() });
+                            }
+                            if !ws.volumes.is_empty() {
+                                for s in &mut sessions {
+                                    if let Some(&vol) = ws.volumes.get(&s.key()) {
+                                        s.volume = vol.min(100);
+                                    }
+                                }
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_iso_volumes(&sessions, &settings);
+                            }
+                            settings.save(&dir);
+                            let label = if is_last { "前回のセッション".to_string() } else { format!("ワークスペース「{name}」") };
+                            notice = Some((format!("🗂 {label}を戻しました"), Instant::now() + Duration::from_secs(4)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("gallery_list") => {
+                            let md = media_dirs_for(&settings, &dir, &clip_dir, &shot_dir);
+                            let caps = recorder.capabilities();
+                            if caps.ffmpeg_exe.is_none() {
+                                let px = proxy.clone();
+                                recorder.probe_async(settings.recording.ffmpeg_path.clone(), move |c| {
+                                    let _ = px.send_event(UserEvent::Recorder(recorder::RecorderEvent::CapabilitiesUpdated(c)));
+                                });
+                            }
+                            if let Some(_lwv) = launcher_wv.as_ref() {
+                                let list = features::gallery::list_with_favs(&md, 300, Some(&dir));
+                                native_host::gallery(json!({ "items": list, "ffmpeg": caps.ffmpeg_exe.is_some() }));
+                            }
+                        }
+                        Some("gallery_open") | Some("gallery_delete") | Some("gallery_trim") | Some("gallery_compress") => {
+                            let md = media_dirs_for(&settings, &dir, &clip_dir, &shot_dir);
+                            let Some(p) = features::gallery::resolve(&md, v["kind"].as_str().unwrap_or(""), v["name"].as_str().unwrap_or("")) else {
+                                return;
+                            };
+                            let ffmpeg = recorder.capabilities().ffmpeg_exe;
+                            match v["t"].as_str() {
+                                Some("gallery_open") => {
+                                    let _ = std::process::Command::new("explorer.exe").arg(&p).spawn();
+                                }
+                                Some("gallery_delete") => {
+                                    let _ = std::fs::remove_file(&p);
+                                    let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "gallery_list" }).to_string() });
+                                }
+                                Some(t) => {
+                                    let Some(ff) = ffmpeg else {
+                                        if let Some(_lwv) = launcher_wv.as_ref() {
+                                            native_host::gallery_job("ffmpeg.exe が見つかりません（F9 → 🎬 録画 で場所を指定してください）");
+                                        }
+                                        return;
+                                    };
+                                    if t == "gallery_trim" {
+                                        let start = v["start"].as_f64().unwrap_or(0.0).max(0.0);
+                                        let end = v["end"].as_f64().unwrap_or(0.0);
+                                        if end <= start + 0.2 {
+                                            return;
+                                        }
+                                        features::gallery::spawn_trim(ff, p, start, end, proxy.clone());
+                                    } else {
+                                        let dur = v["duration"].as_f64().unwrap_or(30.0).max(1.0);
+                                        features::gallery::spawn_compress(ff, p, dur, proxy.clone());
+                                    }
+                                    if let Some(_lwv) = launcher_wv.as_ref() {
+                                        native_host::gallery_job("処理しています…（終わると一覧に出ます）");
+                                    }
+                                }
+                                None => {}
+                            }
+                        }
+                        Some("gallery_fav") => {
+                            let name = v["name"].as_str().unwrap_or("");
+                            if !name.is_empty() {
+                                let _ = features::storage_rot::toggle_favorite(&dir, name);
+                                let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "gallery_list" }).to_string() });
+                            }
+                        }
+                        Some("gallery_folder") => {
+                            let md = media_dirs_for(&settings, &dir, &clip_dir, &shot_dir);
+                            if let Some(d) = md.iter().find(|d| d.kind == v["kind"].as_str().unwrap_or("")) {
+                                winutil::open_folder(&d.dir);
+                            }
+                        }
+                        Some("gallery_stitch") => {
+                            let md = media_dirs_for(&settings, &dir, &clip_dir, &shot_dir);
+                            let paths: Vec<std::path::PathBuf> = v["names"]
+                                .as_array()
+                                .map(|a| a.iter().filter_map(|n| features::gallery::resolve(&md, "shot", n.as_str().unwrap_or(""))).take(12).collect())
+                                .unwrap_or_default();
+                            features::gallery::spawn_stitch(paths, shot_dir.clone(), proxy.clone());
+                        }
+                        Some("freeze_set") | Some("runtime_set") => {
+                            let is_freeze = v["t"].as_str() == Some("freeze_set");
+                            let mut cur = if is_freeze { settings.freeze_guard.to_value() } else { settings.runtime_opt.to_value() };
+                            if let (Some(obj), Some(src)) = (cur.as_object_mut(), v.as_object()) {
+                                for (k, val) in src {
+                                    if k != "t" && obj.contains_key(k) {
+                                        obj.insert(k.clone(), val.clone());
+                                    }
+                                }
+                            }
+                            if is_freeze {
+                                settings.freeze_guard = freeze_guard::FreezeGuardConfig::from_json(&cur);
+                            } else {
+                                settings.runtime_opt = runtime_opt::RuntimeOptConfig::from_json(&cur);
+                                runtime_opt::set_cap_config(&settings.runtime_opt);
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            }
+                            settings.save(&dir);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            // 押したらすぐ表示を変える
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("game_runtime") => {
+                            // ゲーム別：極小リサイズ・GPU 隔離・ANGLE（隔離と ANGLE は次にそのゲームを起動したときから）
+                            let key = v["key"].as_str().map(str::to_string).or_else(|| {
+                                target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                    .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                                    .and_then(|s| s.entry.as_ref().map(|g| g.key()))
+                            });
+                            let Some(key) = key else { return };
+                            let Some(g) = games.iter_mut().find(|g| g.key() == key) else { return };
+                            let mut cur = g.runtime_opt.to_value();
+                            if let (Some(obj), Some(src)) = (cur.as_object_mut(), v.as_object()) {
+                                for (k, val) in src {
+                                    if k != "t" && k != "key" && obj.contains_key(k) {
+                                        obj.insert(k.clone(), val.clone());
+                                    }
+                                }
+                            }
+                            g.runtime_opt = runtime_opt::GameRuntimeOpt::from_json(&cur);
+                            let newv = g.runtime_opt.clone();
+                            config::save_games(&dir, &games);
+                            for s in sessions.iter_mut() {
+                                if let Some(e) = s.entry.as_mut().filter(|e| e.key() == key) {
+                                    e.runtime_opt = newv.clone();
+                                }
+                            }
+                            // 押したらすぐチェックの表示を変える（送り直していなかったので、閉じて開き直すまで変わらなかった）
+                            native_host::game_modal_runtime(&key, newv.to_value());
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("diag_report") => {
+                            // v1.1.1 診断レポート：logs\diag-日時.txt に書き、クリップボードにも写す
+                            let (day, stamp) = watch::now_local();
+                            let profile = std::env::var("USERPROFILE").unwrap_or_default();
+                            let read = |p: &std::path::Path| std::fs::read_to_string(p).unwrap_or_default();
+                            let mut set_v: Value = serde_json::from_str(&read(&dir.join("settings.json"))).unwrap_or(Value::Null);
+                            features::diag::strip_secrets(&mut set_v);
+                            let usage = last_usage
+                                .as_ref()
+                                .map(|u| format!("専用メモリ {} MB・プロセス {}・CPU {:.0}%・VRAM {}/{} MB", u.private_mb, u.processes, u.cpu_percent, u.vram_used_mb, u.vram_budget_mb))
+                                .unwrap_or_else(|| "（まだ測っていません）".into());
+                            let mut t = String::new();
+                            t.push_str(&format!("PlayCockpit 診断レポート\n版: {} / 作成: {stamp}\n", env!("CARGO_PKG_VERSION")));
+                            t.push_str(&format!("画面: {}\n", match view_mode { ViewMode::Launcher => "ランチャー", ViewMode::Single(_) => "単体表示", ViewMode::MultiView => "全体管理ビュー" }));
+                            t.push_str(&format!("起動中のゲーム: {} 本（プライバシー保護のためタイトル名は非出力）\n登録ゲーム: {} 件\n分離ウィンドウ: {} 枚\n", sessions.len(), games.len(), window_detach::count()));
+                            t.push_str(&format!("{}\n", upscale::status_text()));
+                            let ext = shader_chain::state_text();
+                            if !ext.is_empty() {
+                                t.push_str(&format!("{ext}\n"));
+                            }
+                            t.push_str(&format!("使用量: {usage}\n描画プロセスの自動復旧: {} 回 {}\n", crash_count, last_crash_summary));
+                            t.push_str("\n--- settings.json（ログイン・合言葉・Webhook などの項目は除いています）---\n");
+                            t.push_str(&serde_json::to_string_pretty(&set_v).unwrap_or_default());
+                            t.push_str("\n\n--- crash.log（末尾 20 行）---\n");
+                            t.push_str(&features::diag::tail_lines(&read(&log_dir.join("crash.log")), 20));
+                            t.push_str(&format!("\n\n--- 今日のログ {day}（末尾 80 行・Cookie などを含む行は除いています）---\n"));
+                            t.push_str(&features::diag::tail_lines(&watch::todays_logs(&log_dir), 80));
+                            let t = features::diag::mask_webhooks(&features::diag::mask_profile(&t, &profile));
+                            let path = log_dir.join(format!("diag-{}.txt", stamp.replace([' ', ':', '.'], "-")));
+                            let _ = std::fs::create_dir_all(&log_dir);
+                            if std::fs::write(&path, t.as_bytes()).is_ok() {
+                                let copied = features::ocr::copy_text_to_clipboard(&t);
+                                native_host::toast(
+                                    &format!("診断レポートを作りました：logs\\{}{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), if copied { "（クリップボードにもコピー）" } else { "" }),
+                                    None,
+                                    6000,
+                                    false,
+                                );
+                                winutil::open_folder(&log_dir);
+                            } else {
+                                native_host::toast("診断レポートを保存できませんでした", None, 5000, true);
+                            }
+                        }
+                        Some("qpreset_save") | Some("qpreset_del") | Some("qpreset_export") | Some("qpreset_import") => {
+                            // v1.4.0（B-02）画質プリセット
+                            let t = v["t"].as_str().unwrap_or("");
+                            let entry = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                                .and_then(|s| s.entry.as_ref());
+                            let msg: Option<(String, bool)> = match t {
+                                "qpreset_save" => {
+                                    let cur = json!({
+                                        "gpu_upscale": settings.effective_gpu_upscale(entry),
+                                        "gpu_sharpness": settings.effective_gpu_sharpness(entry),
+                                        "css_filter": settings.effective_css_filter(entry),
+                                        "bar_color": settings.bar_color,
+                                        "integer_scale": settings.effective_integer_scale(entry),
+                                        "stretch_fill": settings.stretch_fill,
+                                        "color_brightness": settings.color_brightness,
+                                        "color_contrast": settings.color_contrast,
+                                        "color_saturation": settings.color_saturation,
+                                        "color_warmth": settings.color_warmth,
+                                        "deband": settings.deband,
+                                        "external_shader_pre": settings.external_shader_pre,
+                                        "external_shader": settings.external_shader,
+            "adaptive_fp16": settings.adaptive_fp16,
+            "snap_detached": settings.snap_detached,
+            "loupe": settings.loupe,
+            "adaptive_on": features::adaptive::active(),
+            "night_on": settings.night_on,
+            "night_start": settings.night_start,
+            "night_end": settings.night_end,
+            "night_active": settings.night_saved.is_some(),
+                                        "external_shader_down": settings.external_shader_down,
+                                    });
+                                    let name = v["name"].as_str().unwrap_or("");
+                                    if features::qpreset::upsert(&mut settings.quality_presets, name, &cur) {
+                                        Some((format!("画質プリセット「{}」を保存しました", name.trim()), false))
+                                    } else {
+                                        Some(("名前を入れてください".into(), true))
+                                    }
+                                }
+                                "qpreset_del" => {
+                                    let name = v["name"].as_str().unwrap_or("");
+                                    settings.quality_presets.retain(|(n, _)| n != name);
+                                    None
+                                }
+                                "qpreset_export" => {
+                                    if settings.quality_presets.is_empty() {
+                                        Some(("書き出す画質プリセットがありません".into(), true))
+                                    } else if let Some(p) = winutil::save_file_dialog("dfp_quality_presets.json", "画質プリセット (JSON)", "*.json") {
+                                        match std::fs::write(&p, features::qpreset::export_text(&settings.quality_presets)) {
+                                            Ok(_) => Some((format!("画質プリセットを書き出しました：{}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false)),
+                                            Err(e) => Some((format!("書き出せませんでした：{e}"), true)),
+                                        }
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => match winutil::pick_file_dialog("画質プリセット (JSON)", "*.json").map(std::fs::read_to_string) {
+                                    Some(Ok(text)) if text.len() <= 256 * 1024 => match features::qpreset::import_text(&mut settings.quality_presets, &text) {
+                                        Ok(n) => Some((format!("画質プリセットを {n} 件読み込みました"), false)),
+                                        Err(e) => Some((e, true)),
+                                    },
+                                    Some(Ok(_)) => Some(("ファイルが大きすぎます".into(), true)),
+                                    Some(Err(e)) => Some((format!("読めませんでした：{e}"), true)),
+                                    None => None,
+                                },
+                            };
+                            settings.save(&dir);
+                            if let Some((m, warn)) = msg {
+                                native_host::toast(&m, None, 5000, warn);
+                            }
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("shader_dl") => {
+                            // v1.4.0（B-01）ライセンスを見せてから取ってくる
+                            if let Some(e) = features::shader_dl::find(v["file"].as_str().unwrap_or("")) {
+                                let body = format!(
+                                    "「{}」を Magpie の GitHub から取ってきて、シェーダーフォルダに置きます。\n\n{}\n\nライセンス：{}\n\n取得元：{}\n\nライセンスに同意して取得しますか？",
+                                    e.file, e.desc, e.license, features::shader_dl::url_of(e)
+                                );
+                                if native_host::confirm("外部シェーダーの取得", &body) {
+                                    let d = dir.join("shaders");
+                                    let p = proxy.clone();
+                                    native_host::toast(&format!("「{}」を取得しています…", e.file), None, 4000, false);
+                                    std::thread::spawn(move || {
+                                        let m = match features::shader_dl::download(e, &d) {
+                                            Ok(()) => format!("「{}」を取得しました。F9 の外部シェーダーの「{}」で選べます", e.file, features::shader_dl::SLOT_NAMES[e.slot as usize]),
+                                            Err(err) => format!("⚠ 「{}」を取得できませんでした：{err}", e.file),
+                                        };
+                                        let _ = p.send_event(UserEvent::Notice(m));
+                                        let _ = p.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "menu_refresh" }).to_string() });
+                                    });
+                                }
+                            }
+                        }
+                        Some("menu_refresh") => {
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("shader_cache_clear") => {
+                            let n = features::shader_dl::clear_cache(&dir.join("shaders"));
+                            native_host::toast(&format!("シェーダーのキャッシュを {n} 件消しました（次に使うときコンパイルし直します）"), None, 5000, false);
+                        }
+                        Some("open_net_settings") => winutil::open_network_settings(),
+                        Some("catalog_import") | Some("catalog_reset") => {
+                            // v1.5.0（F-10）カタログの外部 JSON
+                            let msg = if v["t"] == "catalog_reset" {
+                                let _ = std::fs::remove_file(dir.join("catalog.json"));
+                                Some(("カタログを内蔵のものに戻しました".to_string(), false))
+                            } else {
+                                match winutil::pick_file_dialog("カタログ (JSON)", "*.json").map(std::fs::read_to_string) {
+                                    Some(Ok(t)) if t.len() <= 1024 * 1024 => match config::import_catalog(&dir, &t) {
+                                        Ok(n) => Some((format!("カタログに {n} 件を読み込みました"), false)),
+                                        Err(e) => Some((e, true)),
+                                    },
+                                    Some(Ok(_)) => Some(("ファイルが大きすぎます".to_string(), true)),
+                                    Some(Err(e)) => Some((format!("読めませんでした：{e}"), true)),
+                                    None => None,
+                                }
+                            };
+                            if let Some((m, w)) = msg {
+                                native_host::toast(&m, None, 5000, w);
+                            }
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        Some("game_pack_export") | Some("game_pack_import") => {
+                            // v1.5.0（D-04）ゲーム別の推奨設定パック
+                            let msg: Option<(String, bool)> = if v["t"] == "game_pack_export" {
+                                let key = v["key"].as_str().unwrap_or("");
+                                match games.iter().find(|g| g.key() == key) {
+                                    Some(g) => {
+                                        let daily: Vec<(String, u8, u8, String)> = timers
+                                            .items
+                                            .iter()
+                                            .filter(|t| t.kind == "daily" && t.game_key == key)
+                                            .map(|t| (t.label.clone(), t.hour, t.minute, t.action.clone()))
+                                            .collect();
+                                        let text = serde_json::to_string_pretty(&features::game_pack::export(g, &daily)).unwrap_or_default();
+                                        match winutil::save_file_dialog(&format!("{}_pack.json", g.id), "推奨設定パック (JSON)", "*.json") {
+                                            Some(p) => match std::fs::write(&p, text) {
+                                                Ok(_) => Some((format!("「{}」の推奨設定パックを書き出しました（メモ・プレイ時間などは入れていません）", g.name), false)),
+                                                Err(e) => Some((format!("書き出せませんでした：{e}"), true)),
+                                            },
+                                            None => None,
+                                        }
+                                    }
+                                    None => None,
+                                }
+                            } else {
+                                match winutil::pick_file_dialog("推奨設定パック (JSON)", "*.json").map(std::fs::read_to_string) {
+                                    Some(Ok(t)) if t.len() <= 256 * 1024 => match features::game_pack::parse(&t) {
+                                        Ok(p) => {
+                                            let key = format!("{}:{}", p.host, p.id);
+                                            if !games.iter().any(|g| g.key() == key) {
+                                                games.push(config::GameEntry::new_basic(p.id.clone(), p.name.clone(), p.host.clone(), 0, 0, 0));
+                                            }
+                                            if let Some(g) = games.iter_mut().find(|g| g.key() == key) {
+                                                features::game_pack::apply(&p, g);
+                                            }
+                                            config::save_games(&dir, &games);
+                                            let mut added = 0;
+                                            for (label, h, m, action) in &p.timers {
+                                                if !timers.items.iter().any(|t| t.kind == "daily" && t.game_key == key && t.label == *label && t.hour == *h && t.minute == *m) {
+                                                    timers.add_daily_ext(label, *h, *m, &key, false, action);
+                                                    added += 1;
+                                                }
+                                            }
+                                            timers.save(&dir);
+                                            Some((format!("「{}」に推奨設定パックを当てました（毎日のタイマー {added} 件を追加）", p.name), false))
+                                        }
+                                        Err(e) => Some((e, true)),
+                                    },
+                                    Some(Ok(_)) => Some(("ファイルが大きすぎます".into(), true)),
+                                    Some(Err(e)) => Some((format!("読めませんでした：{e}"), true)),
+                                    None => None,
+                                }
+                            };
+                            if let Some((m, w)) = msg {
+                                native_host::toast(&m, None, 6000, w);
+                            }
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                        Some("input_lock") => {
+                            // v1.5.0（A-05）誤爆防止ロック（マウスだけ止める）
+                            let sid = v["sid"].as_u64().map(|n| n as usize).or(target_sid_for_focus(view_mode, focused_sid, &sessions));
+                            if let Some(s) = sid.and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                                let on = winutil::toggle_input_lock(s.host.0);
+                                native_host::toast(
+                                    &if on { format!("🔒「{}」のマウス操作をロックしました（Ctrl+Shift+X か 🔒 で解除）", s.label()) } else { format!("🔓「{}」のロックを解除しました", s.label()) },
+                                    None,
+                                    4000,
+                                    false,
+                                );
+                                if view_mode == ViewMode::MultiView {
+                                    push_launcher(
+                                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                    );
+                                }
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                        Some("result_card") => {
+                            // v1.5.0（C-05）戦果まとめカード
+                            let key = v["game"].as_str().unwrap_or("").to_string();
+                            if let Some(g) = games.iter().find(|g| g.key() == key).cloned() {
+                                let text = std::fs::read_to_string(sidekit::KitData::lap_csv(&dir, &key)).unwrap_or_default();
+                                let (today, _) = watch::now_local();
+                                let st = sidekit::lap_stats(&text, &today);
+                                let lines = sidekit::card_lines(&st, if g.play_today_date == today { g.play_secs_today } else { 0 });
+                                let shot = shots::latest_shot(&shot_dir, &g.id).and_then(|p| std::fs::read(p).ok()).and_then(|b| codec::decode_png_rgb(&b));
+                                match native_ui::card::render(&format!("🏆 {}", g.name), &format!("{today} の戦果"), &lines, shot) {
+                                    Some((w, h, rgb)) => {
+                                        shots::save_png_async(shot_dir.clone(), g.id.clone(), format!("{}-card", g.id), true, proxy.clone(), move || {
+                                            let png = codec::encode_png_rgb(w, h, &rgb)?;
+                                            Some((w, h, rgb, png))
+                                        });
+                                    }
+                                    None => native_host::toast("戦果カードを作れませんでした", None, 5000, true),
+                                }
+                            }
+                        }
+                        Some("stats_open") => {
+                            native_host::launcher_stats(play_stats.view());
+                        }
+                        Some("open_url") => {
+                            winutil::open_https(v["url"].as_str().unwrap_or(""));
+                        }
+                        Some("compare_shot") => {
+                            if !upscale::request_compare() {
+                                native_host::toast("比較画像は超解像が動いているときに作れます（キーバーの札が緑のとき）", None, 5000, true);
+                            }
+                        }
+                        Some("detach_arrange") => {
+                            let n = window_detach::snap::arrange(v["layout"].as_str().unwrap_or("h"));
+                            native_host::toast(
+                                &if n == 0 { "並べる分離ウィンドウがありません（PiP・全画面・最小化中の窓は動かしません）".to_string() } else { format!("分離ウィンドウ {n} 枚を並べました") },
+                                None,
+                                3000,
+                                true,
+                            );
+                        }
+                        Some("mark") => {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::Mark));
+                        }
+                        Some("redock_all") => {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::RedockAll));
+                        }
+                        Some("drag_start") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                last_drag_hint = "";
+                                window_detach::drag_tracker::start(sid, proxy.clone());
+                            }
+                        }
+                        Some("drag_end") => {
+                            let sid = v["sid"].as_u64().map(|n| n as usize).or(window_detach::drag_tracker::dragging_sid());
+                            let _ = window_detach::drag_tracker::stop();
+                            native_host::drag_hint("");
+                            last_drag_hint = "";
+                            let Some(sid) = sid else { return };
+                            if is_child_window {
+                                return;
+                            }
+                            let (Some(cur), Some((main_rect, thr))) = (
+                                window_detach::drag_tracker::cursor_pos(),
+                                window_detach::drop_main_rect(main_hwnd, settings.window_detach.drag_out_threshold_px),
+                            ) else {
+                                return;
+                            };
+                            let from_win = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.detached_win);
+                            let target = window_detach::drag_tracker::classify(cur, main_rect, &window_detach::window_rects(), thr);
+                            // v1.1.1 分離できなかったときの調べ用（座標はすべて画面の物理 px）
+                            let _ = watch_tx.send(WatchCmd::Write(
+                                "drag_end",
+                                json!({
+                                    "sid": sid,
+                                    "cursor": [cur.0, cur.1],
+                                    "main": [main_rect.left, main_rect.top, main_rect.right, main_rect.bottom],
+                                    "target": match target {
+                                        window_detach::DropTarget::MainWindow => "main".to_string(),
+                                        window_detach::DropTarget::Detached(id) => format!("win{id}"),
+                                        window_detach::DropTarget::NewWindow => "new".to_string(),
+                                    },
+                                    "from_win": from_win,
+                                    "enabled": settings.window_detach.enabled,
+                                    "busy": recorder.is_busy_for_sid(sid),
+                                }),
+                            ));
+                            let msg = match target {
+                                window_detach::DropTarget::MainWindow => {
+                                    from_win.map(|_| json!({ "t": "detach_move", "sid": sid, "target": "main" }))
+                                }
+                                window_detach::DropTarget::Detached(id) => {
+                                    (from_win != Some(id)).then(|| json!({ "t": "detach_move", "sid": sid, "target": "win", "win": id }))
+                                }
+                                window_detach::DropTarget::NewWindow => settings.window_detach.enabled.then(|| {
+                                    json!({ "t": "detach_move", "sid": sid, "target": "new", "x": cur.0, "y": cur.1 })
+                                }),
+                            };
+                            if let Some(m) = msg {
+                                let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: m.to_string() });
+                            }
+                        }
+                        Some("mv_detach") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                let _ = proxy.send_event(UserEvent::Ipc {
+                                    from: WebViewId::Launcher,
+                                    body: json!({ "t": "detach_move", "sid": sid, "target": "new" }).to_string(),
+                                });
+                            }
+                        }
+                        Some("detach_pip") => {
+                            // v1.4.0（A-03）ミニ PiP の入り・切り（押した分離ウィンドウ）
+                            let sid = v["sid"].as_u64().map(|n| n as usize).or(window_detach::foreground_active_sid());
+                            if let Some(wid) = sid.and_then(|id| sessions.iter().find(|s| s.sid == id)).and_then(|s| s.detached_win) {
+                                let dpi = window_detach::info(wid).map(|w| w.dpi).unwrap_or(1.0);
+                                let bar = native_host::bar_px(bar_height(settings.show_keybar), dpi).max(0) as u32;
+                                let on = window_detach::toggle_pip(wid, bar, settings.always_on_top);
+                                if on {
+                                    native_host::toast("ミニ PiP：下のバーをドラッグで移動・Ctrl+Shift+T でクリック透過", None, 5000, false);
+                                }
+                                layout_detached_windows(&sessions, &settings);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                        Some("pip_opacity") => {
+                            let sid = v["sid"].as_u64().map(|n| n as usize);
+                            if let Some(wid) = sid.and_then(|id| sessions.iter().find(|s| s.sid == id)).and_then(|s| s.detached_win) {
+                                window_detach::pip_set_opacity(wid, v["pct"].as_u64().unwrap_or(100) as u8);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                            }
+                        }
+                        Some("detach_redock") => {
+                            let sid = v["sid"].as_u64().map(|n| n as usize).or(window_detach::foreground_active_sid());
+                            if let Some(sid) = sid {
+                                let _ = proxy.send_event(UserEvent::Ipc {
+                                    from: WebViewId::Launcher,
+                                    body: json!({ "t": "detach_move", "sid": sid, "target": "main" }).to_string(),
+                                });
+                            }
+                        }
+                        Some("detach_settings") => {
+                            let mut cur = settings.window_detach.to_value();
+                            if let (Some(obj), Some(src)) = (cur.as_object_mut(), v.as_object()) {
+                                for (k, val) in src {
+                                    if k != "t" && k != "last_bounds" && obj.contains_key(k) {
+                                        obj.insert(k.clone(), val.clone());
+                                    }
+                                }
+                            }
+                            settings.window_detach = window_detach::DetachConfig::from_json(&cur);
+                            settings.save(&dir);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("detach_move") => {
+                            // すべての分離・合体・再合体はここを通す（リロードなしの付け替え）
+                            let Some(sid) = v["sid"].as_u64().map(|n| n as usize) else { return };
+                            let target = v["target"].as_str().unwrap_or("new").to_string();
+                            let Some(idx) = sessions.iter().position(|s| s.sid == sid) else { return };
+                            if is_child_window || (target != "main" && !settings.window_detach.enabled) {
+                                return;
+                            }
+                            if recorder.is_busy_for_sid(sid) {
+                                let msg = "録画中・リプレイ待機中のゲームは移せません（録画を止めると移せます）";
+                                notice = Some((msg.into(), Instant::now() + Duration::from_secs(5)));
+                                if let Some(_lwv) = launcher_wv.as_ref() {
+                                    native_host::notice(msg);
+                                }
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                return;
+                            }
+                            let from_win = sessions[idx].detached_win;
+                            // 分離したゲームを音量ミキサーで別の行に出す：まだ共有の環境なら、同じ番号のまま専用の環境で読み直してから移す
+                            //（WebView2 は動いたまま環境を移せないので読み直しが要る。games.json は変えず、このときだけ）
+                            if target != "main"
+                                && from_win.is_none()
+                                && settings.window_detach.separate_audio
+                                && sessions[idx].entry.as_ref().map(|e| !e.runtime_opt.needs_isolated_env()).unwrap_or(false)
+                            {
+                                let mut e = sessions[idx].entry.clone().unwrap();
+                                e.runtime_opt.separate_audio = true;
+                                let url = sessions[idx].webview.url().ok().filter(|u| u.starts_with("http")).unwrap_or_else(|| e.url());
+                                let _ = watch_tx.send(WatchCmd::RemoveSession(sid));
+                                session_stalls.remove(&sid);
+                                let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                match spawn_session_webview(
+                                    &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
+                                    Some(e), &proxy, &watch_tx, disabled_fkeys.clone(),
+                                    fkey_edge, bar_height(settings.show_keybar), game_only_js(), opt.block_ads,
+                                    effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                ) {
+                                    Ok(sess) => {
+                                        let old = std::mem::replace(&mut sessions[idx], sess);
+                                        drop(old);
+                                        // 古いプロセスに付けた CPU 上限・極小リサイズの覚えを捨てる
+                                        runtime_opt::forget(sid);
+                                        notice = Some((
+                                            "音量ミキサーで別の行に出すため、専用の環境で読み直しました".into(),
+                                            Instant::now() + Duration::from_secs(5),
+                                        ));
+                                    }
+                                    Err(_) => {
+                                        notice = Some((
+                                            "専用の環境で起動できなかったので、そのまま分離しました".into(),
+                                            Instant::now() + Duration::from_secs(5),
+                                        ));
+                                    }
+                                }
+                            }
+                            let mut moved = false;
+                            match target.as_str() {
+                                "main" => {
+                                    if from_win.is_some() {
+                                        let phys = window.inner_size();
+                                        if window_detach::reparent::move_session(&sessions[idx], main_hwnd, phys.width, phys.height) {
+                                            window_detach::remove_tab(sid);
+                                            sessions[idx].detached_win = None;
+                                            moved = true;
+                                        }
+                                    }
+                                }
+                                "win" | "with" => {
+                                    let wid = if target == "with" {
+                                        v["with_sid"]
+                                            .as_u64()
+                                            .and_then(|w| sessions.iter().find(|s| s.sid == w as usize))
+                                            .and_then(|s| s.detached_win)
+                                    } else {
+                                        v["win"].as_u64().map(|n| n as usize)
+                                    };
+                                    let Some(wid) = wid else { return };
+                                    if from_win == Some(wid) {
+                                        moved = window_detach::set_active(wid, sid);
+                                    } else if let Some(info) = window_detach::info(wid) {
+                                        if window_detach::reparent::move_session(&sessions[idx], info.hwnd, info.inner.width, info.inner.height) {
+                                            window_detach::add_tab(wid, sid, true);
+                                            sessions[idx].detached_win = Some(wid);
+                                            moved = true;
+                                            window_detach::focus(wid);
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    let spec = {
+                                        let s = &sessions[idx];
+                                        let key = s.key();
+                                        let (mut pos, size) = window_detach::initial_size(
+                                            &settings.window_detach,
+                                            &key,
+                                            s.cur_w,
+                                            s.cur_h,
+                                            bar_height(settings.show_keybar),
+                                            window.scale_factor(),
+                                        );
+                                        if let (Some(x), Some(y)) = (v["x"].as_i64(), v["y"].as_i64()) {
+                                            pos = Some((x as i32 - 60, y as i32 - 16));
+                                        }
+                                        if let Some(b) = v["bounds"].as_array().filter(|a| a.len() == 4) {
+                                            let n: Vec<i32> = b.iter().filter_map(|x| x.as_i64().map(|n| n as i32)).collect();
+                                            if n.len() == 4 {
+                                                pos = Some((n[0], n[1]));
+                                            }
+                                        }
+                                        if pos.is_none() {
+                                            if let Ok(p) = window.outer_position() {
+                                                pos = Some((p.x + 48, p.y + 48));
+                                            }
+                                        }
+                                        // v1.1.1 画面の端で離しても窓が外へはみ出さないように（枠・題名の分も見込む）
+                                        if let Some(p) = pos {
+                                            let anchor = match (v["x"].as_i64(), v["y"].as_i64()) {
+                                                (Some(x), Some(y)) => (x as i32, y as i32),
+                                                _ => p,
+                                            };
+                                            if let Some(work) = window_detach::work_area_at(anchor) {
+                                                let sc = window.scale_factor().max(0.5);
+                                                let px = ((size.0 as f64 * sc) as i32 + 16, (size.1 as f64 * sc) as i32 + 40);
+                                                pos = Some(window_detach::fit_in(p, px, work));
+                                            }
+                                        }
+                                        window_detach::host_window::NewWindowSpec {
+                                            title: format!("{} - PlayCockpit 分離ウィンドウ", s.label()),
+                                            pos,
+                                            size,
+                                            always_on_top: settings.always_on_top,
+                                        }
+                                    };
+                                    if let Some((w, hwnd)) = window_detach::host_window::create(elwt, &spec) {
+                                        if let Some(b) = v["bounds"].as_array().filter(|a| a.len() == 4) {
+                                            let n: Vec<u32> = b.iter().filter_map(|x| x.as_i64().map(|n| n.max(1) as u32)).collect();
+                                            if n.len() == 4 {
+                                                w.set_inner_size(PhysicalSize::new(n[2], n[3]));
+                                            }
+                                        }
+                                        let inner = w.inner_size();
+                                        let wid = window_detach::register(w, hwnd);
+                                        if window_detach::reparent::move_session(&sessions[idx], hwnd, inner.width, inner.height) {
+                                            window_detach::add_tab(wid, sid, true);
+                                            sessions[idx].detached_win = Some(wid);
+                                            moved = true;
+                                            if v["no_focus"].as_bool() != Some(true) {
+                                                window_detach::focus(wid);
+                                                window_detach::mark_foreground(wid);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            window_detach::prune_empty();
+                            if moved {
+                                let first_main = sessions.iter().find(|s| s.detached_win.is_none()).map(|s| s.sid);
+                                if target != "main" {
+                                    if view_mode == ViewMode::Single(sid) {
+                                        let next = if first_main.is_some() { ViewMode::MultiView } else { ViewMode::Launcher };
+                                        switch_view(
+                                            &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                            &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                            &mut menu_open, &mut help_open, is_fullscreen, next,
+                                        );
+                                    }
+                                    if focused_sid == Some(sid) {
+                                        focused_sid = first_main;
+                                    }
+                                    if spotlight_sid == Some(sid) {
+                                        spotlight_sid = first_main;
+                                    }
+                                    if last_single_sid == Some(sid) {
+                                        last_single_sid = first_main;
+                                    }
+                                } else if view_mode != ViewMode::MultiView && v["no_switch"].as_bool() != Some(true) {
+                                    switch_view(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                        &mut menu_open, &mut help_open, is_fullscreen, ViewMode::MultiView,
+                                    );
+                                    focused_sid = Some(sid);
+                                }
+                                layout_views(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                );
+                                layout_detached_windows(&sessions, &settings);
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                let _ = watch_tx.send(WatchCmd::Write(
+                                    "detach",
+                                    json!({ "sid": sid, "target": target, "windows": window_detach::count() }),
+                                ));
+                            }
+                        }
+                        Some("launcher_switch_session") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                // 分離ウィンドウにあるゲームは、その窓を前に出してタブを切り替える
+                                if let Some(wid) = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.detached_win) {
+                                    window_detach::set_active(wid, sid);
+                                    window_detach::focus(wid);
+                                    window_detach::mark_foreground(wid);
+                                    layout_detached_windows(&sessions, &settings);
+                                    apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                    return;
+                                }
+                                if let Some((cw, ch, on_game)) = sessions.iter().find(|s| s.sid == sid).map(|s| (s.cur_w, s.cur_h, s.on_game_host)) {
+                                    gpu_runtime_paused = false;
+                                    if settings.auto_optimal_res && on_game {
+                                        let _ = apply_optimal_window_size(&window, cw, ch, &settings, is_fullscreen);
+                                    }
+                                    switch_view(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                        &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Single(sid),
+                                    );
+                                    apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                        Some("launcher_close_session") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                if recorder.is_busy_for_sid(sid) {
+                                    recorder.stop_recording();
+                                    recorder.stop_replay(true);
+                                }
+                                let closed_name = sessions.iter().find(|s| s.sid == sid).map(|s| s.label());
+                                let _ = watch_tx.send(WatchCmd::RemoveSession(sid));
+                                session_stalls.remove(&sid);
+                                if active_sid_of(view_mode) == Some(sid) {
+                                    switch_view(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                        &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
+                                    );
+                                }
+                                sessions.retain(|s| s.sid != sid);
+                                window_detach::remove_tab(sid);
+                                window_detach::prune_empty();
+                                if last_single_sid == Some(sid) {
+                                    last_single_sid = sessions.last().map(|s| s.sid);
+                                }
+                                if focused_sid == Some(sid) {
+                                    focused_sid = sessions.first().map(|s| s.sid);
+                                }
+                                if spotlight_sid == Some(sid) {
+                                    spotlight_sid = sessions.first().map(|s| s.sid);
+                                }
+                                if view_mode == ViewMode::MultiView {
+                                    layout_views(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                    );
+                                }
+                                std::thread::spawn(|| {
+                                    std::thread::sleep(Duration::from_millis(500));
+                                    let _ = mem::trim_process_tree_memory();
+                                });
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                if let Some(nm) = closed_name {
+                                    if let Some(_lwv) = launcher_wv.as_ref() {
+                                        native_host::notice(&(format!("「{nm}」を停止しました。")));
+                                    }
+                                }
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("launcher_restart_session") => {
+                            if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
+                                let old_info = sessions.iter().find(|s| s.sid == sid).map(|s| {
+                                    let entry = s.entry.clone();
+                                    let url = entry
+                                        .as_ref()
+                                        .map(|g| g.url())
+                                        .unwrap_or_else(|| "https://games.dmm.co.jp/list/pc/".to_string());
+                                    let nm = s.label();
+                                    (entry, url, nm)
+                                });
+                                if let Some((entry, url, nm)) = old_info {
+                                    let was_mv = view_mode == ViewMode::MultiView;
+                                    if !was_mv {
+                                        switch_view(
+                                            &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                            &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                            &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
+                                        );
+                                    }
+                                    let _ = watch_tx.send(WatchCmd::RemoveSession(sid));
+                                    session_stalls.remove(&sid);
+                                    sessions.retain(|s| s.sid != sid);
+                                    window_detach::remove_tab(sid);
+                                    window_detach::prune_empty();
+                                    let new_sid = next_sid;
+                                    next_sid += 1;
+                                    let fresh_entry = entry.map(|e| {
+                                        games.iter().find(|g| g.id == e.id && g.host == e.host).cloned().unwrap_or(e)
+                                    });
+                                    let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                    match spawn_session_webview(
+                                        &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, new_sid, &url,
+                                        fresh_entry, &proxy, &watch_tx, disabled_fkeys.clone(),
+                                        fkey_edge, bar_height(settings.show_keybar), game_only_js(), opt.block_ads,
+                                        effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                    ) {
+                                        Ok(sess) => {
+                                            sessions.push(sess);
+                                            spawn_volume_apply(settings.volume, 700, settings.master_volume_internal);
+                                            if spotlight_sid == Some(sid) { spotlight_sid = Some(new_sid); }
+                                            if focused_sid == Some(sid) { focused_sid = Some(new_sid); }
+                                            let next_vm = if was_mv { ViewMode::MultiView } else { ViewMode::Single(new_sid) };
+                                            switch_view(
+                                                &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                                &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
+                                                &mut menu_open, &mut help_open, is_fullscreen, next_vm,
+                                            );
+                                            notice = Some((
+                                                format!("「{nm}」を再起動しました"),
+                                                Instant::now() + Duration::from_secs(4),
+                                            ));
+                                        }
+                                        Err(_) => {
+                                            notice = Some((
+                                                "再起動に失敗しました".into(),
+                                                Instant::now() + Duration::from_secs(4),
+                                            ));
+                                        }
+                                    }
+                                    std::thread::spawn(|| {
+                                        std::thread::sleep(Duration::from_millis(500));
+                                        let _ = mem::trim_process_tree_memory();
+                                    });
+                                    apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                    push_launcher(
+                                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                    );
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                        Some("launcher_add") => {
+                            let raw_input = v["input"].as_str().unwrap_or("");
+                            let default_host = v["host"].as_str().unwrap_or(config::HOST_DMM);
+                            let raw_name = v["name"].as_str().unwrap_or("").trim().to_string();
+                            let Some(parsed) = config::parse_any_game_input(raw_input, default_host) else {
+                                if let Some(_lwv) = launcher_wv.as_ref() {
+                                    native_host::notice("DMM / FANZA のURL・ID、または非 DMM の URL（https://...）を入力してください。");
+                                }
+                                return;
+                            };
+                            let (host, id, custom_url) = (parsed.host, parsed.id, parsed.custom_url);
+                            if games.iter().any(|g| g.id == id && g.host == host) {
+                                if let Some(_lwv) = launcher_wv.as_ref() {
+                                    native_host::notice("そのゲームはすでに一覧に登録されています。");
+                                }
+                                return;
+                            }
+                            let is_dmm = custom_url.is_empty() && config::is_supported_game_host(&host);
+                            let name = if !config::is_placeholder_title(&raw_name) {
+                                raw_name
+                            } else if is_dmm {
+                                config::lookup_catalog_name(&dir, &id, &host).unwrap_or_else(|| id.clone())
+                            } else {
+                                host.clone()
+                            };
+                            let (kw, kh, kox) = if is_dmm { config::known_game_metrics(&id) } else { (0, 0, 0) };
+                            let req_w = v["width"].as_u64().unwrap_or(0) as u32;
+                            let req_h = v["height"].as_u64().unwrap_or(0) as u32;
+                            let req_ox = v["offset_x"].as_i64().map(|n| n as i32).unwrap_or(kox);
+                            let req_icon_url = v["icon_url"].as_str().unwrap_or("").trim().to_string();
+                            let mut new_entry = config::GameEntry::new_basic(
+                                id,
+                                name.clone(),
+                                host,
+                                if req_w >= 320 { req_w } else { kw },
+                                if req_h >= 240 { req_h } else { kh },
+                                if req_ox != 0 { req_ox } else { kox },
+                            );
+                            new_entry.custom_url = custom_url;
+                            new_entry.icon_url = req_icon_url;
+                            games.push(new_entry.clone());
+                            config::save_games(&dir, &games);
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            spawn_icon_fetch_batch(dir.clone(), vec![new_entry], proxy.clone());
+                            if let Some(_lwv) = launcher_wv.as_ref() {
+                                native_host::notice(&(format!("「{name}」をマイゲームに追加しました（タイトル・アイコンを自動取得中…）")));
+                            }
+                        }
+                        Some("launcher_fetch_icon") => {
+                            let id = v["id"].as_str().unwrap_or("");
+                            let host = config::normalize_game_host(v["host"].as_str().unwrap_or(config::HOST_FANZA));
+                            if let Some(g) = games.iter_mut().find(|g| g.id == id && g.host == host) {
+                                config::remove_game_icon(&dir, g);
+                                g.icon_url.clear();
+                                let target = g.clone();
+                                config::save_games(&dir, &games);
+                                spawn_icon_fetch_batch(dir.clone(), vec![target], proxy.clone());
+                                if let Some(_lwv) = launcher_wv.as_ref() {
+                                    native_host::notice("タイトル・高画質アイコンを再取得しています…");
+                                }
+                            }
+                        }
+                        Some("launcher_refresh_all_icons") => {
+                            let mut targets = Vec::new();
+                            for g in &mut games {
+                                config::remove_game_icon(&dir, g);
+                                g.icon_url.clear();
+                                targets.push(g.clone());
+                            }
+                            config::save_games(&dir, &games);
+                            if !targets.is_empty() {
+                                spawn_icon_fetch_batch(dir.clone(), targets, proxy.clone());
+                            }
+                            if let Some(_lwv) = launcher_wv.as_ref() {
+                                native_host::notice("全ゲームの公式高画質アイコンを再取得しています…");
+                            }
+                        }
+                        Some("quick_add_detail") => {
+                            let id = v["id"].as_str().unwrap_or("").trim().to_string();
+                            let host = config::normalize_game_host(v["host"].as_str().unwrap_or(config::HOST_DMM));
+                            let raw_title = config::simplify_game_title(v["title"].as_str().unwrap_or(""));
+                            let icon_url = v["icon_url"].as_str().unwrap_or("").trim().to_string();
+                            if config::valid_id(&id) {
+                                let name = if !config::is_placeholder_title(&raw_title) {
+                                    raw_title
+                                } else {
+                                    config::lookup_catalog_name(&dir, &id, &host).unwrap_or_else(|| id.clone())
+                                };
+                                if !games.iter().any(|g| g.id == id && g.host == host) {
+                                    let (kw, kh, kox) = config::known_game_metrics(&id);
+                                    let mut entry = config::GameEntry::new_basic(
+                                        id,
+                                        name.clone(),
+                                        host,
+                                        kw,
+                                        kh,
+                                        kox,
+                                    );
+                                    entry.icon_url = icon_url;
+                                    games.push(entry.clone());
+                                    config::save_games(&dir, &games);
+                                    spawn_icon_fetch_batch(dir.clone(), vec![entry], proxy.clone());
+                                    push_launcher(
+                                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                    );
+                                    notice = Some((
+                                        format!("「{name}」をマイゲームに追加しました！（タイトル・公式アイコンも自動取得中）"),
+                                        Instant::now() + Duration::from_secs(5),
+                                    ));
+                                } else {
+                                    notice = Some((
+                                        format!("「{name}」はすでにマイゲームに登録済みです"),
+                                        Instant::now() + Duration::from_secs(4),
+                                    ));
+                                }
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("launcher_update_game") => {
+                            let id = v["id"].as_str().unwrap_or("");
+                            let host = config::normalize_game_host(v["host"].as_str().unwrap_or(config::HOST_FANZA));
+                            if let Some(g) = games.iter_mut().find(|g| g.id == id && g.host == host) {
+                                if let Some(nm) = v["name"].as_str() {
+                                    let t = nm.trim();
+                                    if !t.is_empty() { g.name = t.to_string(); }
+                                }
+                                let w = v["width"].as_u64().unwrap_or(0) as u32;
+                                let h = v["height"].as_u64().unwrap_or(0) as u32;
+                                g.width = if w >= 320 && h >= 240 { w.min(2560) } else { 0 };
+                                g.height = if w >= 320 && h >= 240 { h.min(1440) } else { 0 };
+                                g.offset_x = v["offset_x"].as_i64().unwrap_or(0).clamp(-100, 200) as i32;
+                                g.offset_y = v["offset_y"].as_i64().unwrap_or(0).clamp(-100, 200) as i32;
+                                if let Some(t) = v["tags"].as_str() { g.tags = t.trim().to_string(); }
+                                if let Some(m) = v["memo"].as_str() { g.memo = m.trim().to_string(); }
+                                if let Some(m) = v["wiki_search"].as_str() { g.wiki_search = features::ocr::sanitize_search_url(m); }
+                                if let Some(b) = v["muted"].as_bool() { g.muted = b; }
+                                if let Some(fps_v) = v.get("fps_limit") {
+                                    g.fps_limit = fps_v
+                                        .as_u64()
+                                        .filter(|n| matches!(*n, 0 | 15 | 30 | 60))
+                                        .map(|n| n as u32);
+                                }
+                                if let Some(kbg_v) = v.get("keep_bg_active") {
+                                    g.keep_bg_active = kbg_v.as_bool();
+                                }
+
+                                if v["reset_icon"].as_bool() == Some(true) {
+                                    config::remove_game_icon(&dir, g);
+                                    g.icon_url.clear();
+                                } else {
+                                    if let Some(data_uri) = v["icon_data"].as_str() {
+                                        if !data_uri.is_empty() {
+                                            config::save_game_icon_data_uri(&dir, g, data_uri);
+                                        }
+                                    }
+                                    // v1.0：個別設定で選んだ画像ファイル
+                                    if let Some(uri) = v["icon_path"].as_str().filter(|p| !p.is_empty()).and_then(|p| config::image_file_data_uri(std::path::Path::new(p))) {
+                                        if let Some(old) = config::game_icon_path(&dir, g) {
+                                            let _ = std::fs::remove_file(&old);
+                                            native_ui::forget_image(&old.to_string_lossy());
+                                        }
+                                        config::save_game_icon_data_uri(&dir, g, &uri);
+                                    }
+                                    if let Some(u) = v["icon_url"].as_str() {
+                                        g.icon_url = u.trim().to_string();
+                                    }
+                                }
+
+                                if v["use_custom_quality"].as_bool() == Some(true) {
+                                    let gpu = v["gpu_upscale"].as_str().unwrap_or("off");
+                                    let gpu = if matches!(gpu, "off" | "fsr1" | "anime4k" | "cas" | "anime4k_cnn") { gpu } else { "off" };
+                                    let css = v["css_filter"].as_str().unwrap_or("off");
+                                    let css = if matches!(css, "off" | "pixelated") { css } else { "off" };
+                                    g.gpu_upscale = Some(gpu.to_string());
+                                    g.gpu_sharpness = Some(v["gpu_sharpness"].as_u64().unwrap_or(60).min(100) as u8);
+                                    g.css_filter = Some(css.to_string());
+                                    g.integer_scale = Some(v["integer_scale"].as_bool().unwrap_or(false));
+                                } else {
+                                    g.clear_custom_quality();
+                                }
+                                let updated = g.clone();
+                                for s in &mut sessions {
+                                    if s.entry.as_ref().map(|e| e.id == updated.id && e.host == updated.host).unwrap_or(false) {
+                                        let (ew, eh) = updated.effective_size();
+                                        if updated.width >= 320 && updated.height >= 240 {
+                                            s.cur_w = ew;
+                                            s.cur_h = eh;
+                                        }
+                                        s.cur_ox = updated.offset_x;
+                                        s.cur_oy = updated.offset_y;
+                                        s.muted = updated.muted;
+                                        if let Some(c) = s.core.as_ref() {
+                                            set_webview_focus_emulation(c, settings.effective_keep_bg_active(Some(&updated)));
+                                        }
+                                        s.entry = Some(updated.clone());
+                                    }
+                                }
+                                config::save_games(&dir, &games);
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                if let Some(_lwv) = launcher_wv.as_ref() {
+                                    native_host::notice(&(format!("「{}」の個別設定を保存しました。", updated.name)));
+                                }
+                            }
+                        }
+                        Some("launcher_remove") => {
+                            let id = v["id"].as_str().unwrap_or("");
+                            let host = config::normalize_game_host(v["host"].as_str().unwrap_or(config::HOST_FANZA));
+                            if let Some(g) = games.iter().find(|g| g.id == id && g.host == host) {
+                                config::remove_game_icon(&dir, g);
+                            }
+                            games.retain(|g| !(g.id == id && g.host == host));
+                            config::save_games(&dir, &games);
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                            if let Some(_lwv) = launcher_wv.as_ref() {
+                                native_host::notice("一覧から削除しました（ゲームのデータは消えません）。");
+                            }
+                        }
+                        Some("launcher_fav") => {
+                            let id = v["id"].as_str().unwrap_or("");
+                            let host = config::normalize_game_host(v["host"].as_str().unwrap_or(config::HOST_FANZA));
+                            if let Some(g) = games.iter_mut().find(|g| g.id == id && g.host == host) {
+                                g.favorite = !g.favorite;
+                                config::save_games(&dir, &games);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                        }
+                        Some("game_meta") => {
+                            let id = v["id"].as_str().unwrap_or("");
+                            let host = config::normalize_game_host(v["host"].as_str().unwrap_or(config::HOST_FANZA));
+                            let simp_title = config::simplify_game_title(v["title"].as_str().unwrap_or(""));
+                            let clean_title = (!config::is_placeholder_title(&simp_title)).then_some(simp_title.as_str());
+                            let icon_url = v["icon_url"].as_str().unwrap_or("").trim();
+                            let icon_data = v["icon_data"].as_str().unwrap_or("");
+
+                            if let Some(t) = clean_title {
+                                for sess in &mut sessions {
+                                    if let Some(cur) = sess.entry.as_mut() {
+                                        if cur.id == id && cur.host == host && should_replace_title(&cur.name, &cur.id, &cur.host) {
+                                            cur.name = t.to_string();
+                                        }
+                                    }
+                                }
+                            }
+                            let mut launcher_dirty = false;
+                            if let Some(saved) = games.iter_mut().find(|g| g.id == id && g.host == host) {
+                                let has_local = config::load_game_icon_data_uri(&dir, saved).is_some();
+                                let mut changed = false;
+                                if let Some(t) = clean_title {
+                                    if should_replace_title(&saved.name, &saved.id, &saved.host) {
+                                        saved.name = t.to_string();
+                                        changed = true;
+                                        launcher_dirty = true;
+                                    }
+                                }
+                                if !has_local && !icon_data.is_empty() {
+                                    config::save_game_icon_data_uri(&dir, saved, icon_data);
+                                    launcher_dirty = true;
+                                }
+                                if saved.icon_url.is_empty() && !icon_url.is_empty() {
+                                    saved.icon_url = icon_url.to_string();
+                                    changed = true;
+                                    launcher_dirty = true;
+                                }
+                                if changed {
+                                    config::save_games(&dir, &games);
+                                }
+                            }
+                            if launcher_dirty {
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("quick_add_current") => {
+                            if let WebViewId::Session(sid) = from {
+                                if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                    if let Some(cur) = sess.entry.as_mut() {
+                                        let simp_title = config::simplify_game_title(v["title"].as_str().unwrap_or(""));
+                                        let clean_title = (!config::is_placeholder_title(&simp_title)).then_some(simp_title.as_str());
+                                        let icon_url = v["icon_url"].as_str().unwrap_or("").trim();
+                                        let icon_data = v["icon_data"].as_str().unwrap_or("");
+                                        if let Some(t) = clean_title {
+                                            cur.name = t.to_string();
+                                        } else if should_replace_title(&cur.name, &cur.id, &cur.host) {
+                                            if let Some(cname) = config::lookup_catalog_name(&dir, &cur.id, &cur.host) {
+                                                cur.name = cname;
+                                            }
+                                        }
+                                        if !icon_url.is_empty() { cur.icon_url = icon_url.to_string(); }
+                                        if !games.iter().any(|g| g.id == cur.id && g.host == cur.host) {
+                                            let entry = cur.clone();
+                                            if !icon_data.is_empty() {
+                                                config::save_game_icon_data_uri(&dir, &entry, icon_data);
+                                            }
+                                            if icon_data.is_empty() || should_replace_title(&entry.name, &entry.id, &entry.host) {
+                                                spawn_icon_fetch_batch(dir.clone(), vec![entry.clone()], proxy.clone());
+                                            }
+                                            games.push(entry);
+                                            config::save_games(&dir, &games);
+                                        }
+                                        settings.last_game_key = cur.key();
+                                        settings.save(&dir);
+                                        sess.unregistered_game = false;
+                                        notice = Some((
+                                            format!("「{}」をマイゲームに追加しました！", cur.name),
+                                            Instant::now() + Duration::from_secs(5),
+                                        ));
+                                    }
+                                }
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("hard_reload") => {
+                            if let WebViewId::Session(sid) = from {
+                                if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                    sess.last_applied_perf.borrow_mut().clear();
+                                    let u_json = last_usage
+                                        .as_ref()
+                                        .map(|u| json!({ "mb": u.private_mb, "procs": u.processes }))
+                                        .unwrap_or(Value::Null);
+                                    let _ = watch_tx.send(WatchCmd::Reload {
+                                        sid,
+                                        by: "stale_shell_hard_reload".into(),
+                                        usage: u_json,
+                                    });
+                                    if let Some(c) = sess.core.as_ref() {
+                                        cdp_call(c, "Page.reload", r#"{"ignoreCache":true}"#);
+                                    }
+                                    notice = Some((
+                                        format!("「{}」の古い画面キャッシュを自動リフレッシュしました", sess.label()),
+                                        Instant::now() + Duration::from_secs(5),
+                                    ));
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                        Some("page_ready") => {
+                            if let WebViewId::Session(sid) = from {
+                                if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                    sess.last_applied_perf.borrow_mut().clear();
+                                    sess.last_applied_zoom.set(-1.0);
+                                }
+                                if active_sid_of(view_mode) == Some(sid) || view_mode == ViewMode::MultiView {
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                }
+                            }
+                        }
+                        Some("size") => {
+                            if let WebViewId::Session(sid) = from {
+                                if let (Some(w), Some(h)) = (v["w"].as_u64(), v["h"].as_u64()) {
+                                    let nw = (w as u32).clamp(320, 2560);
+                                    let nh = (h as u32).clamp(240, 1440);
+                                    let mut size_changed = false;
+                                    let mut major_size_changed = false;
+                                    if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                        let first_login = !sess.logged_in_seen;
+                                        sess.logged_in_seen = true;
+                                        if sess.on_game_host && (first_login || last_auth_save.elapsed() >= Duration::from_secs(30)) {
+                                            if let Some(c) = sess.core.as_ref() {
+                                                last_auth_save = Instant::now();
+                                                auth::save_dmm_cookies_async_at(c, auth_path.clone());
+                                            }
+                                        }
+                                        if sess.cur_w != nw || sess.cur_h != nh {
+                                            major_size_changed = (nw as i32 - sess.cur_w as i32).abs() >= 16
+                                                || (nh as i32 - sess.cur_h as i32).abs() >= 16;
+                                            sess.cur_w = nw;
+                                            sess.cur_h = nh;
+                                            size_changed = true;
+                                        }
+                                    }
+                                    if (active_sid_of(view_mode) == Some(sid) || view_mode == ViewMode::MultiView) && size_changed {
+                                        if active_sid_of(view_mode) == Some(sid) && major_size_changed && settings.auto_optimal_res {
+                                            let _ = apply_optimal_window_size(&window, nw, nh, &settings, is_fullscreen);
+                                        }
+                                        sync_display(
+                                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Some("game_quality") => {
+                            if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                .and_then(|id| sessions.iter_mut().find(|s| s.sid == id))
+                            {
+                                if let Some(cur) = sess.entry.as_mut() {
+                                    if v["clear"].as_bool() == Some(true) {
+                                        cur.clear_custom_quality();
+                                        cur.fps_limit = None;
+                                        cur.keep_bg_active = None;
+                                        gpu_runtime_paused = false;
+                                        notice = Some(("このゲームの画質・FPS設定を共通設定に戻しました".into(), Instant::now() + Duration::from_secs(3)));
+                                    } else {
+                                        if !cur.has_custom_quality() {
+                                            cur.gpu_upscale = Some(settings.gpu_upscale.clone());
+                                            cur.gpu_sharpness = Some(settings.gpu_sharpness);
+                                            cur.css_filter = Some(settings.css_filter.clone());
+                                            cur.integer_scale = Some(settings.integer_scale);
+                                        }
+                                        if let Some(m) = v["gpu_upscale"].as_str() {
+                                            if matches!(m, "off" | "fsr1" | "anime4k" | "cas" | "anime4k_cnn") {
+                                                cur.gpu_upscale = Some(m.to_string());
+                                                gpu_runtime_paused = false;
+                                            }
+                                        }
+                                        if let Some(n) = v["gpu_sharpness"].as_u64() {
+                                            cur.gpu_sharpness = Some(n.min(100) as u8);
+                                        }
+                                        if let Some(m) = v["css_filter"].as_str() {
+                                            if matches!(m, "off" | "pixelated") {
+                                                cur.css_filter = Some(m.to_string());
+                                            }
+                                        }
+                                        if let Some(b) = v["integer_scale"].as_bool() {
+                                            cur.integer_scale = Some(b);
+                                        }
+                                        if let Some(fps_val) = v.get("fps_limit") {
+                                            if let Some(n) = fps_val.as_i64() {
+                                                cur.fps_limit = if n < 0 {
+                                                    None
+                                                } else if matches!(n, 0 | 15 | 30 | 60) {
+                                                    Some(n as u32)
+                                                } else {
+                                                    cur.fps_limit
+                                                };
+                                            } else if fps_val.is_null() {
+                                                cur.fps_limit = None;
+                                            }
+                                        }
+                                        if let Some(bg_val) = v.get("keep_bg_active") {
+                                            if let Some(b) = bg_val.as_bool() {
+                                                cur.keep_bg_active = Some(b);
+                                            } else if bg_val.is_null() {
+                                                cur.keep_bg_active = None;
+                                            }
+                                        }
+                                    }
+                                    let bg_eff = settings.effective_keep_bg_active(Some(cur));
+                                    if let Some(c) = sess.core.as_ref() {
+                                        set_webview_focus_emulation(c, bg_eff);
+                                    }
+                                    if let Some(saved) = games.iter_mut().find(|g| g.id == cur.id && g.host == cur.host) {
+                                        saved.gpu_upscale = cur.gpu_upscale.clone();
+                                        saved.gpu_sharpness = cur.gpu_sharpness;
+                                        saved.css_filter = cur.css_filter.clone();
+                                        saved.integer_scale = cur.integer_scale;
+                                        saved.fps_limit = cur.fps_limit;
+                                        saved.keep_bg_active = cur.keep_bg_active;
+                                        config::save_games(&dir, &games);
+                                    }
+                                }
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                if menu_open {
+                                    push_menu(
+                                        &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                        boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                        crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                        &last_burst_summary, &last_usage, &latest_release,
+                                    );
+                                }
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("game_metrics") => {
+                            let w = v["width"].as_u64().unwrap_or(0) as u32;
+                            let h = v["height"].as_u64().unwrap_or(0) as u32;
+                            let ox = v["offset_x"].as_i64().unwrap_or(0).clamp(-100, 200) as i32;
+                            let oy = v["offset_y"].as_i64().unwrap_or(0).clamp(-100, 200) as i32;
+                            if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                .and_then(|id| sessions.iter_mut().find(|s| s.sid == id))
+                            {
+                                if let Some(cur) = sess.entry.as_mut() {
+                                    cur.width = if w >= 320 && h >= 240 { w.min(2560) } else { 0 };
+                                    cur.height = if w >= 320 && h >= 240 { h.min(1440) } else { 0 };
+                                    cur.offset_x = ox;
+                                    cur.offset_y = oy;
+                                    if let Some(saved) = games.iter_mut().find(|g| g.id == cur.id && g.host == cur.host) {
+                                        saved.width = cur.width;
+                                        saved.height = cur.height;
+                                        saved.offset_x = cur.offset_x;
+                                        saved.offset_y = cur.offset_y;
+                                        config::save_games(&dir, &games);
+                                    }
+                                    if cur.width >= 320 && cur.height >= 240 {
+                                        sess.cur_w = cur.width;
+                                        sess.cur_h = cur.height;
+                                    }
+                                    sess.cur_ox = cur.offset_x;
+                                    sess.cur_oy = cur.offset_y;
+                                    notice = Some(("このゲームの解像度・余白を保存しました".into(), Instant::now() + Duration::from_secs(3)));
+                                }
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                if menu_open {
+                                    push_menu(
+                                        &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                        boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                        crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                        &last_burst_summary, &last_usage, &latest_release,
+                                    );
+                                }
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("mode") => {
+                            if let WebViewId::Session(sid) = from {
+                                if let Some(lean) = v["lean"].as_bool() {
+                                    if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                        sess.game_only = lean;
+                                    }
+                                    if active_sid_of(view_mode) == Some(sid) {
+                                        session::GAME_ONLY.store(lean, Ordering::Relaxed);
+                                    }
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                }
+                            }
+                        }
+                        Some("auto_full") => {
+                            if let WebViewId::Session(sid) = from {
+                                if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                    sess.game_only = false;
+                                }
+                                if active_sid_of(view_mode) == Some(sid) {
+                                    session::GAME_ONLY.store(false, Ordering::Relaxed);
+                                    notice = Some(("購入画面のため DMM 全体表示に切り替えました（F2 で戻せます）".into(), Instant::now() + Duration::from_secs(6)));
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                            }
+                        }
+                        Some("key") => {
+                            if let Some(vk) = v["vk"].as_u64() {
+                                let vk = vk as u32;
+                                if (VK_F1..=VK_F12).contains(&vk) {
+                                    let _ = proxy.send_event(UserEvent::Key(vk));
+                                }
+                            }
+                        }
+                        Some("toggle_keybar") => {
+                            let old_bh = bar_height(settings.show_keybar);
+                            settings.show_keybar = !settings.show_keybar;
+                            let new_bh = bar_height(settings.show_keybar);
+                            settings.save(&dir);
+                            if !window.is_maximized() && !is_fullscreen {
+                                let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                                let next_h = (sz.height + (new_bh - old_bh)).max(360.0);
+                                window.set_inner_size(LogicalSize::new(sz.width, next_h));
+                            }
+                            if view_mode == ViewMode::MultiView {
+                                layout_views(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                );
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("close_help") => {
+                            help_open = false;
+                            {
+                                native_host::help(false);
+                            }
+                            if view_mode == ViewMode::MultiView {
+                                layout_views(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                );
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                        }
+                        Some("close") => {
+                            menu_open = false;
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, false, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                            if view_mode == ViewMode::MultiView {
+                                layout_views(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                );
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                        }
+                        Some("reset_quality") => {
+                            let _ = proxy.send_event(UserEvent::Key(0x75));
+                        }
+                        Some("preset") => {
+                            if let Some(name) = v["name"].as_str() {
+                                settings.apply_preset(name);
+                                settings.save(&dir);
+                                gpu_runtime_paused = false;
+                                if name == "recommended" {
+                                    if let Some(sess) = active_sid_of(view_mode).and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                                        if sess.on_game_host {
+                                            let _ = apply_optimal_window_size(&window, sess.cur_w, sess.cur_h, &settings, is_fullscreen);
+                                        }
+                                    }
+                                }
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                                if view_mode == ViewMode::Launcher || view_mode == ViewMode::MultiView {
+                                    push_launcher(
+                                        &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                        focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                    );
+                                }
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("memopt") => {
+                            // 省メモリ＆低負荷チューニング（F9 → 軽量化・遷移）。届いた項目だけ上書きし、下限クランプは from_json に任せる
+                            let mut cur = settings.memory_opt.to_value();
+                            if let (Some(obj), Some(src)) = (cur.as_object_mut(), v.as_object()) {
+                                for (k, val) in src {
+                                    if k != "t" && obj.contains_key(k) {
+                                        obj.insert(k.clone(), val.clone());
+                                    }
+                                }
+                            }
+                            settings.memory_opt = memory_opt::MemoryOptConfig::from_json(&cur);
+                            settings.save(&dir);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("game_memopt") => {
+                            if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                .and_then(|id| sessions.iter_mut().find(|s| s.sid == id))
+                            {
+                                if let Some(cur) = sess.entry.as_mut() {
+                                    if let Some(dv) = v.get("force_dpi_1x") {
+                                        cur.memory_opt.force_dpi_1x = dv.as_bool();
+                                    }
+                                    if let Some(b) = v["allow_background_suspend"].as_bool() {
+                                        cur.memory_opt.allow_background_suspend = b;
+                                    }
+                                    if let Some(saved) = games.iter_mut().find(|g| g.id == cur.id && g.host == cur.host) {
+                                        saved.memory_opt = cur.memory_opt.clone();
+                                        config::save_games(&dir, &games);
+                                    }
+                                }
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("perf") => {
+                            if let Some(b) = v["split_services"].as_bool() { settings.split_services = b; }
+                            if let Some(b) = v["split_renderer"].as_bool() { settings.split_renderer = b; }
+                            if let Some(b) = v["no_cdp_watch"].as_bool() { settings.no_cdp_watch = b; }
+                            if let Some(b) = v["runtime_log"].as_bool() { settings.runtime_log = b; }
+                            if let Some(b) = v["hide_outer_dom"].as_bool() { settings.hide_outer_dom = b; }
+                            if let Some(b) = v["no_clip_path"].as_bool() { settings.no_clip_path = b; }
+                            if let Some(b) = v["strip_outer_iframes"].as_bool() { settings.strip_outer_iframes = b; }
+                            if let Some(b) = v["extra_dmm_block"].as_bool() { settings.extra_dmm_block = b; }
+                            if let Some(n) = v["auto_reload_secs"].as_u64() {
+                                if matches!(n, 0 | 30 | 60 | 120) {
+                                    settings.auto_reload_secs = n;
+                                    auto_reload_secs = n;
+                                }
+                            }
+                            if let Some(n) = v["mem_gc_mins"].as_u64() {
+                                if matches!(n, 0 | 5 | 10 | 15 | 30) {
+                                    settings.mem_gc_mins = n;
+                                    last_mem_gc = Instant::now();
+                                }
+                            }
+                            if let Some(n) = v["mem_limit_mb"].as_u64() {
+                                if matches!(n, 0 | 2000 | 3000 | 4000 | 6000 | 8000 | 10000 | 12000 | 16000) {
+                                    settings.mem_limit_mb = n;
+                                    last_mem_alert = None;
+                                }
+                            }
+                            if let Some(b) = v["mem_auto_reload"].as_bool() { settings.mem_auto_reload = b; }
+                            if let Some(b) = v["bg_low_memory"].as_bool() {
+                                settings.bg_low_memory = b;
+                                layout_views(
+                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                    view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                );
+                            }
+                            if let Some(b) = v["keep_bg_active"].as_bool() {
+                                settings.keep_bg_active = b;
+                                for s in &sessions {
+                                    let bg_eff = settings.effective_keep_bg_active(s.entry.as_ref());
+                                    if let Some(c) = s.core.as_ref() {
+                                        set_webview_focus_emulation(c, bg_eff);
+                                    }
+                                }
+                            }
+                            if let Some(b) = v["auto_restore_last_session"].as_bool() {
+                                settings.auto_restore_last_session = b;
+                            }
+                            if let Some(b) = v["gpu_vram_offload"].as_bool() {
+                                settings.gpu_vram_offload = b;
+                            }
+                            settings.save(&dir);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                            if view_mode == ViewMode::Launcher || view_mode == ViewMode::MultiView {
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("display") => {
+                            let old_bh = bar_height(settings.show_keybar);
+                            if let Some(m) = v["gpu_upscale"].as_str() {
+                                if matches!(m, "off" | "fsr1" | "anime4k" | "cas" | "anime4k_cnn") {
+                                    settings.gpu_upscale = m.to_string();
+                                    gpu_runtime_paused = false;
+                                }
+                            }
+                            if let Some(n) = v["gpu_sharpness"].as_u64() {
+                                settings.gpu_sharpness = n.min(100) as u8;
+                            }
+                            if let Some(b) = v["gpu_compare"].as_bool() { settings.gpu_compare = b; }
+                            if let Some(n) = v["gpu_fps_limit"].as_u64() {
+                                if matches!(n, 0 | 15 | 30 | 60) { settings.gpu_fps_limit = n as u32; }
+                            }
+                            if let Some(n) = v["mv_inactive_fps"].as_u64() {
+                                if matches!(n, 0 | 15 | 30) { settings.mv_inactive_fps = n as u32; }
+                            }
+                            if let Some(b) = v["gpu_bg_throttle"].as_bool() { settings.gpu_bg_throttle = b; }
+                            if let Some(b) = v["gpu_mv_spotlight"].as_bool() { settings.gpu_mv_spotlight = b; }
+                            if let Some(n) = v["color_brightness"].as_i64() { settings.color_brightness = n.clamp(-30, 30) as i8; }
+                            if let Some(n) = v["color_contrast"].as_i64() { settings.color_contrast = n.clamp(-30, 30) as i8; }
+                            if let Some(n) = v["color_saturation"].as_i64() { settings.color_saturation = n.clamp(-50, 50) as i8; }
+                            if let Some(n) = v["color_warmth"].as_u64() { settings.color_warmth = n.min(100) as u8; }
+                            if let Some(m) = v["css_filter"].as_str() {
+                                if matches!(m, "off" | "pixelated") {
+                                    settings.css_filter = m.to_string();
+                                }
+                            }
+                            if let Some(b) = v["integer_scale"].as_bool() { settings.integer_scale = b; }
+                            if let Some(b) = v["stretch_fill"].as_bool() { settings.stretch_fill = b; }
+                            if let Some(n) = v["win_opacity"].as_u64() {
+                                settings.win_opacity = n.clamp(30, 100) as u8;
+                                winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, click_through);
+                            }
+                            if let Some(b) = v["click_through"].as_bool() {
+                                click_through = b;
+                                winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, click_through);
+                                notice = Some((
+                                    if click_through {
+                                        "クリック透過を ON にしました（Ctrl+Shift+T またはトレイ右クリックで解除）".into()
+                                    } else {
+                                        "クリック透過を解除しました".into()
+                                    },
+                                    Instant::now() + Duration::from_secs(4),
+                                ));
+                            }
+                            let mut reapply_opt = false;
+                            if let Some(b) = v["auto_optimal_res"].as_bool() {
+                                settings.auto_optimal_res = b;
+                                if b { reapply_opt = true; }
+                            }
+                            if let Some(t) = v["res_target"].as_str() {
+                                settings.res_target = config::norm_res_target(t);
+                                reapply_opt = true;
+                            }
+                            if reapply_opt {
+                                if let Some(sess) = active_sid_of(view_mode).and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                                    if sess.on_game_host {
+                                        if let Some((ow, oh)) = apply_optimal_window_size(&window, sess.cur_w, sess.cur_h, &settings, is_fullscreen) {
+                                            let lbl = config::res_target_label(&settings.res_target);
+                                            notice = Some((
+                                                format!("最適解像度（{ow}×{oh}・{lbl}）に合わせました"),
+                                                Instant::now() + Duration::from_secs(4),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(b) = v["muted"].as_bool() {
+                                settings.muted = b;
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            }
+                            if let Some(b) = v["master_volume_internal"].as_bool() {
+                                settings.master_volume_internal = b;
+                                spawn_volume_apply(settings.volume, 0, b);
+                            }
+                            if let Some(n) = v["volume"].as_u64() {
+                                settings.volume = n.min(100) as u8;
+                                if !settings.master_volume_internal {
+                                    // 自分のプロセス（起動時刻で確かめた子孫）の音声セッションだけ
+                                    let vol = (settings.volume as f32) / 100.0;
+                                    std::thread::spawn(move || {
+                                        winutil::set_tree_volume(&non_iso_tree_pids(), vol);
+                                    });
+                                }
+                            }
+                            if let Some(n) = v["external_shader"].as_str() {
+                                settings.external_shader = n.to_string();
+                                features::adaptive::reset();
+                            }
+                            if let Some(b) = v["snap_detached"].as_bool() {
+                                settings.snap_detached = b;
+                                window_detach::snap::set_enabled(b);
+                            }
+                            if let Some(b) = v["loupe"].as_bool() {
+                                settings.loupe = b;
+                            }
+                            if let Some(b) = v["tile_watch"].as_bool() {
+                                settings.tile_watch = b;
+                            }
+                            if let Some(b) = v["adaptive_fp16"].as_bool() {
+                                settings.adaptive_fp16 = b;
+                                features::adaptive::reset();
+                            }
+                            if let Some(b) = v["night_on"].as_bool() {
+                                settings.night_on = b;
+                            }
+                            if let Some(n) = v["night_start"].as_u64() {
+                                settings.night_start = (n % 24) as u8;
+                            }
+                            if let Some(n) = v["night_end"].as_u64() {
+                                settings.night_end = (n % 24) as u8;
+                            }
+                            if let Some(n) = v["external_shader_pre"].as_str() {
+                                settings.external_shader_pre = n.to_string();
+                            }
+                            if let Some(n) = v["external_shader_down"].as_str() {
+                                settings.external_shader_down = n.to_string();
+                            }
+                            if let Some(b) = v["ext_fp16"].as_bool() {
+                                settings.ext_fp16 = b;
+                            }
+                            if let Some(b) = v["perf_graph"].as_bool() {
+                                settings.perf_graph = b;
+                            }
+                            if let Some(b) = v["show_loading_gauge"].as_bool() {
+                                settings.show_loading_gauge = b;
+                                if b {
+                                    native_host::loading_hud_reset_dismissed();
+                                }
+                                refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                            }
+                            if let Some(n) = v["hdr_gain"].as_u64() {
+                                settings.hdr_gain = (n as u32).clamp(50, 150);
+                            }
+                            if let Some(n) = v["hdr_gamma"].as_u64() {
+                                settings.hdr_gamma = (n as u32).clamp(70, 130);
+                            }
+                            if let Some(b) = v["gpu_follow_detached"].as_bool() {
+                                settings.gpu_follow_detached = b;
+                            }
+                            if let Some(b) = v["deband"].as_bool() {
+                                settings.deband = b;
+                                upscale::set_deband(b);
+                            }
+                            if let Some(b) = v["auto_mute_bg"].as_bool() {
+                                settings.auto_mute_bg = b;
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            }
+                            if let Some(b) = v["mute_inactive_games"].as_bool() {
+                                settings.mute_inactive_games = b;
+                                ACTIVE_AUDIO.store(usize::MAX, Ordering::Relaxed);
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            }
+                            if let Some(n) = v["duck_inactive_pct"].as_u64() {
+                                settings.duck_inactive_pct = (n as u32).min(80);
+                                ACTIVE_AUDIO.store(usize::MAX, Ordering::Relaxed);
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            }
+                            if let Some(c) = v["bar_color"].as_str() {
+                                settings.bar_color = config::sanitize_color(c);
+                            }
+                            if let Some(b) = v["always_on_top"].as_bool() {
+                                settings.always_on_top = b;
+                                window.set_always_on_top(b);
+                            }
+                            if let Some(b) = v["show_keybar"].as_bool() {
+                                settings.show_keybar = b;
+                                let new_bh = bar_height(b);
+                                if (new_bh - old_bh).abs() > 0.5 && !window.is_maximized() && !is_fullscreen {
+                                    let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+                                    window.set_inner_size(LogicalSize::new(sz.width, (sz.height + (new_bh - old_bh)).max(360.0)));
+                                }
+                            }
+                            if let Some(b) = v["launch_new_window"].as_bool() { settings.launch_new_window = b; }
+                            if let Some(b) = v["minimize_to_tray"].as_bool() { settings.minimize_to_tray = b; }
+                            if let Some(b) = v["tray_always"].as_bool() {
+                                settings.tray_always = b;
+                                tray.set_always(b);
+                                if !b && !settings.minimize_to_tray && !hidden_in_tray && !click_through {
+                                    tray.hide();
+                                }
+                            }
+                            if let Some(b) = v["shot_to_clipboard"].as_bool() { settings.shot_to_clipboard = b; }
+                            if let Some(b) = v["shot_by_game"].as_bool() {
+                                settings.shot_by_game = b;
+                                shots::SHOT_BY_GAME.store(b, Ordering::Relaxed);
+                            }
+                            if let Some(b) = v["shot_upscaled"].as_bool() { settings.shot_upscaled = b; }
+                            if let Some(sm) = v["sort_mode"].as_str() { settings.sort_mode = config::norm_sort_mode(sm); }
+                            if let Some(n) = v["disabled_fkeys"].as_u64() {
+                                let mask = (n as u16) & 0x0FFF;
+                                settings.disabled_fkeys = mask;
+                                disabled_fkeys.store(mask, Ordering::Relaxed);
+                            }
+                            if let Some(b) = v["check_updates"].as_bool() { settings.check_updates = b; }
+                            if let Some(b) = v["discord_rpc"].as_bool() { settings.discord_rpc = b; }
+                            if let Some(id) = v["discord_app_id"].as_str() { settings.discord_app_id = id.trim().to_string(); }
+                            settings.save(&dir);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                            if view_mode == ViewMode::Launcher || view_mode == ViewMode::MultiView {
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("scale") => {
+                            let bh = bar_height(settings.show_keybar);
+                            let cur_sess = active_sid_of(view_mode).and_then(|id| sessions.iter().find(|s| s.sid == id));
+                            let cw = cur_sess.map(|s| s.cur_w).unwrap_or(config::DEFAULT_GAME_W) as f64;
+                            let ch = cur_sess.map(|s| s.cur_h).unwrap_or(config::DEFAULT_GAME_H) as f64;
+                            match v["value"].as_str() {
+                                Some("optimal") => {
+                                    is_fullscreen = false;
+                                    window.set_fullscreen(None);
+                                    window.set_maximized(false);
+                                    let work = max_game_work_area(&window, bh);
+                                    let (ow, oh) = config::optimal_game_resolution(cw as u32, ch as u32, &settings.res_target, work);
+                                    window.set_inner_size(LogicalSize::new(ow as f64, oh as f64 + bh));
+                                    let lbl = config::res_target_label(&settings.res_target);
+                                    notice = Some((
+                                        format!("最適解像度（{ow}×{oh}・{lbl}）に合わせました"),
+                                        Instant::now() + Duration::from_secs(4),
+                                    ));
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                                Some("max") => {
+                                    is_fullscreen = false;
+                                    window.set_fullscreen(None);
+                                    window.set_maximized(true);
+                                }
+                                Some("full") => {
+                                    let _ = proxy.send_event(UserEvent::Key(0x7A));
+                                }
+                                Some(num) => {
+                                    // F9 の拡大ボタンの値だけ（str::parse::<f64> を使うと浮動小数点の変換表で exe が 10KB 増える）
+                                    let sc = match num {
+                                        "0.5" => Some(0.5),
+                                        "0.75" => Some(0.75),
+                                        "1" => Some(1.0),
+                                        "1.25" => Some(1.25),
+                                        "1.5" => Some(1.5),
+                                        "2" => Some(2.0),
+                                        _ => None,
+                                    };
+                                    if let Some(sc) = sc {
+                                        is_fullscreen = false;
+                                        window.set_fullscreen(None);
+                                        window.set_maximized(false);
+                                        window.set_inner_size(LogicalSize::new((cw * sc).round(), (ch * sc + bh).round()));
+                                    }
+                                }
+                                None => {}
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                        }
+                        Some("kit") => {
+                            match kit.handle(&dir, &v) {
+                                sidekit::Effect::Timer(label, secs, game) => {
+                                    let now_u = timer::now_unix_i64();
+                                    timers.add_countdown_ext(&label, ((secs + 59) / 60).max(1) as u64, now_u, &game, false, "notify");
+                                    // 分単位で作ってから、秒まで合わせる
+                                    if let Some(t) = timers.items.last_mut() {
+                                        t.fire_at_unix = now_u + secs;
+                                    }
+                                    timers.save(&dir);
+                                    notice = Some((format!("⏰ 「{label}」をあと {} で知らせます", sidekit::left_text(secs)), Instant::now() + Duration::from_secs(5)));
+                                    refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                }
+                                sidekit::Effect::Open(p) => {
+                                    let _ = std::fs::create_dir_all(&p);
+                                    winutil::open_folder(&p);
+                                }
+                                sidekit::Effect::Notice(m) => {
+                                    native_host::toast(&m, None, 5000, true);
+                                }
+                                sidekit::Effect::GameDone(g) => {
+                                    // v1.6.0（⑧）巡回：次の未消化のゲームを前に出す（起動していなければ起動する）
+                                    if settings.kit.tour {
+                                        match kit.next_tour_game(&sidekit::local_now(), &g) {
+                                            Some((nk, nn)) => {
+                                                let body = if let Some(s) = sessions.iter().find(|s| s.key() == nk) {
+                                                    json!({ "t": "launcher_switch_session", "sid": s.sid })
+                                                } else if let Some(e) = games.iter().find(|e| e.key() == nk) {
+                                                    json!({ "t": "launcher_play", "id": e.id, "host": e.host, "new_window": false, "in_window": true })
+                                                } else {
+                                                    Value::Null
+                                                };
+                                                if !body.is_null() {
+                                                    native_host::toast(&format!("🚶 デイリー巡回：次は「{nn}」"), None, 4000, true);
+                                                    let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: body.to_string() });
+                                                }
+                                            }
+                                            None => native_host::toast("🎉 ゲーム用のデイリーはすべて済みました", None, 5000, true),
+                                        }
+                                    }
+                                }
+                                sidekit::Effect::None => {}
+                            }
+                            push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
+                        }
+                        Some("kit_set") => {
+                            let mut cur = settings.kit.to_value();
+                            if let (Some(obj), Some(src)) = (cur.as_object_mut(), v.as_object()) {
+                                for (k, val) in src {
+                                    if k != "t" && k != "panel_bounds" && obj.contains_key(k) {
+                                        obj.insert(k.clone(), val.clone());
+                                    }
+                                }
+                            }
+                            // パレット・キーバーからの切り替え
+                            for (key, flag) in [("panel_open", "panel_toggle"), ("dnd_manual", "dnd_toggle"), ("aspect_lock", "aspect_toggle"), ("tour", "tour_toggle")] {
+                                if v[flag].as_bool() == Some(true) {
+                                    let now = cur[key].as_bool() == Some(true);
+                                    cur[key] = json!(!now);
+                                }
+                            }
+                            // 開いていた位置と大きさを覚える
+                            if let Some(b) = native_host::side_panel_bounds() {
+                                cur["panel_bounds"] = json!(b);
+                            }
+                            let old_mirror = settings.kit.mirror_dir.clone();
+                            settings.kit = sidekit::KitConfig::from_json(&cur);
+                            sidekit::apply_cfg(&settings.kit);
+                            settings.save(&dir);
+                            native_host::side_panel(
+                                settings.kit.panel_open,
+                                settings.kit.panel_bounds,
+                                panel_json(&sessions, view_mode, focused_sid, &timers, &kit, &settings),
+                            );
+                            if settings.kit.mirror_dir != old_mirror && !settings.kit.mirror_dir.is_empty() {
+                                run_mirror(&dir, &settings.kit.mirror_dir, &proxy);
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("memo_set") => {
+                            let game = v["game"].as_str().unwrap_or("");
+                            let text = v["text"].as_str().unwrap_or("").to_string();
+                            let overlay = v["overlay"].as_bool().unwrap_or(false);
+                            kit.set_memo(game, text, overlay);
+                            kit.save(&dir);
+                            sync_memo_overlay(main_hwnd, &sessions, view_mode, focused_sid, &kit, hidden_in_tray || boss_hidden || window.is_minimized());
+                            push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
+                        }
+                        Some("memo_toggle_line") => {
+                            let game = v["game"].as_str().unwrap_or("");
+                            let idx = v["idx"].as_u64().unwrap_or(0) as usize;
+                            if kit.toggle_memo_line(game, idx) {
+                                kit.save(&dir);
+                                sync_memo_overlay(main_hwnd, &sessions, view_mode, focused_sid, &kit, hidden_in_tray || boss_hidden || window.is_minimized());
+                                push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
+                            }
+                        }
+                        Some("palette_close") => native_host::palette_hide(),
+                        Some("lap_hotkey") => {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::LapAdd));
+                        }
+                        Some("mirror_now") => {
+                            if settings.kit.mirror_dir.is_empty() {
+                                notice = Some(("先に同期フォルダを選んでください".into(), Instant::now() + Duration::from_secs(4)));
+                            } else {
+                                run_mirror(&dir, &settings.kit.mirror_dir, &proxy);
+                            }
+                        }
+                        Some("mirror_done") => {
+                            let n = v["n"].as_u64().unwrap_or(0);
+                            notice = Some((format!("☁ 同期フォルダへ {n} 件を写しました"), Instant::now() + Duration::from_secs(4)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("browse_mirror_dir") => {
+                            let px = proxy.clone();
+                            let init = (!settings.kit.mirror_dir.is_empty()).then(|| std::path::PathBuf::from(&settings.kit.mirror_dir));
+                            std::thread::spawn(move || {
+                                if let Some(p) = winutil::pick_folder_dialog(init.as_deref()) {
+                                    let _ = px.send_event(UserEvent::BrowsePicked { kind: "mirror", path: p });
+                                }
+                            });
+                        }
+                        Some("timer_add") => {
+                            let lbl = v["label"].as_str().unwrap_or("");
+                            let gkey = v["game_key"].as_str().unwrap_or("").trim();
+                            let auto_focus = v["auto_focus"].as_bool().unwrap_or(false);
+                            let action = v["action"].as_str().unwrap_or("notify");
+                            let now_u = timer::now_unix_i64();
+                            if v["kind"].as_str() == Some("daily") {
+                                let h = v["hour"].as_u64().unwrap_or(4).min(23) as u8;
+                                let m = v["minute"].as_u64().unwrap_or(0).min(59) as u8;
+                                timers.add_daily_ext(lbl, h, m, gkey, auto_focus, action);
+                            } else {
+                                let mins = v["mins"].as_u64().unwrap_or(15);
+                                timers.add_countdown_ext(lbl, mins, now_u, gkey, auto_focus, action);
+                            }
+                            timers.save(&dir);
+                            push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("timer_toggle") => {
+                            if let Some(id) = v["id"].as_u64() {
+                                if timers.toggle(id, timer::now_unix_i64()) {
+                                    timers.save(&dir);
+                                    push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
+                                    if menu_open {
+                                        push_menu(
+                                            &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                            boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                            crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                            &last_burst_summary, &last_usage, &latest_release,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Some("timer_remove") => {
+                            if let Some(id) = v["id"].as_u64() {
+                                if timers.remove(id) {
+                                    timers.save(&dir);
+                                    push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
+                                    if menu_open {
+                                        push_menu(
+                                            &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                            boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                            crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                            &last_burst_summary, &last_usage, &latest_release,
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        Some("esc") => {
+                            // ゲーム画面にフォーカスがあるときの Esc：ネイティブの F1 / F9 を閉じる
+                            let t = if help_open { "close_help" } else if menu_open { "close" } else { return };
+                            let _ = proxy.send_event(UserEvent::Ipc { from, body: json!({ "t": t }).to_string() });
+                        }
+                        Some("open_mixer") => {
+                            native_host::mixer(mixer_json(&sessions, &settings));
+                        }
+                        Some("open_game_settings") => {
+                            let key = v["key"].as_str().unwrap_or("");
+                            if let Some(g) = games.iter().find(|g| g.key() == key) {
+                                let mut j = g.to_launcher_json(&dir, &settings.res_target);
+                                j["res_target"] = json!(settings.res_target);
+                                j["res_target_label"] = json!(config::res_target_label(&settings.res_target));
+                                native_host::game_modal(j);
+                            }
+                        }
+                        Some("confirm") => {
+                            let ok = v["ok"].clone();
+                            if ok.is_object() && native_host::confirm(v["title"].as_str().unwrap_or("確認"), v["body"].as_str().unwrap_or("")) {
+                                let _ = proxy.send_event(UserEvent::Ipc { from, body: ok.to_string() });
+                            }
+                        }
+                        Some("copy_text") => {
+                            let _ = features::ocr::copy_text_to_clipboard(v["text"].as_str().unwrap_or(""));
+                            if let Some(t) = v["then"].as_str() {
+                                let _ = proxy.send_event(UserEvent::Ipc { from, body: json!({ "t": t }).to_string() });
+                            }
+                        }
+                        Some("pick_icon_file") => {
+                            if let Some(p) = winutil::pick_file_dialog("画像 (png / jpg / webp / gif)", "*.png;*.jpg;*.jpeg;*.webp;*.gif") {
+                                native_host::game_modal_icon(&p.to_string_lossy());
+                            }
+                        }
+                        Some("import_backup_pick") => {
+                            if let Some(p) = winutil::pick_file_dialog("JSON (*.json)", "*.json") {
+                                match std::fs::read_to_string(&p) {
+                                    Ok(text) => {
+                                        let _ = proxy.send_event(UserEvent::Ipc { from, body: json!({ "t": "import_backup", "json": text }).to_string() });
+                                    }
+                                    Err(_) => native_host::toast("⚠️ ファイルを読めませんでした", None, 5000, true),
+                                }
+                            }
+                        }
+                        Some("export_backup") => {
+                            let backup = config::export_backup_json(&games, &settings, &timers, &groups);
+                            if let Ok(text) = serde_json::to_string_pretty(&backup) {
+                                let name = format!("play-cockpit-backup-{}.json", timer::now_unix_i64());
+                                if let Some(p) = winutil::save_file_dialog(&name, "JSON (*.json)", "*.json") {
+                                    let msg = if std::fs::write(&p, text.as_bytes()).is_ok() {
+                                        format!("設定・マイゲームのバックアップを保存しました：{}", p.display())
+                                    } else {
+                                        "⚠️ バックアップを書き込めませんでした（保存先を確かめてください）".to_string()
+                                    };
+                                    native_host::toast(&msg, None, 6000, msg.starts_with('⚠'));
+                                }
+                            }
+                        }
+                        Some("import_backup") => {
+                            let raw = v["json"].as_str().unwrap_or("");
+                            let ok = serde_json::from_str::<Value>(raw)
+                                .ok()
+                                .and_then(|val| config::import_backup_json(&dir, &val));
+                            if let Some((new_games, new_settings, new_timers, new_groups)) = ok {
+                                games = new_games;
+                                settings = new_settings;
+                                timers = new_timers;
+                                groups = new_groups;
+                                gpu_runtime_paused = false;
+                                disabled_fkeys.store(settings.disabled_fkeys, Ordering::Relaxed);
+                                window.set_always_on_top(settings.always_on_top);
+                        window_detach::set_all_always_on_top(settings.always_on_top);
+                                winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, click_through);
+                                apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                push_launcher(
+                                    &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                    focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                                );
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
+                                if menu_open {
+                                    push_menu(
+                                        &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                        boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                        crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                        &last_burst_summary, &last_usage, &latest_release,
+                                    );
+                                }
+                                notice = Some(("バックアップから設定・ゲーム一覧・グループを復元しました".into(), Instant::now() + Duration::from_secs(5)));
+                            } else {
+                                notice = Some(("バックアップ JSON の形式が正しくありません".into(), Instant::now() + Duration::from_secs(5)));
+                            }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("check_update_now") => {
+                            let px = proxy.clone();
+                            std::thread::spawn(move || {
+                                let res = icon_fetch::check_latest_github_release(env!("CARGO_PKG_VERSION"));
+                                let _ = px.send_event(UserEvent::UpdateChecked(res));
+                            });
+                        }
+                        Some("open_release_url") => {
+                            let target = v["url"]
+                                .as_str()
+                                .filter(|u| features::updater::is_allowed_release_url(u))
+                                .unwrap_or(features::updater::RELEASES_PAGE_URL);
+                            winutil::open_url(target);
+                        }
+                        Some("open_dir") => match v["which"].as_str() {
+                            Some("shots") => winutil::open_folder(&shot_dir),
+                            Some("clips") => winutil::open_folder(&clip_dir),
+                            Some("recordings") => {
+                                let (rec_dir, _) = settings.recording.resolve_output_dirs(&dir);
+                                winutil::open_folder(&rec_dir);
+                            }
+                            Some("replays") => {
+                                let (_, replay_dir) = settings.recording.resolve_output_dirs(&dir);
+                                winutil::open_folder(&replay_dir);
+                            }
+                            Some("logs") => winutil::open_folder(&log_dir),
+                            Some("shaders") => {
+                                let d = dir.join("shaders");
+                                let _ = std::fs::create_dir_all(&d);
+                                winutil::open_folder(&d);
+                            }
+                            _ => {}
+                        },
+                        Some("loading_hud_pos") => {
+                            if let (Some(x), Some(y)) = (v["x"].as_i64(), v["y"].as_i64()) {
+                                let clamped = [x.clamp(-4000, 4000) as i32, y.clamp(-4000, 4000) as i32];
+                                settings.loading_hud_pos = Some(clamped);
+                                native_host::set_loading_hud_pos(Some(clamped));
+                                settings.save(&dir);
+                            }
+                        }
+                        Some("hide_tray") => {
+                            menu_open = false;
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, false, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                            hidden_in_tray = true;
+                            tray.show();
+                            window.set_visible(false);
+                            native_host::loading_hud_hide();
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                        }
+                        Some("clear_storage") => {
+                            settings.clear_storage_next_boot = true;
+                            settings.save(&dir);
+                            native_host::toast("次回起動時にゲームデータキャッシュ（IndexedDB / WebStorage / Cache）を消します。ログインはそのままです。", None, 7000, false);
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("dns_flush") => {
+                            let px = proxy.clone();
+                            std::thread::spawn(move || {
+                                let ok = winutil::flush_dns_cache();
+                                let msg = if ok { "🌐 DNS キャッシュをクリアしました" } else { "⚠️ DNS キャッシュをクリアできませんでした" };
+                                let _ = px.send_event(UserEvent::Notice(msg.to_string()));
+                            });
+                        }
+                        Some("browser_speed") => {
+                            if let Some(b) = v["disable_win_occlusion"].as_bool() { settings.bs_disable_occlusion = b; }
+                            if let Some(b) = v["enable_quic"].as_bool() { settings.bs_quic = b; }
+                            if let Some(b) = v["enable_zero_copy"].as_bool() { settings.bs_zero_copy = b; }
+                            if let Some(n) = v["media_cache_mb"].as_u64() { settings.bs_media_cache_mb = (n as u32).min(4096); }
+                            settings.save(&dir);
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("clear_cache") => {
+                            settings.clear_cache_next_boot = true;
+                            settings.save(&dir);
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                        }
+                        Some("clear_saved_auth") => {
+                            let target_core = sessions.first().and_then(|s| s.core.as_ref());
+                            auth::clear_saved_auth_at(target_core, &auth_path);
+                            for s in &mut sessions {
+                                s.logged_in_seen = false;
+                            }
+                            notice = Some((
+                                "保存済みログインを消去しました（F5 で読み直すと別アカウントでログインできます）".into(),
+                                Instant::now() + Duration::from_secs(6),
+                            ));
+                            push_menu(
+                                &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
+                                crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                &last_burst_summary, &last_usage, &latest_release,
+                            );
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("mem_purge") => {
+                            last_mem_gc = Instant::now();
+                            last_mem_limit_gc = Some(Instant::now());
+                            for s in &sessions {
+                                if let Some(c) = s.core.as_ref() {
+                                    purge_webview_memory(c, true);
+                                }
+                            }
+                            let before_mb = last_usage.as_ref().map(|u| u.private_mb).unwrap_or(0);
+                            let px = proxy.clone();
+                            std::thread::spawn(move || {
+                                std::thread::sleep(Duration::from_millis(600));
+                                let _ = mem::trim_process_tree_memory();
+                                std::thread::sleep(Duration::from_millis(150));
+                                let mut sampler = mem::Sampler::new(false);
+                                let after_mb = sampler.measure().private_mb;
+                                let _ = px.send_event(UserEvent::MemPurged { before_mb, after_mb });
+                            });
+                            notice = Some((
+                                format!("メモリ解放を実行中…（実行前 {before_mb} MB）"),
+                                Instant::now() + Duration::from_secs(4),
+                            ));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("mem_reload") => {
+                            mem_alert_shown = false;
+                            last_mem_limit_gc = Some(Instant::now());
+                            last_mem_alert = Some(Instant::now());
+                            if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions)
+                                .and_then(|id| sessions.iter().find(|s| s.sid == id))
+                            {
+                                let u_json = last_usage
+                                    .as_ref()
+                                    .map(|u| json!({ "mb": u.private_mb, "procs": u.processes }))
+                                    .unwrap_or(Value::Null);
+                                let _ = watch_tx.send(WatchCmd::Reload {
+                                    sid: sess.sid,
+                                    by: "mem_banner".into(),
+                                    usage: u_json,
+                                });
+                                if let Some(c) = sess.core.as_ref() {
+                                    unsafe { let _ = c.Reload(); }
+                                }
+                                notice = Some(("メモリをリセットするため安全に読み直しました".into(), Instant::now() + Duration::from_secs(4)));
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                            }
+                        }
+                        Some("copied_defender") => {
+                            notice = Some(("Defender 除外コマンドをコピーしました".into(), Instant::now() + Duration::from_secs(4)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                        Some("pc_rescan") => {
+                            let (added, updated) = pc_store.rescan_default();
+                            pc_store.save(&dir);
+                            pc_running = features::pc_games::scan_running_pc_games(&pc_store.games, &pc_running);
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                            native_host::toast(&format!("DMM PC ゲームを再検出しました（新規 {added} 件 / 更新 {updated} 件）"), None, 5000, false);
+                        }
+                        Some("pc_set_sort") => {
+                            pc_store.sort_mode = features::pc_games::norm_pc_sort(v["sort"].as_str().unwrap_or("favorite"));
+                            pc_store.save(&dir);
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                        }
+                        Some("pc_show_uninstalled") => {
+                            pc_store.show_uninstalled = v["value"].as_bool().unwrap_or(!pc_store.show_uninstalled);
+                            pc_store.save(&dir);
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                        }
+                        Some("pc_fav") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            if let Some(pg) = pc_store.games.iter_mut().find(|g| g.id == gid) {
+                                pg.favorite = !pg.favorite;
+                                pc_store.save(&dir);
+                                let (td, _, _) = watch::now_local_hm();
+                                native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                            }
+                        }
+                        Some("pc_launch") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            if let Some(pg) = pc_store.games.iter_mut().find(|g| g.id == gid) {
+                                match features::pc_games::launch_game(pg, &pc_store.external) {
+                                    Ok(msg) => {
+                                        pg.last_played_unix = timer::now_unix_i64();
+                                        pc_dirty = true;
+                                        pc_store.save(&dir);
+                                        native_host::toast(&msg, None, 4500, false);
+                                    }
+                                    Err(e) => native_host::toast(&e, None, 7000, true),
+                                }
+                                let (td, _, _) = watch::now_local_hm();
+                                native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                            }
+                        }
+                        Some("pc_open_dir") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            if let Some(pg) = pc_store.games.iter().find(|g| g.id == gid) {
+                                let p = if !pg.install_dir.is_empty() && Path::new(&pg.install_dir).is_dir() {
+                                    Some(PathBuf::from(&pg.install_dir))
+                                } else {
+                                    Path::new(&pg.exe_path).parent().map(Path::to_path_buf).filter(|d| d.is_dir())
+                                };
+                                if let Some(d) = p {
+                                    winutil::open_folder(&d);
+                                } else {
+                                    native_host::toast("インストール先フォルダが見つかりません", None, 4000, true);
+                                }
+                            }
+                        }
+                        Some("pc_shortcut") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            if let Some(pg) = pc_store.games.iter().find(|g| g.id == gid) {
+                                match features::pc_games::create_pc_shortcut(pg) {
+                                    Ok(p) => native_host::toast(&format!("デスクトップにショートカットを作成しました：{}", p.file_name().unwrap_or_default().to_string_lossy()), None, 5000, false),
+                                    Err(e) => native_host::toast(&e, None, 6000, true),
+                                }
+                            }
+                        }
+                        Some("pc_focus") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            if let Some(r) = pc_running.get(gid) {
+                                if r.hwnd != 0 {
+                                    features::pc_games::focus_window(r.hwnd);
+                                } else {
+                                    native_host::toast("ゲームウィンドウがまだ見つかりません", None, 3500, true);
+                                }
+                            }
+                        }
+                        Some("pc_save_pos") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            if let (Some(r), Some(pg)) = (pc_running.get(gid), pc_store.games.iter_mut().find(|g| g.id == gid)) {
+                                if let Some((x, y, w, h)) = features::pc_games::capture_window_rect(r.hwnd) {
+                                    pg.win_x = Some(x);
+                                    pg.win_y = Some(y);
+                                    pg.win_w = Some(w);
+                                    pg.win_h = Some(h);
+                                    pg.remember_window_pos = true;
+                                    let saved_name = pg.name.clone();
+                                    pc_store.save(&dir);
+                                    native_host::toast(&format!("「{saved_name}」の位置・サイズ（{w}×{h}）を記憶しました"), None, 4500, false);
+                                } else {
+                                    native_host::toast("最小化中のため位置を取得できませんでした", None, 4000, true);
+                                }
+                            }
+                        }
+                        Some("pc_close") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            if let Some(r) = pc_running.get(gid) {
+                                if r.hwnd != 0 && features::pc_games::close_window_gracefully(r.hwnd) {
+                                    native_host::toast("終了要求（WM_CLOSE）を送信しました", None, 3500, false);
+                                } else {
+                                    native_host::toast("対象ウィンドウが見つかりません（応答がない場合は「✕ 強制終了」を使用してください）", None, 5000, true);
+                                }
+                            }
+                        }
+                        Some("pc_kill") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            if let Some(r) = pc_running.get(gid) {
+                                let ok = features::pc_games::terminate_process(r.pid);
+                                if pc_upscale_id.as_deref() == Some(gid) {
+                                    pc_upscale_id = None;
+                                    PC_UPSCALE_HWND.store(0, Ordering::Relaxed);
+                                    sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                }
+                                pc_running = features::pc_games::scan_running_pc_games(&pc_store.games, &pc_running);
+                                let (td, _, _) = watch::now_local_hm();
+                                native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                                if ok {
+                                    native_host::toast("PC ゲームプロセスを終了しました", None, 3500, false);
+                                }
+                            }
+                        }
+                        Some("pc_toggle_rec") => {
+                            let gid = v["id"].as_str().unwrap_or("").to_string();
+                            let st = recorder.ui_state();
+                            if st.is_recording {
+                                recorder.stop_recording();
+                                pc_rec_id = None;
+                                native_host::toast("録画を停止して保存しています…", None, 4000, false);
+                            } else if let (Some(r), Some(pg)) = (pc_running.get(&gid), pc_store.games.iter().find(|g| g.id == gid)) {
+                                if r.hwnd == 0 {
+                                    native_host::toast("録画対象のウィンドウがまだ見つかりません", None, 4000, true);
+                                } else {
+                                    let tgt = recorder::CaptureTarget {
+                                        sid: None,
+                                        game_id: pg.id.clone(),
+                                        hwnd: r.hwnd,
+                                        target_pid: r.pid,
+                                        client_sub_rect: None,
+                                        bottom_inset_px: 0,
+                                        use_upscaler_tap: pc_upscale_id.as_deref() == Some(gid.as_str()),
+                                    };
+                                    pc_rec_id = Some(gid.clone());
+                                    features::privacy::set_recording_masks(Vec::new());
+                                    recorder.start_recording(tgt, memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, 0, false, None));
+                                    native_host::toast(&format!("● PC 版「{}」の録画を開始しました", pg.name), None, 4000, false);
+                                }
+                            }
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                        }
+                        Some("pc_toggle_upscale") => {
+                            let gid = v["id"].as_str().unwrap_or("").to_string();
+                            if pc_upscale_id.as_deref() == Some(gid.as_str()) {
+                                pc_upscale_id = None;
+                                PC_UPSCALE_HWND.store(0, Ordering::Relaxed);
+                                native_host::toast("PC ゲームの GPU 超解像オーバーレイを OFF にしました", None, 3500, false);
+                            } else if let Some(r) = pc_running.get(&gid) {
+                                if r.hwnd == 0 {
+                                    native_host::toast("対象ゲームのウィンドウがまだ見つかりません", None, 4000, true);
+                                } else {
+                                    gpu_runtime_paused = false;
+                                    pc_upscale_id = Some(gid.clone());
+                                    PC_UPSCALE_HWND.store(r.hwnd, Ordering::Relaxed);
+                                    features::pc_games::focus_window(r.hwnd);
+                                    native_host::toast("✨ PC ゲームへ GPU 超解像オーバーレイを適用しました", None, 4000, false);
+                                }
+                            }
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                        }
+                        Some("pc_save_game") => {
+                            let is_new = v["is_new"].as_bool() == Some(true);
+                            let gid = v["id"].as_str().unwrap_or("").trim().to_string();
+                            let name = v["name"].as_str().unwrap_or("").trim().to_string();
+                            let exe_path = v["exe_path"].as_str().unwrap_or("").trim().to_string();
+                            let launch_mode = features::pc_games::norm_launch_mode(v["launch_mode"].as_str().unwrap_or("direct"));
+                            let launch_args = v["launch_args"].as_str().unwrap_or("").to_string();
+                            let external_args = v["external_args"].as_str().unwrap_or("").to_string();
+                            let run_as_admin = v["run_as_admin"].as_bool().unwrap_or(false);
+                            let priority_boost = v["priority_boost"].as_bool().unwrap_or(false);
+                            let remember_window_pos = v["remember_window_pos"].as_bool().unwrap_or(true);
+                            let tags = v["tags"].as_str().unwrap_or("").trim().to_string();
+                            let memo = v["memo"].as_str().unwrap_or("").trim().to_string();
+                            if is_new {
+                                let clean_id = if gid.is_empty() {
+                                    format!("custom_{}", timer::now_unix_i64())
+                                } else if features::pc_games::is_safe_product_id(&gid) {
+                                    gid
+                                } else {
+                                    native_host::toast("ゲームID は半角英数字・_・- のみ使えます", None, 5000, true);
+                                    return;
+                                };
+                                if pc_store.games.iter().any(|g| g.id.eq_ignore_ascii_case(&clean_id)) {
+                                    native_host::toast("同じゲームID が既に登録されています", None, 5000, true);
+                                } else {
+                                    let inst_dir = Path::new(&exe_path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                                    let installed = !exe_path.is_empty() && Path::new(&exe_path).is_file();
+                                    let mut ng = features::pc_games::PcGame::new_detected(clean_id, "CUSTOM".into(), inst_dir, exe_path, String::new(), installed);
+                                    if !name.is_empty() { ng.name = name; }
+                                    ng.launch_mode = launch_mode;
+                                    ng.launch_args = launch_args;
+                                    ng.external_args = external_args;
+                                    ng.run_as_admin = run_as_admin;
+                                    ng.priority_boost = priority_boost;
+                                    ng.remember_window_pos = remember_window_pos;
+                                    ng.tags = tags;
+                                    ng.memo = memo;
+                                    pc_store.games.push(ng);
+                                    pc_store.save(&dir);
+                                    native_host::toast("PC ゲームを追加しました", None, 4000, false);
+                                }
+                            } else if let Some(pg) = pc_store.games.iter_mut().find(|g| g.id == gid) {
+                                if !name.is_empty() { pg.name = name; }
+                                pg.exe_path = exe_path;
+                                if pg.install_dir.is_empty() && !pg.exe_path.is_empty() {
+                                    pg.install_dir = Path::new(&pg.exe_path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                                }
+                                pg.installed = (!pg.exe_path.is_empty() && Path::new(&pg.exe_path).is_file())
+                                    || (!pg.install_dir.is_empty() && Path::new(&pg.install_dir).is_dir());
+                                pg.launch_mode = launch_mode;
+                                pg.launch_args = launch_args;
+                                pg.external_args = external_args;
+                                pg.run_as_admin = run_as_admin;
+                                pg.priority_boost = priority_boost;
+                                pg.remember_window_pos = remember_window_pos;
+                                pg.tags = tags;
+                                pg.memo = memo;
+                                let saved_name = pg.name.clone();
+                                pc_store.save(&dir);
+                                native_host::toast(&format!("「{saved_name}」の設定を保存しました"), None, 4000, false);
+                            }
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                        }
+                        Some("pc_delete_game") => {
+                            let gid = v["id"].as_str().unwrap_or("");
+                            pc_store.games.retain(|g| g.id != gid);
+                            pc_store.save(&dir);
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                            native_host::toast("PC ゲームを一覧から削除しました", None, 3500, false);
+                        }
+                        Some("pc_group_launch") => {
+                            let gname = v["name"].as_str().unwrap_or("");
+                            if let Some(gr) = pc_store.groups.iter().find(|g| g.name == gname).cloned() {
+                                let targets: Vec<features::pc_games::PcGame> = gr
+                                    .ids
+                                    .iter()
+                                    .filter_map(|id| pc_store.games.iter().find(|g| g.id == *id).cloned())
+                                    .collect();
+                                if targets.is_empty() {
+                                    native_host::toast("グループ内に対象ゲームがありません", None, 4000, true);
+                                } else {
+                                    let ext = pc_store.external.clone();
+                                    let delay_ms = gr.delay_ms;
+                                    let n = targets.len();
+                                    std::thread::spawn(move || {
+                                        for (idx, pg) in targets.iter().enumerate() {
+                                            let _ = features::pc_games::launch_game(pg, &ext);
+                                            if idx + 1 < targets.len() {
+                                                std::thread::sleep(Duration::from_millis(delay_ms as u64));
+                                            }
+                                        }
+                                    });
+                                    native_host::toast(&format!("📁 グループ「{}」（{} 本）を順次起動しています…", gr.name, n), None, 5000, false);
+                                }
+                            }
+                        }
+                        Some("pc_group_save") => {
+                            let orig = v["orig_name"].as_str().unwrap_or("").trim();
+                            let name = v["name"].as_str().unwrap_or("").trim().to_string();
+                            let delay_ms = v["delay_ms"].as_u64().unwrap_or(2000).clamp(500, 15_000) as u32;
+                            let ids: Vec<String> = v["ids"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                            if !name.is_empty() && !ids.is_empty() {
+                                pc_store.groups.retain(|g| g.name != orig && g.name != name);
+                                pc_store.groups.push(features::pc_games::PcGroup { name, ids, delay_ms });
+                                pc_store.save(&dir);
+                                let (td, _, _) = watch::now_local_hm();
+                                native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                                native_host::toast("PC 起動グループを保存しました", None, 3500, false);
+                            }
+                        }
+                        Some("pc_group_delete") => {
+                            let name = v["name"].as_str().unwrap_or("");
+                            pc_store.groups.retain(|g| g.name != name);
+                            pc_store.save(&dir);
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                        }
+                        Some("pc_pick_exe") => {
+                            let px = proxy.clone();
+                            std::thread::spawn(move || {
+                                if let Some(p) = winutil::pick_file_dialog("実行ファイル (*.exe)", "*.exe") {
+                                    let _ = px.send_event(UserEvent::BrowsePicked { kind: "pc_exe", path: p });
+                                }
+                            });
+                        }
+                        Some("pc_pick_ext_exe") => {
+                            let px = proxy.clone();
+                            std::thread::spawn(move || {
+                                if let Some(p) = winutil::pick_file_dialog("ランチャー実行ファイル (*.exe)", "*.exe") {
+                                    let _ = px.send_event(UserEvent::BrowsePicked { kind: "pc_ext_exe", path: p });
+                                }
+                            });
+                        }
+                        Some("pc_save_ext") => {
+                            pc_store.external.exe_path = v["exe_path"].as_str().unwrap_or("").trim().to_string();
+                            let tpl = v["args_template"].as_str().unwrap_or("").trim();
+                            pc_store.external.args_template = if tpl.is_empty() { "{product_id}".into() } else { tpl.to_string() };
+                            pc_store.save(&dir);
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                            native_host::toast("外部ランチャー連携設定を保存しました", None, 4000, false);
+                        }
+                        _ => {}
+                    }
+                }
+            },
+            Event::WindowEvent { window_id, event, .. } if window_id != window.id() => {
+                // v0.8 分離ウィンドウ（独立タブ窓）
+                let Some(wid) = window_detach::win_by_window_id(window_id) else { return };
+                match event {
+                    WindowEvent::CloseRequested => {
+                        if let Some(info) = window_detach::info(wid) {
+                            if let (Some(b), Some(s)) = (
+                                window_detach::outer_bounds(wid),
+                                sessions.iter().find(|s| s.sid == info.active),
+                            ) {
+                                if settings.window_detach.remember_detached_bounds && !info.fullscreen && !info.minimized {
+                                    settings.window_detach.last_bounds.insert(s.key(), b);
+                                    settings.save(&dir);
+                                }
+                            }
+                            let close_games = settings.window_detach.on_close_detached == "close_game";
+                            for sid in info.tabs {
+                                let body = if close_games {
+                                    json!({ "t": "launcher_close_session", "sid": sid })
+                                } else {
+                                    json!({ "t": "detach_move", "sid": sid, "target": "main" })
+                                };
+                                let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: body.to_string() });
+                            }
+                        }
+                    }
+                    WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                        layout_detached_windows(&sessions, &settings);
+                        refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                        sync_display(
+                            &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                            &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                        );
+                    }
+                    WindowEvent::Moved(_) => {
+                        native_host::loading_hud_reposition();
+                    }
+                    WindowEvent::Focused(f) => {
+                        is_focused = f;
+                        if f {
+                            window_detach::mark_foreground(wid);
+                            refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                        }
+                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        if f && settings.gpu_follow_detached {
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Event::WindowEvent { event, .. } => match event {
+                WindowEvent::Resized(PhysicalSize { width, height }) => {
+                    if width == 0 && height == 0 {
+                        if settings.minimize_to_tray {
+                            hidden_in_tray = true;
+                            tray.show();
+                            window.set_visible(false);
+                        }
+                        native_host::loading_hud_hide();
+                        if !recorder.ui_state().is_recording && recorder.ui_state().replay_active {
+                            recorder.set_paused(true);
+                        }
+                    }
+                    if width > 0 && height > 0 {
+                        if !boss_hidden && view_mode != ViewMode::Launcher && recorder.ui_state().replay_paused {
+                            recorder.set_paused(false);
+                        }
+                        layout_views(
+                            &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                            view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                        );
+                        refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                        if view_mode == ViewMode::MultiView {
+                            push_launcher(
+                                &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                                focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                            );
+                        }
+                    }
+                    sync_display(
+                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                    );
+                }
+                WindowEvent::Moved(_) => {
+                    native_host::loading_hud_reposition();
+                }
+                WindowEvent::Focused(f) => {
+                    is_focused = f;
+                    if f {
+                        window_detach::clear_foreground();
+                        refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                    }
+                    apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                    sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                    sync_display(
+                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                    );
+                }
+                WindowEvent::CloseRequested => {
+                    // v1.1.1 すぐ終わったように見せる：位置を読んでから全部の窓を隠し、保存は最小限、最後に 0.5 秒で打ち切る
+                    let close_t0 = Instant::now();
+                    let was_max = window.is_maximized();
+                    let was_min = window.is_minimized();
+                    let pos_now = window.outer_position().ok();
+                    let size_now = window.inner_size().to_logical::<f64>(window.scale_factor());
+                    window.set_visible(false);
+                    winutil::hide_all_tops();
+                    native_ui::overlay::set_memo(main_hwnd, "", false);
+                    upscaler.shutdown();
+                    if !is_child_window && !sessions.is_empty() {
+                        let last_ws = build_workspace("last_session", &window, is_fullscreen, view_mode, &settings, &sessions);
+                        features::workspace::save_last_session(&dir, &last_ws);
+                    }
+                    {
+                        let phys = window.inner_size();
+                        for s in sessions.iter_mut().filter(|s| s.detached_win.is_some()) {
+                            let _ = window_detach::reparent::move_session(s, main_hwnd, phys.width, phys.height);
+                            window_detach::remove_tab(s.sid);
+                            s.detached_win = None;
+                        }
+                        window_detach::prune_empty();
+                    }
+                    if click_through {
+                        winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, false);
+                    }
+                    if playtime_dirty {
+                        config::save_games(&dir, &games);
+                    }
+                    if pc_dirty {
+                        pc_store.save(&dir);
+                    }
+                    play_stats.save_if_dirty(&dir);
+                    if is_child_window {
+                        if let Some(stem) = child_stem.as_deref() {
+                            winutil::clear_child_hwnd(&dir, stem);
+                        }
+                        if !is_fullscreen && !was_max && !was_min {
+                            if let Some(sess) = sessions.first().and_then(|s| s.entry.as_ref()) {
+                                if let Some(saved) = games.iter_mut().find(|g| g.id == sess.id && g.host == sess.host) {
+                                    if let Some(pos) = pos_now {
+                                        saved.child_x = Some(pos.x);
+                                        saved.child_y = Some(pos.y);
+                                    }
+                                    saved.child_w = Some(size_now.width.round() as u32);
+                                    saved.child_h = Some(size_now.height.round() as u32);
+                                    config::save_games(&dir, &games);
+                                }
+                            }
+                        }
+                    } else if !is_fullscreen {
+                        settings.win_maximized = was_max;
+                        if !was_max && !was_min {
+                            if let Some(pos) = pos_now {
+                                settings.win_x = Some(pos.x);
+                                settings.win_y = Some(pos.y);
+                            }
+                            settings.win_w = Some(size_now.width.round() as u32);
+                            settings.win_h = Some(size_now.height.round() as u32);
+                        }
+                        settings.save(&dir);
+                    }
+                    let u_json = last_usage
+                        .as_ref()
+                        .map(|u| json!({ "mb": u.private_mb, "procs": u.processes }))
+                        .unwrap_or(Value::Null);
+                    let mut u_json = u_json;
+                    if let Some(o) = u_json.as_object_mut() {
+                        o.insert("close_ms".into(), json!(close_t0.elapsed().as_millis() as u64));
+                    }
+                    let _ = watch_tx.send(WatchCmd::Exit(u_json));
+                    for (_, r) in solo_recs.values_mut() {
+                        r.stop_and_finalize(Duration::from_secs(3));
+                    }
+                    recorder.stop_and_finalize(Duration::from_secs(3));
+                    tray.shutdown();
+                    discord_rpc.shutdown();
+                    if let Some(b) = native_host::side_panel_bounds() {
+                        if settings.kit.panel_bounds != Some(b) {
+                            settings.kit.panel_bounds = Some(b);
+                            settings.save(&dir);
+                        }
+                    }
+                    bg_worker::flush(Duration::from_millis(1500));
+                    winutil::exit_after(500);
+                    *control_flow = ControlFlow::Exit;
+                }
+                _ => {}
+            },
+            _ => {}
+        }
+    });
+}
+
+#[cfg(test)]
+mod step2_tests {
+    use super::*;
+
+    #[test]
+    fn spotlight_swap_reorders_sessions() {
+        let mut order = vec![10usize, 20, 30];
+        assert!(swap_spotlight_in_order(&mut order, 0, 2));
+        assert_eq!(order, vec![30, 20, 10]);
+        assert!(!swap_spotlight_in_order(&mut order, 1, 1));
+        assert!(!swap_spotlight_in_order(&mut order, 0, 9));
+    }
+}

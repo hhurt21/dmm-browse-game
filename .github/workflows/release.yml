@@ -1,0 +1,67 @@
+# リリースビルド・SHA-256・Build Provenance Attestation・Draft Release 生成
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: clippy & test
+        run: |
+          cargo clippy --all-targets -- -D warnings
+          cargo test --release
+
+      - name: build release binary & sha256
+        id: build
+        shell: pwsh
+        run: |
+          cargo build --release
+          $cargo = Get-Content Cargo.toml -Raw
+          if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "Cargo.toml version not found" }
+          $ver = $Matches[1]
+          $tag = if ("${{ github.ref_name }}" -match '^v') { "${{ github.ref_name }}" } else { "v$ver" }
+          $exeName = "play-cockpit-$tag.exe"
+          $dst = "target\release\$exeName"
+          Copy-Item "target\release\play-cockpit.exe" $dst -Force
+          $mb = (Get-Item $dst).Length / 1MB
+          if ($mb -gt 3.0) { throw "exe size exceeds 3.0 MB ($mb MB)" }
+          $sha = (Get-FileHash -Algorithm SHA256 $dst).Hash.ToLower()
+          [System.IO.File]::WriteAllText("$dst.sha256", "$sha  $exeName`n")
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "exe=$dst" >> $env:GITHUB_OUTPUT
+          "sha=$dst.sha256" >> $env:GITHUB_OUTPUT
+          "hash=$sha" >> $env:GITHUB_OUTPUT
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: "${{ steps.build.outputs.exe }}"
+
+      - name: Upload Draft Release (tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: |
+            ${{ steps.build.outputs.exe }}
+            ${{ steps.build.outputs.sha }}
+          body: |
+            SHA256: `${{ steps.build.outputs.hash }}`
+
+            > Note: Un-signed personal open-source build. Verify SHA-256 and build provenance before running.
