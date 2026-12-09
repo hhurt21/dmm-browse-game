@@ -391,6 +391,155 @@ pub fn fetch_game_meta(dir: &Path, entry: &GameEntry) -> FetchedMeta {
     FetchedMeta { icon_url, title }
 }
 
+/// 一覧ページの埋め込みデータから「PC 版の productId → 題名」を拾う
+/// （`"name":"題名","description":"…","thumbnail":"https://media.games.dmm.…/freegame/client/<productId>/…"`）
+pub fn parse_list_client_titles(html: &str) -> Vec<(String, String)> {
+    const THUMB: &str = "\",\"thumbnail\":\"https://media.games.dmm.";
+    const CLIENT: &str = "/freegame/client/";
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = html[from..].find(THUMB) {
+        let at = from + rel;
+        from = at + THUMB.len();
+        let mut tail_end = html.len().min(from + 200);
+        while !html.is_char_boundary(tail_end) {
+            tail_end -= 1;
+        }
+        let tail = &html[from..tail_end];
+        let Some(ci) = tail.find(CLIENT) else { continue };
+        if tail[..ci].contains('"') {
+            continue;
+        }
+        let pid: String = tail[ci + CLIENT.len()..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .collect();
+        let mut head_start = at.saturating_sub(4000);
+        while !html.is_char_boundary(head_start) {
+            head_start += 1;
+        }
+        let head = &html[head_start..at];
+        let Some(ni) = head.rfind("\"name\":\"") else { continue };
+        let rest = &head[ni + 8..];
+        let Some(ne) = rest.find("\",\"description\":\"") else { continue };
+        let name = decode_html_entities(rest[..ne].trim());
+        if pid.is_empty() || name.is_empty() || name.chars().count() > 120 || out.iter().any(|(p, _)| *p == pid) {
+            continue;
+        }
+        out.push((pid, name));
+    }
+    out
+}
+
+/// 一覧ページに載っている作品ページの名前（`https://<host>/detail/<slug>`）を集める
+pub fn parse_detail_slugs(html: &str, host: &str) -> Vec<String> {
+    let prefix = format!("href=\"https://{host}/detail/");
+    let mut out: Vec<String> = Vec::new();
+    let mut from = 0;
+    while let Some(rel) = html[from..].find(&prefix) {
+        from += rel + prefix.len();
+        let slug: String = html[from..]
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+            .take(80)
+            .collect();
+        if !slug.is_empty() && !out.contains(&slug) {
+            out.push(slug);
+        }
+    }
+    out
+}
+
+fn product_base(pid: &str) -> String {
+    let mut b = pid.to_ascii_lowercase();
+    for suf in ["_exe", "_cl", "_client"] {
+        if let Some(s) = b.strip_suffix(suf) {
+            b = s.to_string();
+        }
+    }
+    b.replace('_', "")
+}
+
+/// productId と作品ページ名の似ている度合い（高いほど先に確かめる）。
+/// 例：`aigis_exe`→`aigisc`、`tskx`→`twinklestarknightsx`（頭文字の並び）
+pub fn pc_slug_score(pid: &str, slug: &str) -> i32 {
+    let p: Vec<char> = product_base(pid).chars().collect();
+    let s: Vec<char> = slug.to_ascii_lowercase().chars().filter(|c| *c != '_' && *c != '-').collect();
+    if p.is_empty() || s.is_empty() {
+        return 0;
+    }
+    if p == s {
+        return 1000;
+    }
+    let prefix = p.iter().zip(&s).take_while(|(a, b)| a == b).count() as i32;
+    let mut it = s.iter();
+    let subseq = p.iter().all(|c| it.any(|x| x == c));
+    prefix * 10 + if subseq { 50 } else { 0 } + if p.last() == s.last() { 5 } else { 0 }
+}
+
+/// 作品ページがその PC 版（productId）のものかを確かめる（ページの埋め込みデータに `"ExternalSite:<productId>/game_player"` がある）
+pub fn detail_page_has_product(html: &str, pid: &str) -> bool {
+    // 関連作品の欄にも他作品のサムネイル（freegame/client/…）が出るので、それでは判定しない
+    html.contains(&format!("\"ExternalSite:{pid}/game_player\""))
+}
+
+/// DMM / FANZA の PC 版ゲームの公式の題名を、公開ページから取る（ログイン不要・productId で照合）。
+/// 1. PC ゲーム一覧（DMM / FANZA の 2 ページ）に PC 版として載っていればその題名
+/// 2. 無ければ一覧の作品ページを productId に似ている順に最大 12 件開き、その productId が書かれたページの題名
+pub fn fetch_pc_game_titles(targets: &[(String, String)]) -> Vec<(String, String)> {
+    const HOSTS: [&str; 2] = ["games.dmm.com", "games.dmm.co.jp"];
+    let wanted: Vec<&(String, String)> = targets
+        .iter()
+        .filter(|(id, gt)| gt != "CUSTOM" && crate::features::pc_games::is_safe_product_id(id))
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut listed: Vec<(String, String)> = Vec::new();
+    let mut slugs: [Vec<String>; 2] = [Vec::new(), Vec::new()];
+    for (i, host) in HOSTS.iter().enumerate() {
+        if let Some(b) = http_get_bytes(&format!("https://{host}/list/pc/"), Some("Cookie: age_check_done=1\r\n"), MAX_HTML_BYTES) {
+            let html = String::from_utf8_lossy(&b);
+            listed.extend(parse_list_client_titles(&html));
+            slugs[i] = parse_detail_slugs(&html, host);
+        }
+    }
+    let mut out = Vec::new();
+    for (id, gt) in wanted {
+        if let Some((_, name)) = listed.iter().find(|(p, _)| p.eq_ignore_ascii_case(id)) {
+            out.push((id.clone(), name.clone()));
+            continue;
+        }
+        let order: [usize; 2] = if gt == "ACL" { [1, 0] } else { [0, 1] };
+        let mut found = None;
+        'hosts: for hi in order {
+            let host = HOSTS[hi];
+            let mut cands: Vec<String> = slugs[hi].clone();
+            for extra in [id.clone(), product_base(id)] {
+                if !cands.contains(&extra) {
+                    cands.push(extra);
+                }
+            }
+            cands.sort_by_key(|s| -pc_slug_score(id, s));
+            for slug in cands.iter().take(12).filter(|s| pc_slug_score(id, s) > 0) {
+                let url = format!("https://{host}/detail/{slug}");
+                let Some(b) = http_get_bytes(&url, Some("Cookie: age_check_done=1\r\n"), MAX_HTML_BYTES) else { continue };
+                let html = String::from_utf8_lossy(&b);
+                if detail_page_has_product(&html, id) {
+                    if let Some(t) = extract_page_title(&html) {
+                        found = Some(t);
+                        break 'hosts;
+                    }
+                }
+            }
+        }
+        if let Some(t) = found {
+            out.push((id.clone(), t));
+        }
+    }
+    out
+}
+
 fn parse_semver(s: &str) -> Option<(u32, u32, u32)> {
     let clean = s.trim().trim_start_matches(['v', 'V']);
     let core = clean.split(['-', '+']).next().unwrap_or("");
@@ -428,6 +577,42 @@ pub fn check_latest_github_release(current_ver: &str) -> Option<(String, String)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pc_titles_from_list_and_detail_pages() {
+        let list = r#"{"gameId":"778214","type":"DOWNLOAD","name":"学園アイドルマスター","description":"歌とダンス","thumbnail":"https://media.games.dmm.com/freegame/client/gakumas/200.gif","link":"x"},{"gameId":"1","type":"BROWSER","name":"千年戦争アイギス","description":"d","thumbnail":"https://media.games.dmm.com/freegame/app/177037/200.gif"} <a href="https://games.dmm.com/detail/aigisc">a</a><a href="https://games.dmm.com/detail/2048kai">b</a><a href="https://games.dmm.com/detail/aigisc">c</a>"#;
+        assert_eq!(parse_list_client_titles(list), vec![("gakumas".to_string(), "学園アイドルマスター".to_string())]);
+        assert_eq!(parse_detail_slugs(list, "games.dmm.com"), vec!["aigisc".to_string(), "2048kai".to_string()]);
+
+        assert!(pc_slug_score("aigis_exe", "aigisc") > pc_slug_score("aigis_exe", "2048kai"));
+        assert!(pc_slug_score("tskx", "twinklestarknightsx") > pc_slug_score("tskx", "taimanin_rpg"));
+        assert_eq!(pc_slug_score("misttraingirlsx", "MistTrainGirlsX"), 1000);
+
+        let page = r#"<meta property="og:title" content="【公式ゲーム】千年戦争アイギス R｜キャラ・ストーリー・X(旧Twitter)"/>"ExternalSite:aigisr_exe/game_player":{} src="https://media.games.dmm.co.jp/freegame/client/tskx/200.gif""#;
+        assert!(detail_page_has_product(page, "aigisr_exe"));
+        assert!(!detail_page_has_product(page, "aigis_exe"));
+        assert!(!detail_page_has_product(page, "tskx"), "関連作品のサムネイルだけでは一致にしない");
+        assert_eq!(extract_page_title(page).as_deref(), Some("千年戦争アイギス R"));
+    }
+
+    /// 実機の確認（手で走らせる）：公開ページから 6 本の題名を取る
+    #[test]
+    #[ignore]
+    fn live_pc_titles() {
+        let t: Vec<(String, String)> = ["aigis_exe:GCL", "aigisr_exe:ACL", "tskx:ACL", "misttraingirlsx:ACL", "gakumas:GCL", "codegeass:GCL"]
+            .iter()
+            .map(|s| {
+                let (a, b) = s.split_once(':').unwrap();
+                (a.to_string(), b.to_string())
+            })
+            .collect();
+        let got = fetch_pc_game_titles(&t);
+        for (id, name) in &got {
+            println!("{id} = {name}");
+        }
+        assert_eq!(got.len(), 6);
+    }
+
 
     #[test]
     fn extracts_fanza_preload_and_dmm_og_icon_ignoring_generic_logo() {

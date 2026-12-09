@@ -2978,6 +2978,19 @@ fn main() -> wry::Result<()> {
         });
     };
 
+    // PC 版ゲームの公式の題名を公開ページから取る（自動で付けた名前のままのゲームだけ）
+    let spawn_pc_title_fetch = |targets: Vec<(String, String)>, proxy: EventLoopProxy<UserEvent>| {
+        if targets.is_empty() {
+            return;
+        }
+        std::thread::spawn(move || {
+            let titles = icon_fetch::fetch_pc_game_titles(&targets);
+            if !titles.is_empty() {
+                let _ = proxy.send_event(UserEvent::PcTitlesFetched { titles });
+            }
+        });
+    };
+
     let purge_all_memory = |sessions: &[Session], critical: bool| {
         features::perf_diag::note_mem_event();
         for s in sessions {
@@ -4330,6 +4343,18 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
+                UserEvent::PcTitlesFetched { titles } => {
+                    if pc_store.apply_official_titles(&titles) > 0 {
+                        pc_store.save(&dir);
+                        let (td, _, _) = watch::now_local_hm();
+                        native_host::launcher_pc_data(pc_store.to_ui_json(
+                            &pc_running,
+                            pc_rec_id.as_deref(),
+                            pc_upscale_id.as_deref(),
+                            &td,
+                        ));
+                    }
+                }
                 UserEvent::IconFetched { host, id, icon_url, title } => {
                     let mut updated_name: Option<String> = None;
                     if let Some(saved) = games.iter_mut().find(|g| g.id == id && g.host == host) {
@@ -5588,6 +5613,7 @@ fn main() -> wry::Result<()> {
                                 pc_upscale_id.as_deref(),
                                 &td,
                             ));
+                            spawn_pc_title_fetch(pc_store.auto_named_targets(), proxy.clone());
                             let missing: Vec<config::GameEntry> = games
                                 .iter()
                                 .filter(|g| config::load_game_icon_data_uri(&dir, g).is_none() || should_replace_title(&g.name, &g.id, &g.host))
@@ -9489,6 +9515,7 @@ fn main() -> wry::Result<()> {
                             let (td, _, _) = watch::now_local_hm();
                             native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
                             native_host::toast(&format!("DMM PC ゲームを再検出しました（新規 {added} 件 / 更新 {updated} 件）"), None, 5000, false);
+                            spawn_pc_title_fetch(pc_store.auto_named_targets(), proxy.clone());
                         }
                         Some("pc_set_sort") => {
                             pc_store.sort_mode = features::pc_games::norm_pc_sort(v["sort"].as_str().unwrap_or("favorite"));

@@ -257,6 +257,8 @@ pub enum UserEvent {
     BrowsePicked { kind: &'static str, path: std::path::PathBuf },
     Diag { cache_mb: u64, burst: Value },
     IconFetched { host: String, id: String, icon_url: Option<String>, title: Option<String> },
+    /// PC 版ゲームの公式の題名（productId, 題名）
+    PcTitlesFetched { titles: Vec<(String, String)> },
     MemPurged { before_mb: u64, after_mb: u64 },
     UpdateAvailable { tag: String, url: String },
     UpdateChecked(Option<(String, String)>),

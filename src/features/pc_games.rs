@@ -2,7 +2,7 @@
 //!
 //! - `%APPDATA%\dmmgameplayer5\dmmgame.cnf` からインストール済みゲームを自動検出する（正規のローカル構成参照のみ）。
 //! - DRM 回避や認証バイパスは一切行わず、以下の 3 つの正規起動方式をゲーム別に選択できる：
-//!   1. `scheme`：公式プロトコル（`dmmgameplayer://play/<ACL|GCL>/<productId>`）
+//!   1. `scheme`：公式プロトコル（`dmmgameplayer://play/<ACL|GCL>/<productId>/cl/win`。公式のデスクトップショートカットと同じ形で、末尾の `/cl/win` が無いと DMM GAME PLAYER は何もしない）
 //!   2. `direct`：ローカル `.exe` 直接起動（コマンドライン引数・管理者昇格・優先度ブースト対応）
 //!   3. `external`：ユーザーが明示指定した任意の外部コマンドへの連携
 
@@ -357,6 +357,33 @@ impl PcStore {
         }
     }
 
+    /// 公式の題名に置き換えてよいゲーム（DMM の PC 版で、名前が自動で付けた productId か exe 名のまま）
+    pub fn auto_named_targets(&self) -> Vec<(String, String)> {
+        self.games
+            .iter()
+            .filter(|g| g.game_type != "CUSTOM" && name_is_auto(g))
+            .map(|g| (g.id.clone(), g.game_type.clone()))
+            .collect()
+    }
+
+    /// 取ってきた公式の題名を入れる（ユーザーが付けた名前は変えない）。変えた件数を返す
+    pub fn apply_official_titles(&mut self, titles: &[(String, String)]) -> usize {
+        let mut n = 0;
+        for (id, title) in titles {
+            let t = title.trim();
+            if t.is_empty() {
+                continue;
+            }
+            if let Some(g) = self.games.iter_mut().find(|g| g.id.eq_ignore_ascii_case(id)) {
+                if name_is_auto(g) && g.name != t {
+                    g.name = t.to_string();
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     pub fn rescan_default(&mut self) -> (usize, usize) {
         let Some(cnf) = default_dmm_cnf_path() else {
             return (0, 0);
@@ -528,6 +555,13 @@ pub fn pick_main_exe(dir: &Path, product_id: &str) -> Option<PathBuf> {
     best.map(|(_, _, p)| p)
 }
 
+/// 名前が自動で付けたもの（空・productId・exe のファイル名）のままか
+pub fn name_is_auto(g: &PcGame) -> bool {
+    let n = g.name.trim();
+    let stem = Path::new(&g.exe_path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    n.is_empty() || n.eq_ignore_ascii_case(&g.id) || (!stem.is_empty() && n.eq_ignore_ascii_case(&stem))
+}
+
 /// `dmmgame.cnf` を解析してゲーム一覧を返す
 pub fn scan_dmm_cnf(cnf_path: &Path) -> Vec<PcGame> {
     let Ok(text) = fs::read_to_string(cnf_path) else {
@@ -654,7 +688,7 @@ pub fn build_scheme_url(g: &PcGame) -> Result<String, String> {
         "GCL" => "GCL",
         _ => return Err("手動追加ゲームは公式スキーム起動に対応していません（直接 .exe 起動を選んでください）".into()),
     };
-    Ok(format!("dmmgameplayer://play/{gt}/{}", g.id))
+    Ok(format!("dmmgameplayer://play/{gt}/{}/cl/win", g.id))
 }
 
 fn shell_execute(verb: &str, file: &str, params: Option<&str>, dir: Option<&str>) -> Result<(), String> {
@@ -1056,6 +1090,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn official_titles_replace_only_auto_names() {
+        let mut a = PcGame::new_detected("aigis_exe".into(), "GCL".into(), String::new(), r"C:\dmm\aigis_exe\Aigis.exe".into(), String::new(), true);
+        let mut b = PcGame::new_detected("gakumas".into(), "GCL".into(), String::new(), String::new(), String::new(), true);
+        b.name = "学マス（メイン）".into();
+        let c = PcGame::new_detected("tskx".into(), "ACL".into(), String::new(), String::new(), String::new(), false);
+        assert_eq!(a.name, "Aigis");
+        assert!(name_is_auto(&a) && !name_is_auto(&b) && name_is_auto(&c));
+        a.game_type = "GCL".into();
+        let mut st = PcStore::load(Path::new("Z:\\no_such_dir_for_test"));
+        st.games = vec![a, b, c];
+        assert_eq!(st.auto_named_targets().len(), 2);
+        let n = st.apply_official_titles(&[
+            ("aigis_exe".into(), "千年戦争アイギス".into()),
+            ("gakumas".into(), "学園アイドルマスター".into()),
+            ("tskx".into(), "ティンクルスターナイツX".into()),
+        ]);
+        assert_eq!(n, 2);
+        assert_eq!(st.games[0].name, "千年戦争アイギス");
+        assert_eq!(st.games[1].name, "学マス（メイン）");
+        assert_eq!(st.games[2].name, "ティンクルスターナイツX");
+        assert!(st.auto_named_targets().is_empty());
+    }
+
+    /// 実機の確認（手で走らせる）：本物の pc_games.json から1本を公式スキームで起動し、
+    /// その exe のプロセスが 45 秒以内に立ち上がるかを見る。立ち上がったら閉じる。
+    /// 例：$env:PC_GAMES_DIR="$env:LOCALAPPDATA\DmmGameDeck"; $env:PC_GAME_ID="aigis_exe"
+    ///     cargo test --release live_scheme_launch -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn live_scheme_launch() {
+        let dir = std::env::var("PC_GAMES_DIR").expect("PC_GAMES_DIR");
+        let id = std::env::var("PC_GAME_ID").expect("PC_GAME_ID");
+        let store = PcStore::load(std::path::Path::new(&dir));
+        let mut g = store.games.iter().find(|g| g.id == id).expect("game not found").clone();
+        g.launch_mode = MODE_SCHEME.to_string();
+        let exe = std::path::Path::new(&g.exe_path).file_name().unwrap().to_string_lossy().to_string();
+        let msg = launch_game(&g, &ExternalLauncherCfg::default()).expect("launch_game failed");
+        println!("{msg} / url = {}", build_scheme_url(&g).unwrap());
+        let t = std::time::Instant::now();
+        loop {
+            let out = std::process::Command::new("tasklist")
+                .args(["/FI", &format!("IMAGENAME eq {exe}"), "/NH"])
+                .output()
+                .unwrap();
+            if String::from_utf8_lossy(&out.stdout).to_lowercase().contains(&exe.to_lowercase()) {
+                println!("{exe} が {:.1} 秒で起動", t.elapsed().as_secs_f32());
+                let _ = std::process::Command::new("taskkill").args(["/IM", &exe]).output();
+                return;
+            }
+            assert!(t.elapsed().as_secs() < 45, "{exe} が 45 秒以内に起動しなかった");
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
+    #[test]
     fn parse_dmm_cnf_detects_acl_gcl_and_filters_crash_handlers() {
         let tmp = std::env::temp_dir().join(format!("dmm_gd_pc_scan_{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
@@ -1152,7 +1241,7 @@ mod tests {
     #[test]
     fn scheme_url_validation_blocks_injection() {
         let ok = PcGame::new_detected("aigisr_exe".into(), "ACL".into(), "".into(), "".into(), "".into(), true);
-        assert_eq!(build_scheme_url(&ok).unwrap(), "dmmgameplayer://play/ACL/aigisr_exe");
+        assert_eq!(build_scheme_url(&ok).unwrap(), "dmmgameplayer://play/ACL/aigisr_exe/cl/win");
         let bad = PcGame::new_detected("aigis&cmd=calc".into(), "ACL".into(), "".into(), "".into(), "".into(), true);
         assert!(build_scheme_url(&bad).is_err());
         let custom = PcGame::new_detected("mygame".into(), "CUSTOM".into(), "".into(), "".into(), "".into(), true);
