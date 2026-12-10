@@ -57,11 +57,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           draft: true
-          generate_release_notes: true
+          append_body: true
+          generate_release_notes: false
           files: |
             ${{ steps.build.outputs.exe }}
             ${{ steps.build.outputs.sha }}
           body: |
-            SHA256: `${{ steps.build.outputs.hash }}`
 
+            ---
+            ### CI Build Provenance
+            - **SHA-256 (GitHub Actions Build)**: `${{ steps.build.outputs.hash }}`
             > Note: Un-signed personal open-source build. Verify SHA-256 and build provenance before running.

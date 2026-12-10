@@ -958,6 +958,14 @@ pub fn spawn_session_webview(
         .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
         .with_bounds(full_bounds(window))
         .with_initialization_script_for_main_only(&init_js, false)
+        // Google / Apple ログインは window.open のポップアップで開く（opener 付きで開かないと認証が戻らない）
+        .with_new_window_req_handler(|url, _| {
+            if url.is_empty() || url.starts_with("https://") || url.starts_with("about:blank") {
+                wry::NewWindowResponse::Allow
+            } else {
+                wry::NewWindowResponse::Deny
+            }
+        })
         .with_html("<!doctype html><html><body style='margin:0;background:#000'></body></html>")
         .with_ipc_handler(move |req| {
             let _ = ipc_proxy.send_event(UserEvent::Ipc { from: wv_id, body: req.body().clone() });
