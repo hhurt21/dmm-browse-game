@@ -80,6 +80,10 @@ pub fn apply_rgb(w: u32, h: u32, rgb: &mut [u8], rects: &[[f32; 4]]) {
                     }
                 }
                 let n = (bw * bh) as u64;
+                if n == 0 {
+                    bx += bw;
+                    continue;
+                }
                 let avg = [(sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8];
                 for yy in by..by + bh {
                     for xx in bx..bx + bw {

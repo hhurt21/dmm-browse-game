@@ -366,7 +366,7 @@ fn run_audio_thread(
 
                     let pcm_s16le = if is_silent {
                         let out_frames = if use_native_fmt {
-                            ((num_frames as u64 * SAMPLE_RATE as u64) / native_rate as u64).max(1) as usize
+                            ((num_frames as u64 * SAMPLE_RATE as u64) / native_rate.max(1) as u64).max(1) as usize
                         } else {
                             num_frames as usize
                         };

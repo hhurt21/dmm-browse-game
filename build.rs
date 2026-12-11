@@ -85,11 +85,42 @@ fn push_packed_chunk(pack: &mut Vec<u8>, raw: &[u8], is_hlsl: bool) {
     pack.extend_from_slice(&min);
 }
 
+/// exe の版番号を Cargo.toml の version から作る（app.rc の書き換え忘れで古い版番号が出ていた）
+fn versioned_rc() -> std::path::PathBuf {
+    let ver = std::env::var("CARGO_PKG_VERSION").unwrap();
+    let mut nums = ver.split(['.', '-', '+']).map(|s| s.parse::<u32>().unwrap_or(0));
+    let (a, b, c) = (nums.next().unwrap_or(0), nums.next().unwrap_or(0), nums.next().unwrap_or(0));
+    let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap().replace('\\', "/");
+    let src = std::fs::read_to_string("assets/app.rc").expect("app.rc を読めませんでした");
+    let mut out = String::with_capacity(src.len() + 256);
+    for line in src.lines() {
+        let t = line.trim_start();
+        let l = if t.starts_with("FILEVERSION") {
+            format!("FILEVERSION     {a},{b},{c},0")
+        } else if t.starts_with("PRODUCTVERSION") {
+            format!("PRODUCTVERSION  {a},{b},{c},0")
+        } else if t.contains("\"FileVersion\"") {
+            format!("            VALUE \"FileVersion\",      \"{a}.{b}.{c}.0\"")
+        } else if t.contains("\"ProductVersion\"") {
+            format!("            VALUE \"ProductVersion\",   \"{a}.{b}.{c}.0\"")
+        } else {
+            line.replace("\"icon.ico\"", &format!("\"{dir}/assets/icon.ico\""))
+                .replace("\"app.manifest\"", &format!("\"{dir}/assets/app.manifest\""))
+        };
+        out.push_str(&l);
+        out.push_str("\r\n");
+    }
+    let p = Path::new(&std::env::var("OUT_DIR").unwrap()).join("app.rc");
+    std::fs::write(&p, out).expect("app.rc を書けませんでした");
+    p
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=assets/app.rc");
+    println!("cargo:rerun-if-changed=Cargo.toml");
     println!("cargo:rerun-if-changed=assets/app.manifest");
     println!("cargo:rerun-if-changed=assets/icon.ico");
-    embed_resource::compile("assets/app.rc", embed_resource::NONE)
+    embed_resource::compile(versioned_rc(), embed_resource::NONE)
         .manifest_optional()
         .expect("リソースを埋め込めませんでした");
 

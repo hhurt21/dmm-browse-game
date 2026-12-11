@@ -130,7 +130,7 @@ impl BgraToNv12Converter {
                         .map_err(|e| format!("NV12 CreateTexture2D: {e}"))?;
                 }
             }
-            pool.push(tex.unwrap());
+            pool.push(tex.ok_or_else(|| "NV12 CreateTexture2D returned null".to_string())?);
         }
 
         let vp_path = Self::init_video_proc(&device, &ctx, out_w, out_h, fps, &pool).ok();
@@ -196,7 +196,7 @@ impl BgraToNv12Converter {
             let mut out_view = None;
             vdev.CreateVideoProcessorOutputView(tex, &vp_enum, &odesc, Some(&mut out_view))
                 .map_err(|e| format!("CreateVideoProcessorOutputView: {e}"))?;
-            vpovs.push(out_view.unwrap());
+            vpovs.push(out_view.ok_or_else(|| "CreateVideoProcessorOutputView returned null".to_string())?);
         }
         Ok(VideoProcPath {
             vdev,
@@ -267,7 +267,7 @@ impl BgraToNv12Converter {
         device
             .CreateTexture2D(&y_desc, None, Some(&mut y_tex))
             .map_err(|e| format!("CreateTexture2D Y: {e}"))?;
-        let y_tex = y_tex.unwrap();
+        let y_tex = y_tex.ok_or_else(|| "CreateTexture2D Y returned null".to_string())?;
         let mut y_uav_desc = D3D11_UNORDERED_ACCESS_VIEW_DESC {
             Format: DXGI_FORMAT_R8_UNORM,
             ViewDimension: D3D11_UAV_DIMENSION_TEXTURE2D,
@@ -294,7 +294,7 @@ impl BgraToNv12Converter {
         device
             .CreateTexture2D(&uv_desc, None, Some(&mut uv_tex))
             .map_err(|e| format!("CreateTexture2D UV: {e}"))?;
-        let uv_tex = uv_tex.unwrap();
+        let uv_tex = uv_tex.ok_or_else(|| "CreateTexture2D UV returned null".to_string())?;
         let mut uv_uav_desc = D3D11_UNORDERED_ACCESS_VIEW_DESC {
             Format: DXGI_FORMAT_R8G8_UNORM,
             ViewDimension: D3D11_UAV_DIMENSION_TEXTURE2D,
@@ -326,7 +326,12 @@ impl BgraToNv12Converter {
             if device.CreateUnorderedAccessView(tex, Some(&y_d), Some(&mut yu)).is_ok()
                 && device.CreateUnorderedAccessView(tex, Some(&uv_d), Some(&mut uvu)).is_ok()
             {
-                nv12_direct.push((yu.unwrap(), uvu.unwrap()));
+                if let (Some(yu), Some(uvu)) = (yu, uvu) {
+                    nv12_direct.push((yu, uvu));
+                } else {
+                    direct_ok = false;
+                    break;
+                }
             } else {
                 direct_ok = false;
                 break;
@@ -334,15 +339,15 @@ impl BgraToNv12Converter {
         }
 
         Ok(HlslCsPath {
-            cs_y: cs_y.unwrap(),
-            cs_uv: cs_uv.unwrap(),
-            cb: cb.unwrap(),
-            sampler: sampler.unwrap(),
+            cs_y: cs_y.ok_or_else(|| "CreateComputeShader Y null".to_string())?,
+            cs_uv: cs_uv.ok_or_else(|| "CreateComputeShader UV null".to_string())?,
+            cb: cb.ok_or_else(|| "CreateBuffer cb null".to_string())?,
+            sampler: sampler.ok_or_else(|| "CreateSamplerState null".to_string())?,
             nv12_direct_uavs: if direct_ok { Some(nv12_direct) } else { None },
             y_tex,
-            y_uav: y_uav.unwrap(),
+            y_uav: y_uav.ok_or_else(|| "CreateUAV Y null".to_string())?,
             uv_tex,
-            uv_uav: uv_uav.unwrap(),
+            uv_uav: uv_uav.ok_or_else(|| "CreateUAV UV null".to_string())?,
             y_staging: None,
             uv_staging: None,
             last_cs_used: false,
@@ -352,6 +357,9 @@ impl BgraToNv12Converter {
     }
 
     pub unsafe fn convert(&mut self, src_tex: &ID3D11Texture2D) -> Result<ID3D11Texture2D, String> {
+        if self.pool.is_empty() {
+            return Err("NV12 プール未初期化".into());
+        }
         let mut sdesc = D3D11_TEXTURE2D_DESC::default();
         src_tex.GetDesc(&mut sdesc);
         let sw = sdesc.Width.max(1);
@@ -409,6 +417,9 @@ impl BgraToNv12Converter {
     }
 
     pub unsafe fn convert_via_cs_only(&mut self, src_tex: &ID3D11Texture2D) -> Result<ID3D11Texture2D, String> {
+        if self.pool.is_empty() {
+            return Err("NV12 プール未初期化".into());
+        }
         let mut sdesc = D3D11_TEXTURE2D_DESC::default();
         src_tex.GetDesc(&mut sdesc);
         let sw = sdesc.Width.max(1);
@@ -519,8 +530,9 @@ impl BgraToNv12Converter {
                     cs.y_staging = ys;
                     cs.uv_staging = uvs;
                 }
-                let ys = cs.y_staging.as_ref().unwrap();
-                let uvs = cs.uv_staging.as_ref().unwrap();
+                let (Some(ys), Some(uvs)) = (cs.y_staging.as_ref(), cs.uv_staging.as_ref()) else {
+                    return Err("staging tex null".into());
+                };
                 self.ctx.CopyResource(ys, &cs.y_tex);
                 self.ctx.CopyResource(uvs, &cs.uv_tex);
                 dst.clear();
@@ -564,7 +576,9 @@ impl BgraToNv12Converter {
                 .map_err(|e| format!("NV12 staging: {e}"))?;
             self.staging = st;
         }
-        let st = self.staging.as_ref().unwrap();
+        let Some(st) = self.staging.as_ref() else {
+            return Err("NV12 staging null".into());
+        };
         self.ctx.CopyResource(st, nv12_tex);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         self.ctx
@@ -615,7 +629,7 @@ unsafe fn compile_cs(src: &str, entry: &[u8]) -> Result<Vec<u8>, String> {
             .unwrap_or_default();
         return Err(format!("D3DCompile CS: {e} {msg}"));
     }
-    let b = blob.unwrap();
+    let b = blob.ok_or_else(|| "D3DCompile CS blob null".to_string())?;
     let sl = std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize());
     Ok(sl.to_vec())
 }

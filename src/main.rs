@@ -4520,6 +4520,7 @@ fn main() -> wry::Result<()> {
                         discord_rpc.shutdown();
                         bg_worker::flush(Duration::from_millis(1500));
                         winutil::exit_after(500);
+                        native_ui::shutdown();
                         *control_flow = ControlFlow::Exit;
                     }
                 },
@@ -4640,7 +4641,7 @@ fn main() -> wry::Result<()> {
                                     cdp_clip_frame(c, &proxy, Some(s.sid), (ox, oy), t.w as f64 / z, t.game_h() as f64 / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
                                 }
                             } else {
-                                let z = if !s.on_game_host { 1.0 } else { fit_zoom(&window, s.game_only, eff_int, bh, gw, gh) };
+                                let z = (if !s.on_game_host { 1.0 } else { fit_zoom(&window, s.game_only, eff_int, bh, gw, gh) }).max(0.1);
                                 let origin = game_origin(&window, s.game_only, eff_int, false, bh, gw, gh);
                                 cdp_clip_frame(c, &proxy, Some(s.sid), origin, sz.width / z, sz.height / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
                             }
@@ -5489,7 +5490,7 @@ fn main() -> wry::Result<()> {
                                     let sy = (avail_h / gh.max(1.0)).clamp(0.4, 4.0);
                                     cdp_shot(c, &proxy, Some(s.sid), (0.0, 0.0), gw, (sz.height / sy).max(gh), s.cur_w, s.cur_h, true);
                                 } else {
-                                    let z = if !s.on_game_host { 1.0 } else { fit_zoom(&window, s.game_only, eff_int, bh, gw, gh) };
+                                    let z = (if !s.on_game_host { 1.0 } else { fit_zoom(&window, s.game_only, eff_int, bh, gw, gh) }).max(0.1);
                                     let origin = game_origin(&window, s.game_only, eff_int, false, bh, gw, gh);
                                     cdp_shot(c, &proxy, Some(s.sid), origin, sz.width / z, sz.height / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
                                 }
@@ -10027,6 +10028,7 @@ fn main() -> wry::Result<()> {
                     }
                     bg_worker::flush(Duration::from_millis(1500));
                     winutil::exit_after(500);
+                    native_ui::shutdown();
                     *control_flow = ControlFlow::Exit;
                 }
                 _ => {}

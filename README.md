@@ -81,7 +81,7 @@ flowchart LR
 - **GPU**: Direct3D 11 対応 GPU（GPU 超解像・ハードウェア動画録画利用時）
 
 ### 配布バイナリを使う場合
-1. [GitHub Releases](https://github.com/hhurt21/play-cockpit/releases) から `play-cockpit-vX.Y.Z.exe`（単体実行ファイル）と `play-cockpit-vX.Y.Z.exe.sha256` をダウンロードします。
+1. [GitHub Releases](https://github.com/hhurt21/dmm-browse-game/releases) から `play-cockpit-vX.Y.Z.exe`（単体実行ファイル）と `play-cockpit-vX.Y.Z.exe.sha256` をダウンロードします。
 2. 任意のフォルダへ置いて起動します（ポータブル運用する場合は同フォルダに空ファイル `portable.flag` を置くと設定類が `data\` に保存されます）。
 
 #### Windows SmartScreen 警告・AV 誤検知・SHA-256 検証について

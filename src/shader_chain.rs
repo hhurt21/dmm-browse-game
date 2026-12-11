@@ -107,12 +107,12 @@ pub fn parse(src: &str) -> Result<Effect, String> {
             i += 1;
             continue;
         }
-        if dir_arg(t, "PASS").is_some() {
+        if let Some(arg) = dir_arg(t, "PASS") {
             if let Some(p) = cur_pass.take() {
                 e.passes.push(p);
             }
             in_common = false;
-            let n = dir_arg(t, "PASS").unwrap().parse().unwrap_or(e.passes.len() as u32 + 1);
+            let n = arg.parse().unwrap_or(e.passes.len() as u32 + 1);
             cur_pass = Some(Pass { index: n, desc: String::new(), ps_style: false, ins: vec![], outs: vec![], block: (0, 0), threads: (0, 0, 0), code: String::new() });
             pass_header = true;
             i += 1;
@@ -142,7 +142,9 @@ pub fn parse(src: &str) -> Result<Effect, String> {
                 continue;
             }
             if dir_arg(t, "COMMON").is_some() {
-                e.passes.push(cur_pass.take().unwrap());
+                if let Some(p) = cur_pass.take() {
+                    e.passes.push(p);
+                }
                 in_common = true;
                 i += 1;
                 continue;
@@ -729,7 +731,7 @@ unsafe fn make_cb(device: &ID3D11Device, bytes: u32) -> windows::core::Result<ID
     let d = D3D11_BUFFER_DESC { ByteWidth: bytes.div_ceil(16) * 16, Usage: D3D11_USAGE_DEFAULT, BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32, ..Default::default() };
     let mut b = None;
     device.CreateBuffer(&d, None, Some(&mut b))?;
-    Ok(b.unwrap())
+    b.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))
 }
 
 impl Runtime {
@@ -739,7 +741,7 @@ impl Runtime {
             for bc in &c.bytecode {
                 let mut cs = None;
                 device.CreateComputeShader(bc, None, Some(&mut cs)).map_err(|e| format!("CreateComputeShader: {e}"))?;
-                shaders.push(cs.unwrap());
+                shaders.push(cs.ok_or_else(|| "CreateComputeShader returned null".to_string())?);
             }
             let mut samplers = Vec::new();
             for s in &c.effect.samplers {
@@ -812,11 +814,13 @@ impl Runtime {
             };
             let mut tex = None;
             device.CreateTexture2D(&d, None, Some(&mut tex)).map_err(|e| format!("テクスチャ {}：{e}", t.name))?;
-            let tex = tex.unwrap();
+            let tex = tex.ok_or_else(|| format!("テクスチャ {}：null", t.name))?;
             let (mut srv, mut uav) = (None, None);
             device.CreateShaderResourceView(&tex, None, Some(&mut srv)).map_err(|e| e.to_string())?;
             device.CreateUnorderedAccessView(&tex, None, Some(&mut uav)).map_err(|e| format!("書き込み先 {}：{e}", t.name))?;
-            self.texs.insert(t.name.clone(), Tex { _tex: tex, srv: srv.unwrap(), uav: uav.unwrap(), w: d.Width, h: d.Height });
+            let srv = srv.ok_or_else(|| format!("SRV {}：null", t.name))?;
+            let uav = uav.ok_or_else(|| format!("UAV {}：null", t.name))?;
+            self.texs.insert(t.name.clone(), Tex { _tex: tex, srv, uav, w: d.Width, h: d.Height });
         }
         self.size = (iw, ih, ow, oh);
         Ok(())
@@ -972,6 +976,9 @@ void Pass2(uint2 blockStart, uint3 threadId) {
         assert_eq!(eval("INPUT_WIDTH * 2", 640, 360, 0, 0).unwrap(), 1280);
         assert_eq!(eval("(OUTPUT_HEIGHT + 2) / 2", 0, 0, 0, 720).unwrap(), 361);
         assert!(parse("//!PASS 1\n").is_err());
+        // //!PASS without number + //!COMMON directly inside a non-header pass body cleanly closes pass
+        let p_edge = parse("//!MAGPIE EFFECT\n//!PASS\n//!STYLE PS\n//!OUT OUTPUT\nfloat4 x = 1;\n//!COMMON\nfloat4 y = 2;\n//!PASS 2\n//!STYLE PS\n//!OUT OUTPUT\nfloat4 z = 3;");
+        assert!(p_edge.is_ok(), "{:?}", p_edge.err());
         assert!(Rmp_check());
     }
 

@@ -585,6 +585,7 @@ pub fn monitor_work_area_logical(hwnd: isize, dpi: f64) -> Option<(u32, u32)> {
         if pw < 320.0 || ph < 240.0 {
             return None;
         }
+        let dpi = dpi.max(0.5);
         Some(((pw / dpi).floor() as u32, (ph / dpi).floor() as u32))
     }
 }

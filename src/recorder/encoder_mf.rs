@@ -194,7 +194,7 @@ impl MfVideoEncoder {
 
         let out_sub = if is_av1 { MFVideoFormat_AV1 } else { MFVideoFormat_H264 };
         let out_type = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType out: {e}"))?;
-        let out_attr: IMFAttributes = out_type.cast().unwrap();
+        let out_attr: IMFAttributes = out_type.cast().map_err(|e| format!("cast out_attr: {e}"))?;
         out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| format!("out major: {e}"))?;
         out_type.SetGUID(&MF_MT_SUBTYPE, &out_sub).map_err(|e| format!("out sub: {e}"))?;
         set_attr_pair(&out_attr, &MF_MT_FRAME_SIZE, width, height).map_err(|e| format!("out size: {e}"))?;
@@ -223,7 +223,7 @@ impl MfVideoEncoder {
             for idx in 0..8u32 {
                 let Ok(cand) = mft.GetInputAvailableType(0, idx) else { break };
                 if cand.GetGUID(&MF_MT_SUBTYPE).ok() == Some(MFVideoFormat_NV12) {
-                    let ca: IMFAttributes = cand.cast().unwrap();
+                    let Ok(ca) = cand.cast::<IMFAttributes>() else { continue };
                     let _ = set_attr_pair(&ca, &MF_MT_FRAME_SIZE, width, height);
                     let _ = set_attr_pair(&ca, &MF_MT_FRAME_RATE, fps, 1);
                     let _ = set_attr_pair(&ca, &MF_MT_PIXEL_ASPECT_RATIO, 1, 1);
@@ -273,7 +273,7 @@ impl MfVideoEncoder {
 
     unsafe fn build_nv12_input_type(width: u32, height: u32, fps: u32) -> Result<IMFMediaType, String> {
         let t = MFCreateMediaType().map_err(|e| format!("MFCreateMediaType in: {e}"))?;
-        let a: IMFAttributes = t.cast().unwrap();
+        let a: IMFAttributes = t.cast().map_err(|e| format!("cast in_attr: {e}"))?;
         t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(|e| format!("in major: {e}"))?;
         t.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12).map_err(|e| format!("in sub: {e}"))?;
         set_attr_pair(&a, &MF_MT_FRAME_SIZE, width, height).map_err(|e| format!("in size: {e}"))?;
@@ -752,7 +752,7 @@ impl MfMp4Muxer {
 
         let mut attrs = None;
         MFCreateAttributes(&mut attrs, 3).map_err(|e| format!("MFCreateAttributes: {e}"))?;
-        let attrs = attrs.unwrap();
+        let attrs = attrs.ok_or_else(|| "MFCreateAttributes returned null".to_string())?;
         attrs
             .SetGUID(&MF_TRANSCODE_CONTAINERTYPE, &MFTranscodeContainerType_MPEG4)
             .map_err(|e| format!("MPEG4 container attr: {e}"))?;

@@ -35,6 +35,9 @@ pub fn set(hwnd: isize, ratio: Option<(u32, u32, i32)>) {
 /// 枠の大きさを、縦横比に合わせて直す（どの辺をつかんでいるかで、合わせる向きを変える）
 pub fn fit(r: &mut RECT, edge: u32, frame: (i32, i32), ratio: (u32, u32, i32)) {
     let (gw, gh, extra) = (ratio.0 as i64, ratio.1 as i64, ratio.2 as i64);
+    if gw <= 0 || gh <= 0 {
+        return;
+    }
     let (fw, fh) = (frame.0 as i64, frame.1 as i64);
     match edge {
         // 上下の辺：高さに合わせて幅を変える
@@ -89,5 +92,14 @@ mod tests {
         fit(&mut r, 4, (16, 39), (1280, 720, 36));
         assert_eq!(r.bottom, 1000);
         assert_eq!(r.bottom - r.top, 360 + 36 + 39);
+    }
+
+    #[test]
+    fn zero_aspect_ratio_is_noop() {
+        let orig = RECT { left: 10, top: 20, right: 650, bottom: 500 };
+        let mut r = orig;
+        fit(&mut r, 2, (16, 39), (0, 720, 0));
+        fit(&mut r, 6, (16, 39), (1280, 0, 0));
+        assert_eq!((r.left, r.top, r.right, r.bottom), (orig.left, orig.top, orig.right, orig.bottom));
     }
 }

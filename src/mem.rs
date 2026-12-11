@@ -281,7 +281,7 @@ impl Sampler {
             let wall = now.duration_since(*t0).as_secs_f32();
             if wall > 0.0 {
                 let core = |d: u64| (d as f32 / 1e7) / wall * 100.0;
-                cpu_percent = core(deltas.iter().sum()) / self.cores;
+                cpu_percent = core(deltas.iter().sum()) / self.cores.max(1.0);
                 top_core_percent = deltas.iter().map(|d| core(*d)).fold(0.0, f32::max);
             }
         }

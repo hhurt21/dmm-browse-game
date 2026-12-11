@@ -3,12 +3,15 @@
 //! セキュリティ上の理由（未署名バイナリの自動差し替え防止）から、一般公開版ではアプリ内での
 //! `.exe` 自動ダウンロード・自己置換は行わず、GitHub Releases ページを既定ブラウザで開く案内のみを行う。
 
-pub const RELEASES_PAGE_URL: &str = "https://github.com/hhurt21/play-cockpit/releases";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/hhurt21/dmm-browse-game/releases";
 
 /// リリースの案内先として開いてよい安全な HTTPS URL かどうかを検証する
 pub fn is_allowed_release_url(url: &str) -> bool {
     let t = url.trim();
-    (t == RELEASES_PAGE_URL || t.starts_with("https://github.com/hhurt21/play-cockpit/releases/"))
+    // リポジトリは play-cockpit から dmm-browse-game へ改名済み。GitHub は新しい名前の URL を返す
+    (t == RELEASES_PAGE_URL
+        || t.starts_with("https://github.com/hhurt21/dmm-browse-game/releases/")
+        || t.starts_with("https://github.com/hhurt21/play-cockpit/releases/"))
         && !t.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
@@ -51,8 +54,10 @@ mod tests {
 
     #[test]
     fn release_url_is_strictly_scoped_to_repo() {
-        assert!(is_allowed_release_url("https://github.com/hhurt21/play-cockpit/releases"));
+        assert!(is_allowed_release_url("https://github.com/hhurt21/dmm-browse-game/releases"));
         assert!(is_allowed_release_url("https://github.com/hhurt21/play-cockpit/releases/tag/v0.2.0"));
+        assert!(is_allowed_release_url("https://github.com/hhurt21/dmm-browse-game/releases/tag/v0.1.2"));
+        assert!(is_allowed_release_url(RELEASES_PAGE_URL));
         assert!(!is_allowed_release_url("https://github.com/other/repo/releases"));
         assert!(!is_allowed_release_url("https://evil.example.com/"));
         assert!(!is_allowed_release_url("http://github.com/hhurt21/play-cockpit/releases"));

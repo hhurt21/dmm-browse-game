@@ -558,12 +558,14 @@ unsafe fn create_rt(device: &ID3D11Device, w: u32, h: u32, fmt: DXGI_FORMAT) -> 
     };
     let mut tex = None;
     device.CreateTexture2D(&desc, None, Some(&mut tex))?;
-    let tex = tex.unwrap();
+    let tex = tex.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
     let mut rtv = None;
     let mut srv = None;
     device.CreateRenderTargetView(&tex, None, Some(&mut rtv))?;
     device.CreateShaderResourceView(&tex, None, Some(&mut srv))?;
-    Ok(RtTarget { _tex: tex, rtv: rtv.unwrap(), srv: srv.unwrap() })
+    let rtv = rtv.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+    let srv = srv.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
+    Ok(RtTarget { _tex: tex, rtv, srv })
 }
 
 struct CnnPipeline {
@@ -589,7 +591,7 @@ impl CnnPipeline {
             let bc = compile_shader_cached(key, &cnn_src, e, b"ps_5_0\0")?;
             let mut ps = None;
             device.CreatePixelShader(&bc, None, Some(&mut ps))?;
-            ps_convs.push(ps.unwrap());
+            ps_convs.push(ps.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?);
         }
         let last_rt = create_rt(device, src_w, src_h, DXGI_FORMAT_R16G16B16A16_FLOAT)?;
         let last_bc = compile_shader_cached("PSCnnLast", &cnn_src, b"PSCnnLast\0", b"ps_5_0\0")?;
@@ -602,8 +604,8 @@ impl CnnPipeline {
             convs,
             last_rt,
             ps_convs,
-            ps_last: ps_last.unwrap(),
-            ps_d2s: ps_d2s.unwrap(),
+            ps_last: ps_last.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?,
+            ps_d2s: ps_d2s.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?,
         })
     }
 }
@@ -705,7 +707,7 @@ unsafe fn compile_shader_src(src: &str, entry: &[u8], target: &[u8]) -> windows:
         }
         return Err(e);
     }
-    let b = blob.unwrap();
+    let b = blob.ok_or_else(|| windows::core::Error::from(windows::Win32::Foundation::E_POINTER))?;
     let slice = std::slice::from_raw_parts(b.GetBufferPointer() as *const u8, b.GetBufferSize());
     Ok(slice.to_vec())
 }
@@ -753,8 +755,8 @@ impl GpuPipeline {
             Some(&mut ctx),
         )
         .map_err(|e| step("D3D11CreateDevice", e))?;
-        let device = device.unwrap();
-        let ctx = ctx.unwrap();
+        let device = device.ok_or_else(|| "D3D11CreateDevice returned null device".to_string())?;
+        let ctx = ctx.ok_or_else(|| "D3D11CreateDevice returned null context".to_string())?;
         if let Ok(mt) = device.cast::<ID3D11Multithread>() {
             let _ = mt.SetMultithreadProtected(true);
         }
@@ -880,16 +882,16 @@ impl GpuPipeline {
             ts_next: 0,
             ts_sum_us: 0,
             ts_n: 0,
-            vs: vs.unwrap(),
-            ps_pre: ps_pre.unwrap(),
-            ps_up2x: ps_up2x.unwrap(),
-            ps_finish: ps_finish.unwrap(),
-            ps_copy: ps_copy.unwrap(),
-            ps_raw: ps_raw.unwrap(),
+            vs: vs.ok_or_else(|| "CreateVertexShader returned null".to_string())?,
+            ps_pre: ps_pre.ok_or_else(|| "CreatePixelShader(pre) returned null".to_string())?,
+            ps_up2x: ps_up2x.ok_or_else(|| "CreatePixelShader(up2x) returned null".to_string())?,
+            ps_finish: ps_finish.ok_or_else(|| "CreatePixelShader(finish) returned null".to_string())?,
+            ps_copy: ps_copy.ok_or_else(|| "CreatePixelShader(copy) returned null".to_string())?,
+            ps_raw: ps_raw.ok_or_else(|| "CreatePixelShader(raw) returned null".to_string())?,
             ext: [None, None, None],
             ext_requested: [String::new(), String::new(), String::new()],
-            cb: cb.unwrap(),
-            sampler: sampler.unwrap(),
+            cb: cb.ok_or_else(|| "CreateBuffer(cb) returned null".to_string())?,
+            sampler: sampler.ok_or_else(|| "CreateSamplerState returned null".to_string())?,
             frame_pool,
             session,
             _item: item,
@@ -1187,7 +1189,9 @@ impl GpuPipeline {
             if self.cnn.is_none() {
                 self.cnn = Some(CnnPipeline::new(&self.device, sw, sh)?);
             }
-            let cnn = self.cnn.as_ref().unwrap();
+            let Some(cnn) = self.cnn.as_ref() else {
+                return Ok(false);
+            };
             let nulls7: [Option<ID3D11ShaderResourceView>; 7] = [None, None, None, None, None, None, None];
             self.set_vp(sw, sh);
             for i in 0..7 {
@@ -1449,7 +1453,7 @@ fn run_loop(
             }
 
             let (mode, sharpness, compare, allowed, src_w, src_h, cap_src_w, cap_src_h, integer_scale, stretch_fill, bottom_inset_px, target_rect, fps_limit, bg_throttle, app_focused, color) = {
-                let s = state.lock().unwrap();
+                let s = state.lock().unwrap_or_else(|e| e.into_inner());
                 (
                     s.mode, s.sharpness, s.compare, s.allowed, s.src_w, s.src_h,
                     s.cap_src_w, s.cap_src_h, s.integer_scale, s.stretch_fill, s.bottom_inset_px,

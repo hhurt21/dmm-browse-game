@@ -341,12 +341,13 @@ unsafe fn create_d3d11_for_recorder() -> Result<(ID3D11Device, ID3D11DeviceConte
         )
         .map_err(|e| format!("D3D11CreateDevice: {e}"))?;
     }
-    let dev: ID3D11Device = dev.unwrap();
+    let dev: ID3D11Device = dev.ok_or("D3D11CreateDevice returned null device")?;
     // 録画の変換は表示（超解像 +1）より後回しにして、録画中もゲーム表示を引っかからせない
     if let Ok(d) = windows::core::Interface::cast::<windows::Win32::Graphics::Dxgi::IDXGIDevice>(&dev) {
         let _ = d.SetGPUThreadPriority(-1);
     }
-    Ok((dev, ctx.unwrap()))
+    let ctx = ctx.ok_or("D3D11CreateDevice returned null context")?;
+    Ok((dev, ctx))
 }
 
 unsafe fn measure_target_size(target: &CaptureTarget) -> (u32, u32) {
@@ -1341,12 +1342,13 @@ fn run_worker_loop(
                 // 定時録画の経過時間チェック
                 if let (Some(started), Some(limit_secs)) = (s.rec_started_at, s.cfg.effective_duration_secs()) {
                     if started.elapsed() >= Duration::from_secs(limit_secs as u64) {
-                        let mut owned = session.take().unwrap();
-                        owned.detach_and_save_normal(&cb);
-                        if owned.replay_active {
-                            session = Some(owned);
-                        } else {
-                            owned.shutdown(&frame_tap);
+                        if let Some(mut owned) = session.take() {
+                            owned.detach_and_save_normal(&cb);
+                            if owned.replay_active {
+                                session = Some(owned);
+                            } else {
+                                owned.shutdown(&frame_tap);
+                            }
                         }
                         publish_state(&session);
                         continue;
@@ -1362,12 +1364,13 @@ fn run_worker_loop(
                             cb(RecorderEvent::Notice(format!(
                                 "空き容量不足（残り {free} MB）のため録画を安全停止します"
                             )));
-                            let mut owned = session.take().unwrap();
-                            if owned.rec_started_at.is_some() {
-                                owned.detach_and_save_normal(&cb);
+                            if let Some(mut owned) = session.take() {
+                                if owned.rec_started_at.is_some() {
+                                    owned.detach_and_save_normal(&cb);
+                                }
+                                owned.detach_replay(true);
+                                owned.shutdown(&frame_tap);
                             }
-                            owned.detach_replay(true);
-                            owned.shutdown(&frame_tap);
                             publish_state(&session);
                             continue;
                         }
@@ -1375,18 +1378,19 @@ fn run_worker_loop(
                 }
 
                 // CFR ペーシング（次のフレーム時刻まで高精度待機）
-                let frame_ticks = (s.qpc_freq as i128) / (s.fps as i128);
+                let frame_ticks = (s.qpc_freq as i128) / (s.fps.max(1) as i128);
                 let target_qpc = s.t0_qpc + (s.next_frame_idx as i128 * frame_ticks) as i64;
                 sleep_until_qpc(hi_timer, target_qpc, s.qpc_freq);
 
                 if let Err(e) = s.step_frame(&frame_tap) {
                     cb(RecorderEvent::Error(format!("録画エンコードエラー: {e}")));
-                    let mut owned = session.take().unwrap();
-                    if owned.rec_started_at.is_some() {
-                        owned.detach_and_save_normal(&cb);
+                    if let Some(mut owned) = session.take() {
+                        if owned.rec_started_at.is_some() {
+                            owned.detach_and_save_normal(&cb);
+                        }
+                        owned.detach_replay(false);
+                        owned.shutdown(&frame_tap);
                     }
-                    owned.detach_replay(false);
-                    owned.shutdown(&frame_tap);
                     publish_state(&session);
                     continue;
                 }

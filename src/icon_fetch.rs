@@ -560,7 +560,7 @@ pub fn is_newer_version(current: &str, latest: &str) -> bool {
 /// GitHub Releases の最新版を確認し、現在バージョンより新しければ `(tag, html_url)` を返す
 pub fn check_latest_github_release(current_ver: &str) -> Option<(String, String)> {
     let bytes = http_get_bytes(
-        "https://api.github.com/repos/hhurt21/play-cockpit/releases/latest",
+        "https://api.github.com/repos/hhurt21/dmm-browse-game/releases/latest",
         Some("Accept: application/vnd.github+json\r\n"),
         256 * 1024,
     )?;

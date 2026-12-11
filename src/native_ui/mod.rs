@@ -104,7 +104,26 @@ thread_local! {
     static SINK: RefCell<Option<Box<dyn Fn(Action)>>> = RefCell::new(None);
 }
 
+/// 終了の合図のあとは D2D / DXGI を作り直さない
+static SHUT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 終了前に画面の D2D / DXGI の物を全部手放す。
+/// 置いたままだと、終了の最後（プロセスの後片付け中）にスレッドローカルとして解放され、
+/// そのころには DXGI が止まっていて例外 0x87A を投げ、毎回「落ちた」扱いになる。
+pub fn shutdown() {
+    SHUT.store(true, std::sync::atomic::Ordering::SeqCst);
+    let surfaces = SURFACES.with(|m| m.try_borrow_mut().map(|mut m| std::mem::take(&mut *m)).unwrap_or_default());
+    drop(surfaces);
+    let sink = SINK.with(|s| s.try_borrow_mut().ok().and_then(|mut s| s.take()));
+    drop(sink);
+    let g = GFX.with(|g| g.try_borrow_mut().ok().and_then(|mut g| g.take()));
+    drop(g);
+}
+
 pub fn gfx() -> Option<std::rc::Rc<Gfx>> {
+    if SHUT.load(std::sync::atomic::Ordering::SeqCst) {
+        return None;
+    }
     GFX.with(|g| {
         if g.borrow().is_none() {
             let made = unsafe {
