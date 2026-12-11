@@ -16,7 +16,14 @@
     const r = maskRect("ap-mask-r");
     const t = maskRect("ap-mask-t");
     const b = maskRect("ap-mask-b");
-    if (!l && !r && !t && !b) return null;
+    if (!l && !r && !t && !b) {
+      // マスクを使わない置き方（clip-path・GPU 超解像）は core.js の置き方から出す
+      const g = gameBox;
+      if (!g || !(g.dispW > 0) || !(g.dispH > 0)) return null;
+      if (g.gpu) return { x: 0, y: 0, w: g.gw * g.sc, h: g.gh * g.sc };
+      const bar = g.mv ? 0 : parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--ap-bar-css")) || 36;
+      return { x: (vw - g.dispW) / 2, y: (vh - bar - g.dispH) / 2, w: g.dispW, h: g.dispH };
+    }
     const x = l ? l.right : 0;
     const y = t ? t.bottom : 0;
     const x2 = r ? r.left : vw;
@@ -37,6 +44,8 @@
         ? { t: "pad_rect", x: g.x, y: g.y, w: g.w, h: g.h }
         : { t: "pad_rect", w: 0, h: 0 },
     );
+    // 割り当て画面を開いている間に置き方が変わったら（超解像を止めたときなど）描き直す
+    if (st && st.step !== "range") render();
   };
   setInterval(() => {
     if (!document.hidden) reportRect();
@@ -115,7 +124,7 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
   const actionText = (b) => {
     if (b.do === "app") {
       const a = (st.actions || []).find((x) => x.id === b.id);
-      return `アプリの操作：${a ? a.label : b.id}`;
+      return `アプリの操作：${a ? `${a.id} ${a.label}` : b.id}`;
     }
     const pct = (v) => `${Math.round(v * 100)}%`;
     return b.w > 0 || b.h > 0
@@ -137,6 +146,7 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
     host = root = null;
     window.removeEventListener("keydown", onKey, true);
     send({ t: "pad_capture", on: false });
+    send({ t: "pad_editor_closed" });
   };
   const finishInput = (inp) => {
     if (!st || st.step !== "input") return;
@@ -502,7 +512,7 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
           el(
             "button",
             { class: "main", onclick: () => start("app") },
-            "＋ アプリの操作（F1〜F12）",
+            "＋ アプリの操作（F1〜F11）",
           ),
         ),
       );

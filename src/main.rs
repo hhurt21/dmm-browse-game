@@ -1819,6 +1819,8 @@ fn main() -> wry::Result<()> {
     let mut stats_mem_tick: u32 = 0;
     let mut yield_state = features::fs_yield::YieldState::default();
     let mut gpu_runtime_paused = false;
+    // 割り当て画面のあいだだけ超解像を止めた（閉じたら戻す）
+    let mut pad_gpu_hold = false;
 
     let mut notice: Option<(String, Instant)> = None;
     let mut session_stalls: HashMap<usize, watch::Stall> = HashMap::new();
@@ -8410,6 +8412,17 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                         }
+                        Some("pad_editor_closed") => {
+                            features::padmap::set_capture(false);
+                            if pad_gpu_hold {
+                                pad_gpu_hold = false;
+                                gpu_runtime_paused = false;
+                                sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            }
+                        }
                         Some("pad_capture") => {
                             features::padmap::set_capture(v["on"].as_bool().unwrap_or(false));
                         }
@@ -8434,6 +8447,11 @@ fn main() -> wry::Result<()> {
                             };
                             menu_open = false;
                             native_host::menu(&json!({ "open": false }));
+                            // 超解像の窓の下に割り当て画面が隠れるので、開いている間だけ止める
+                            if !gpu_runtime_paused {
+                                gpu_runtime_paused = true;
+                                pad_gpu_hold = true;
+                            }
                             let key = sess.key();
                             let binds: Vec<Value> = settings.padmap.binds(&key).iter().map(|b| b.to_value()).collect();
                             let actions: Vec<Value> = native_ui::keybar::FKEYS
@@ -8455,6 +8473,12 @@ fn main() -> wry::Result<()> {
                                 "padNames": pad_names,
                             });
                             let _ = sess.webview.evaluate_script(&format!("window.__apPadEditor && window.__apPadEditor({})", d));
+                            if pad_gpu_hold {
+                                sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            }
                         }
                         Some("page_ready") => {
                             if let WebViewId::Session(sid) = from {

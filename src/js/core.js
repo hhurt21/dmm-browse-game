@@ -319,6 +319,8 @@
     return parts;
   };
 
+  // ゲーム画面の今の置き方（コントローラー・キー割り当て padmap.js が押す場所の計算に使う）
+  let gameBox = null;
   const buildCss = () => {
     const gw = activeW();
     const gh = activeH();
@@ -329,6 +331,7 @@
     const scY = Number(cfg.scale_y) > 0.05 ? Number(cfg.scale_y) : sc;
     const dispW = gw * scX;
     const dispH = gh * scY;
+    gameBox = { gpu: !!cfg.gpu_capture, gw, gh, sc, dispW, dispH, mv: !!cfg.multi_view };
     const bgc = /^#[0-9a-f]{6}$/.test(cfg.bar_color || "") ? cfg.bar_color : "#000";
     const barCss = cfg.multi_view ? "0px" : "var(--ap-bar-css, 36px)";
     let sizeCss = `max-width:none!important;max-height:none!important;background:${bgc}!important;box-sizing:content-box!important;`;
@@ -761,6 +764,7 @@ ${frameCss}`;
 
     const active = lean && !!target;
     const want = active ? buildCss() : "";
+    if (!active) gameBox = null;
     if (styleEl.textContent !== want) styleEl.textContent = want;
     if (active || !lean) dropBootMask();
     ensureMasks(active && cfg.no_clip_path && !cfg.gpu_capture);

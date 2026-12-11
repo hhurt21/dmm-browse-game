@@ -59,7 +59,7 @@ PlayCockpit（`play-cockpit`）は、PC アプリゲームおよびブラウザ�
 | データ種別 | 通常時の保存先 | ポータブルモード時（`portable.flag` 配置） |
 | :--- | :--- | :--- |
 | 設定・ゲーム一覧・PC ゲーム登録・メモ・ログ・録画 | `%LOCALAPPDATA%\PlayCockpit` | `exe` と同じフォルダの `data\` |
-| ログイン Cookie（WebView2 セッション保持） | `%LOCALAPPDATA%\PlayCockpit\cookies.dpapi` | `exe` と同じフォルダの `data\cookies.dpapi` |
+| ログイン Cookie（WebView2 セッション保持） | `%LOCALAPPDATA%\DmmSharedAuth\cookies.dpapi` | `exe` と同じフォルダの `data\cookies.dpapi` |
 
 > **DPAPI 暗号化についての補足**：`cookies.dpapi` は Windows DPAPI（現在ユーザー専用暗号化）で保護されます。配布用 `.exe` や診断レポートには含まれませんが、同一 Windows ユーザー権限で動作する別プログラムからの隔離を完全に保証するものではないため、信頼できないソフトと同一環境を共有しないでください。
 

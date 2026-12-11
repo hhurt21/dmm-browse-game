@@ -1,6 +1,6 @@
 //! PlayCockpit 用のログイン状態をバージョン共通で保持するモジュール。
 //!
-//! - `%LOCALAPPDATA%\PlayCockpit\cookies.dpapi`（ポータブル時は `data\cookies.dpapi`）に
+//! - `%LOCALAPPDATA%\DmmSharedAuth\cookies.dpapi`（ポータブル時は `data\cookies.dpapi`）に
 //!   Windows DPAPI（現在ユーザー専用暗号化）で保存する。
 //! - 配布用の `.exe` には一切含まれず、別 PC / 別ユーザーへ `.exe` を渡したときは必ず新規ログインが必要。
 //! - PlayCockpit のアップデートでバイナリが入れ替わってもログイン状態を維持する。
@@ -21,7 +21,7 @@ use windows::Win32::Security::Cryptography::{
     CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB,
 };
 
-const DPAPI_ENTROPY: &[u8] = b"PlayCockpit-CookieStore-v1";
+const DPAPI_ENTROPY: &[u8] = b"DmmSharedAuth-CookieStore-v1";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SavedCookie {
@@ -85,7 +85,7 @@ pub fn shared_auth_path() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("PlayCockpit")
+        .join("DmmSharedAuth")
         .join("cookies.dpapi")
 }
 
