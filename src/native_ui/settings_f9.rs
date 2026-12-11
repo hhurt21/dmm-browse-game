@@ -1359,6 +1359,12 @@ impl Settings {
             }
             c.gap(26.0);
         }
+        c.h3(ui, "コントローラー・キーの割り当て（ゲームごと）");
+        c.note(ui, "キーやコントローラーのボタンに「決まった場所を押す」「範囲のどこかをランダムに押す」「アプリの操作（F1〜F12）」を割り当てます。スティックでカーソルも動かせます。");
+        if c.buttons(ui, &[("割り当て画面を開く（いま表示中のゲームの上に出ます）", Btn::Primary)]).is_some() {
+            ui.send_t("pad_editor_open");
+            ui.close = true;
+        }
         // #2 ホットキー完全カスタマイズ
         c.h3(ui, "ホットキー設定（変更・衝突検知・無効化）");
         if let Some(target_id) = self.capturing_hk.clone() {

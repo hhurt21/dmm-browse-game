@@ -242,6 +242,10 @@ pub enum UserEvent {
     NavHost { from: WebViewId, on_game: bool, uri: String },
     Key(u32),
     Hotkey(HotkeyAction),
+    /// コントローラー・キー割り当て（features::padmap）の知らせ
+    Pad(crate::features::padmap::PadOut),
+    /// 割り当てのクリックを離す（押してから少し置く）
+    PadUp { sid: usize, x: f64, y: f64 },
     Usage(crate::mem::Usage),
     Tick,
     Stalls(std::collections::HashMap<usize, watch::Stall>),

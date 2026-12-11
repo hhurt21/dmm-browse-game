@@ -408,6 +408,8 @@ fn cleanup_by_age(dir: &Path, keep_days: u64) -> usize {
 
 struct SessionWatch {
     pending: HashMap<String, Req>,
+    /// 相手ごとに、終わった通信のうち一番後に出たものの開始時刻
+    host_fin: HashMap<String, Instant>,
     load: LoadTrack,
     exc_count: u32,
     exc_window: Instant,
@@ -419,6 +421,7 @@ impl SessionWatch {
     fn new() -> Self {
         SessionWatch {
             pending: HashMap::new(),
+            host_fin: HashMap::new(),
             load: LoadTrack::default(),
             exc_count: 0,
             exc_window: Instant::now(),
@@ -792,6 +795,12 @@ impl MultiWatch {
                 let total_b = p["encodedDataLength"].as_f64().unwrap_or(0.0).max(0.0) as u64;
                 sw.load.finish(id, total_b, Instant::now());
                 if let Some(r) = sw.pending.remove(id) {
+                    // 同じ相手の後から出た通信が終わったのに、返事の頭も来ないまま残っているものは、
+                    // ページを止めているのではなく見えないところで終わったもの（例：Worker の読み込み）。数えない
+                    let fin = sw.host_fin.entry(r.host.clone()).or_insert(r.start);
+                    if r.start > *fin {
+                        *fin = r.start;
+                    }
                     let dur = r.start.elapsed();
                     // キャッシュから出たものは通信の遅れに数えない
                     if !r.cached && r.status != 304 {
@@ -875,7 +884,12 @@ impl MultiWatch {
             let mut count = 0usize;
             for r in sw.pending.values_mut() {
                 let e = r.start.elapsed();
-                if e >= STALL {
+                // 同じ相手の後から出た通信が終わっているのに、返事の頭も来ないものは数えない
+                let orphan = r.status == 0
+                    && (sw.host_fin.get(&r.host).map(|f| *f > r.start + Duration::from_secs(2)).unwrap_or(false)
+                        // Worker の本体は読み終わりの知らせがページ側に来ない（例：神姫PROJECT R の OffscreenRenderer/worker.js）
+                        || (r.kind == "Script" && r.path.to_ascii_lowercase().contains("worker")));
+                if e >= STALL && !orphan {
                     count += 1;
                     longest = longest.max(e);
                     if !r.warned {

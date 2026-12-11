@@ -126,7 +126,7 @@ fn main() {
 
     let mut pack = Vec::new();
     let mut js_combined = Vec::new();
-    for p in ["src/js/subframe.js", "src/js/core.js", "src/js/page_ui.js"] {
+    for p in ["src/js/subframe.js", "src/js/core.js", "src/js/padmap.js", "src/js/page_ui.js"] {
         println!("cargo:rerun-if-changed={p}");
         js_combined.extend_from_slice(&std::fs::read(p).expect("JS 分割アセットを読み込めませんでした"));
         js_combined.push(b'\n');

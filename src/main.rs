@@ -1368,6 +1368,9 @@ fn main() -> wry::Result<()> {
     features::marks::load(&dir);
     window_detach::snap::set_enabled(settings.snap_detached);
     features::hotkeys::set_active(&settings.hotkeys);
+    features::padmap::set_active(&settings.padmap);
+    // ゲーム画面の表示範囲（ページの点）。コントローラー・キー割り当てのクリック位置に使う
+    let mut pad_rects: HashMap<usize, (f64, f64, f64, f64)> = HashMap::new();
     features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
     sidekit::apply_cfg(&settings.kit);
     let mut kit_tick: u32 = 0;
@@ -1585,6 +1588,10 @@ fn main() -> wry::Result<()> {
         });
     }
 
+    {
+        let pad_proxy = proxy.clone();
+        features::padmap::spawn(move |o| pad_proxy.send_event(UserEvent::Pad(o)).is_ok());
+    }
     let key_proxy = proxy.clone();
     let df_poll = disabled_fkeys.clone();
     std::thread::spawn(move || {
@@ -3739,6 +3746,8 @@ fn main() -> wry::Result<()> {
                 }
                 UserEvent::Tick => {
                     {
+                        pad_rects.retain(|id, _| sessions.iter().any(|s| s.sid == *id));
+                        features::padmap::set_game(&focus_target(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)).map(|s| s.key()).unwrap_or_default());
                         // v1.0 7章・8章の見回り
                         runtime_opt::set_cap_config(&settings.runtime_opt);
                         let live_now: Vec<usize> = sessions.iter().map(|s| s.sid).collect();
@@ -4524,6 +4533,52 @@ fn main() -> wry::Result<()> {
                         *control_flow = ControlFlow::Exit;
                     }
                 },
+                UserEvent::Pad(o) => match o {
+                    features::padmap::PadOut::Fire(a) => {
+                        let Some(sess) = focus_target(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)) else {
+                            return;
+                        };
+                        // ゲーム画面が出ていないとき（ログイン画面など）は何もしない
+                        let Some(rect) = pad_rects.get(&sess.sid).copied() else {
+                            return;
+                        };
+                        match &a {
+                            features::padmap::Action::App(id) => {
+                                if let Some(vk) = features::padmap::fkey_vk(id) {
+                                    if fkey_edge(vk, true) {
+                                        let _ = proxy.send_event(UserEvent::Key(vk));
+                                    }
+                                }
+                            }
+                            features::padmap::Action::Click { .. } => {
+                                let Some((x, y)) = features::padmap::pick_point(&a, rect) else {
+                                    return;
+                                };
+                                if let Some(c) = sess.core.as_ref() {
+                                    cdp_call(c, "Input.dispatchMouseEvent", &json!({ "type": "mouseMoved", "x": x, "y": y, "button": "none" }).to_string());
+                                    cdp_call(c, "Input.dispatchMouseEvent", &json!({ "type": "mousePressed", "x": x, "y": y, "button": "left", "buttons": 1, "clickCount": 1 }).to_string());
+                                    let p = proxy.clone();
+                                    let sid = sess.sid;
+                                    let hold = 40 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0) % 40) as u64;
+                                    std::thread::spawn(move || {
+                                        std::thread::sleep(Duration::from_millis(hold));
+                                        let _ = p.send_event(UserEvent::PadUp { sid, x, y });
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    features::padmap::PadOut::Captured(name) => {
+                        if let Some(sess) = focus_target(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                            let _ = sess.webview.evaluate_script(&format!("window.__apPadEditor && window.__apPadEditor({})", json!({ "captured": name })));
+                        }
+                    }
+                },
+                UserEvent::PadUp { sid, x, y } => {
+                    if let Some(c) = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.core.as_ref()) {
+                        cdp_call(c, "Input.dispatchMouseEvent", &json!({ "type": "mouseReleased", "x": x, "y": y, "button": "left", "buttons": 0, "clickCount": 1 }).to_string());
+                    }
+                }
                 UserEvent::Overlay(ev) => match ev {
                     upscale::OverlayEvent::Mouse(params) => {
                         let spot_id = if view_mode == ViewMode::MultiView && settings.mv_layout == "spotlight" {
@@ -8339,6 +8394,67 @@ fn main() -> wry::Result<()> {
                                     refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
                                 }
                             }
+                        }
+                        Some("pad_rect") => {
+                            if let Some(sid) = match from { WebViewId::Session(s) => Some(s), _ => None } {
+                                let (x, y, w, h) = (
+                                    v["x"].as_f64().unwrap_or(0.0),
+                                    v["y"].as_f64().unwrap_or(0.0),
+                                    v["w"].as_f64().unwrap_or(0.0),
+                                    v["h"].as_f64().unwrap_or(0.0),
+                                );
+                                if w >= 64.0 && h >= 64.0 && x.is_finite() && y.is_finite() {
+                                    pad_rects.insert(sid, (x, y, w, h));
+                                } else {
+                                    pad_rects.remove(&sid);
+                                }
+                            }
+                        }
+                        Some("pad_capture") => {
+                            features::padmap::set_capture(v["on"].as_bool().unwrap_or(false));
+                        }
+                        Some("pad_save") => {
+                            if let Some(game) = v["game"].as_str() {
+                                settings.padmap.set_binds(game, features::padmap::binds_from_json(&v["binds"]));
+                            }
+                            if let Some(b) = v["cursor"].as_bool() {
+                                settings.padmap.cursor = b;
+                            }
+                            if let Some(b) = v["enabled"].as_bool() {
+                                settings.padmap.enabled = b;
+                            }
+                            features::padmap::set_active(&settings.padmap);
+                            settings.save(&dir);
+                        }
+                        Some("pad_editor_open") => {
+                            let Some(sess) = focus_target(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)) else {
+                                notice = Some(("先にゲーム画面を表示してください".into(), Instant::now() + Duration::from_secs(4)));
+                                refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                return;
+                            };
+                            menu_open = false;
+                            native_host::menu(&json!({ "open": false }));
+                            let key = sess.key();
+                            let binds: Vec<Value> = settings.padmap.binds(&key).iter().map(|b| b.to_value()).collect();
+                            let actions: Vec<Value> = native_ui::keybar::FKEYS
+                                .iter()
+                                .filter(|(k, ..)| *k != "F12")
+                                .map(|(k, _, label, _)| json!({ "id": k, "label": label }))
+                                .collect();
+                            let pad_names: serde_json::Map<String, Value> =
+                                features::padmap::PAD_BUTTONS.iter().map(|(n, l, _)| (n.to_string(), json!(l))).collect();
+                            let d = json!({
+                                "open": true,
+                                "game": key,
+                                "title": sess.label(),
+                                "binds": binds,
+                                "cursor": settings.padmap.cursor,
+                                "enabled": settings.padmap.enabled,
+                                "pad": features::padmap::pad_connected(),
+                                "actions": actions,
+                                "padNames": pad_names,
+                            });
+                            let _ = sess.webview.evaluate_script(&format!("window.__apPadEditor && window.__apPadEditor({})", d));
                         }
                         Some("page_ready") => {
                             if let WebViewId::Session(sid) = from {

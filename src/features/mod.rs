@@ -22,6 +22,7 @@ pub mod updater;
 pub mod gallery;
 pub mod hud;
 pub mod idle;
+pub mod padmap;
 pub mod marks;
 pub mod night;
 pub mod normalizer;

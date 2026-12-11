@@ -1114,6 +1114,8 @@ pub struct Settings {
     /// v1.6.0（⑨）Alt 長押しのルーペ
     pub loupe: bool,
     pub hotkeys: crate::features::hotkeys::HotkeyMap,
+    /// コントローラー・キーの割り当て（ゲームごと）
+    pub padmap: crate::features::padmap::PadMap,
     pub storage_rot: crate::features::storage_rot::StorageRotConfig,
     pub notify: crate::features::notify_cfg::NotifyConfig,
     pub auto_restore_last_session: bool,
@@ -1235,6 +1237,7 @@ impl Default for Settings {
             snap_detached: true,
             loupe: true,
             hotkeys: crate::features::hotkeys::HotkeyMap::default(),
+            padmap: crate::features::padmap::PadMap::default(),
             storage_rot: crate::features::storage_rot::StorageRotConfig::default(),
             notify: crate::features::notify_cfg::NotifyConfig::default(),
             auto_restore_last_session: false,
@@ -1377,6 +1380,7 @@ impl Settings {
         if let Some(b) = v["snap_detached"].as_bool() { s.snap_detached = b; }
         if let Some(b) = v["loupe"].as_bool() { s.loupe = b; }
         s.hotkeys = crate::features::hotkeys::HotkeyMap::from_json(&v["hotkeys"]);
+        s.padmap = crate::features::padmap::PadMap::from_json(&v["padmap"]);
         s.storage_rot = crate::features::storage_rot::StorageRotConfig::from_json(&v["storage_rot"]);
         s.notify = crate::features::notify_cfg::NotifyConfig::from_json(&v["notify"]);
         if let Some(b) = v["auto_restore_last_session"].as_bool() { s.auto_restore_last_session = b; }
@@ -1526,6 +1530,7 @@ impl Settings {
         m.insert("snap_detached".into(), json!(self.snap_detached));
         m.insert("loupe".into(), json!(self.loupe));
         m.insert("hotkeys".into(), self.hotkeys.to_value());
+        m.insert("padmap".into(), self.padmap.to_value());
         m.insert("storage_rot".into(), self.storage_rot.to_value());
         m.insert("notify".into(), self.notify.to_value());
         m.insert("auto_restore_last_session".into(), json!(self.auto_restore_last_session));
