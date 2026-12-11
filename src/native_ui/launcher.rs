@@ -59,6 +59,21 @@ pub struct PcExtModal {
     pub pending_exe: Option<String>,
 }
 
+/// 引数のプリセットを選ぶ画面
+pub struct PresetPick {
+    /// true＝起動引数／false＝外部連携の引数テンプレート
+    pub launch: bool,
+    /// 決定したときに書き戻す入力欄
+    pub field: u64,
+    /// ランチャー（.exe）の入力欄（外部コマンド連携設定のときだけ）
+    pub exe_field: Option<u64>,
+    pub text: String,
+    /// プリセットが勧めるランチャー
+    pub exe: Option<String>,
+    pub cat: usize,
+    pub title: &'static str,
+}
+
 pub struct Launcher {
     pub data: Value,
     pub pc_data: Value,
@@ -78,6 +93,7 @@ pub struct Launcher {
     pub pc_edit: Option<PcEditModal>,
     pub pc_group_edit: Option<PcGroupEdit>,
     pub pc_ext_modal: Option<PcExtModal>,
+    pub preset_pick: Option<PresetPick>,
     drag_key: Option<String>,
     upd_dismissed: bool,
     add_host: usize,
@@ -106,6 +122,7 @@ impl Default for Launcher {
             pc_edit: None,
             pc_group_edit: None,
             pc_ext_modal: None,
+            preset_pick: None,
             drag_key: None,
             upd_dismissed: false,
             add_host: 1,
@@ -133,6 +150,7 @@ const ID_PC_GRP_NAME: u64 = 0x1A18;
 const ID_PC_EXT_EXE: u64 = 0x1A19;
 const ID_PC_EXT_TPL: u64 = 0x1A1A;
 const SCROLL_MAIN: u64 = 0x5C01;
+const SCROLL_PRESET: u64 = 0x5C0A;
 
 pub fn game_key(g: &Value) -> String {
     format!("{}:{}", g["host"].as_str().unwrap_or(""), g["id"].as_str().unwrap_or(""))
@@ -1160,7 +1178,7 @@ impl Launcher {
 
     fn pc_games(&mut self, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         let pd = self.pc_data.clone();
-        let modal_open = self.pc_edit.is_some() || self.pc_group_edit.is_some() || self.pc_ext_modal.is_some() || self.group.is_some();
+        let modal_open = self.pc_edit.is_some() || self.pc_group_edit.is_some() || self.pc_ext_modal.is_some() || self.group.is_some() || self.preset_pick.is_some();
         let games = pd["games"].as_array().cloned().unwrap_or_default();
         let groups = pd["groups"].as_array().cloned().unwrap_or_default();
         let installed_n = pd["installed_count"].as_u64().unwrap_or(0);
@@ -1457,6 +1475,10 @@ impl Launcher {
 
     fn pc_edit_modal(&mut self, ui: &mut Ui) {
         let Some(mut em) = self.pc_edit.take() else { return };
+        if self.preset_pick.is_some() {
+            self.pc_edit = Some(em);
+            return;
+        }
         let full = ui.full();
         ui.fill(full, theme::hexa(0x000000, 0.58));
         let r = full.center_in(620.0, if em.is_new { 562.0 } else { 522.0 });
@@ -1515,18 +1537,29 @@ impl Launcher {
 
         ui.text(Rect::new(r.x + 16.0, cy + 4.0, lw, 22.0), "起動引数：", theme::FS, theme::SUB, false, 0);
         let init_a = if em.first { em.launch_args.clone() } else { String::new() };
-        let launch_args = ui.edit(ID_PC_ARGS, Rect::new(r.x + 16.0 + lw, cy, fw, 28.0), &init_a, "例：-popupwindow -screen-width 1920");
+        let pre_w = 104.0;
+        let launch_args = ui.edit(ID_PC_ARGS, Rect::new(r.x + 16.0 + lw, cy, fw - pre_w - 6.0, 28.0), &init_a, "例：-popupwindow -screen-width 1920");
         if em.first {
             ui.set_edit(ID_PC_ARGS, &em.launch_args);
         }
+        let pr = Rect::new(r.right() - 16.0 - pre_w, cy, pre_w, 28.0);
+        if ui.button(pr, "📋 プリセット", Btn::Normal) {
+            self.preset_pick = Some(PresetPick { launch: true, field: ID_PC_ARGS, exe_field: None, text: launch_args.clone(), exe: None, cat: 0, title: "起動引数" });
+        }
+        ui.tip(pr, "よく使う起動引数を説明つきの一覧から選んで足せます");
         cy += 34.0;
 
         ui.text(Rect::new(r.x + 16.0, cy + 4.0, lw, 22.0), "外部連携引数：", theme::FS, theme::SUB, false, 0);
         let init_ea = if em.first { em.external_args.clone() } else { String::new() };
-        let external_args = ui.edit(ID_PC_EXT_ARGS, Rect::new(r.x + 16.0 + lw, cy, fw, 28.0), &init_ea, "空欄時は共通テンプレートを使用（例：{product_id}）");
+        let external_args = ui.edit(ID_PC_EXT_ARGS, Rect::new(r.x + 16.0 + lw, cy, fw - pre_w - 6.0, 28.0), &init_ea, "空欄時は共通テンプレートを使用（例：{product_id}）");
         if em.first {
             ui.set_edit(ID_PC_EXT_ARGS, &em.external_args);
         }
+        let pr = Rect::new(r.right() - 16.0 - pre_w, cy, pre_w, 28.0);
+        if ui.button(pr, "📋 プリセット", Btn::Normal) {
+            self.preset_pick = Some(PresetPick { launch: false, field: ID_PC_EXT_ARGS, exe_field: None, text: external_args.clone(), exe: None, cat: 0, title: "外部連携引数" });
+        }
+        ui.tip(pr, "外部ランチャーへ渡す引数の形を、説明つきの一覧から選べます");
         cy += 36.0;
 
         let cw = (r.w - 40.0) / 3.0;
@@ -1656,6 +1689,10 @@ impl Launcher {
 
     fn pc_ext_modal(&mut self, ui: &mut Ui) {
         let Some(mut em) = self.pc_ext_modal.take() else { return };
+        if self.preset_pick.is_some() {
+            self.pc_ext_modal = Some(em);
+            return;
+        }
         let full = ui.full();
         ui.fill(full, theme::hexa(0x000000, 0.58));
         let r = full.center_in(600.0, 270.0);
@@ -1679,11 +1716,24 @@ impl Launcher {
 
         ui.text(Rect::new(r.x + 16.0, r.y + 92.0, lw, 22.0), "引数テンプレート：", theme::FS, theme::SUB, false, 0);
         let init_t = if em.first { em.args_template.clone() } else { String::new() };
-        let tpl = ui.edit(ID_PC_EXT_TPL, Rect::new(r.x + 16.0 + lw, r.y + 88.0, fw, 28.0), &init_t, "{product_id}");
+        let tpl = ui.edit(ID_PC_EXT_TPL, Rect::new(r.x + 16.0 + lw, r.y + 88.0, fw - 110.0, 28.0), &init_t, "{product_id}");
         if em.first {
             ui.set_edit(ID_PC_EXT_TPL, &em.args_template);
             em.first = false;
         }
+        let pr = Rect::new(r.right() - 120.0, r.y + 88.0, 104.0, 28.0);
+        if ui.button(pr, "📋 プリセット", Btn::Normal) {
+            self.preset_pick = Some(PresetPick {
+                launch: false,
+                field: ID_PC_EXT_TPL,
+                exe_field: Some(ID_PC_EXT_EXE),
+                text: tpl.clone(),
+                exe: None,
+                cat: 0,
+                title: "引数テンプレート",
+            });
+        }
+        ui.tip(pr, "引数の形を説明つきの一覧から選べます（必要ならランチャーも一緒に入ります）");
 
         ui.text(
             Rect::new(r.x + 16.0, r.y + 128.0, r.w - 32.0, 56.0),
@@ -1703,6 +1753,100 @@ impl Launcher {
             return;
         }
         self.pc_ext_modal = Some(em);
+    }
+
+    /// 引数のプリセットを選ぶ画面（説明つき）
+    fn preset_modal(&mut self, ui: &mut Ui) {
+        use crate::features::arg_presets as ap;
+        let Some(mut pk) = self.preset_pick.take() else { return };
+        let cats = if pk.launch { ap::LAUNCH } else { ap::TEMPLATE };
+        let full = ui.full();
+        ui.fill(full, theme::hexa(0x000000, 0.62));
+        let r = full.center_in((full.w - 40.0).min(780.0), (full.h - 40.0).min(700.0));
+        ui.panel(r);
+        ui.text(Rect::new(r.x + 16.0, r.y + 12.0, r.w - 32.0, 24.0), &format!("📋 {}のプリセット", pk.title), theme::FS_MID, theme::TEXT, true, 0);
+        let names: Vec<&str> = cats.iter().map(|c| c.name).collect();
+        let (hit, _) = ui.choice_row(r.x + 16.0, r.y + 44.0, r.w - 32.0, &names, Some(pk.cat), 28.0);
+        if let Some(i) = hit {
+            if i != pk.cat {
+                pk.cat = i;
+                ui.scroll_to_top(SCROLL_PRESET);
+            }
+        }
+        let cat = &cats[pk.cat.min(cats.len() - 1)];
+        let mut y = r.y + 80.0;
+        y += ui.note(r.x + 16.0, y, r.w - 32.0, cat.note);
+        let how = if cat.replace { "「入れ替える」で欄の中身をまるごと置き換えます。" } else { "「＋ 足す」で今の内容の後ろに足します。同じ種類（解像度どうしなど）は入れ替わります。" };
+        y += ui.note(r.x + 16.0, y, r.w - 32.0, how);
+
+        let foot_h = 118.0;
+        let view = Rect::new(r.x + 8.0, y + 4.0, r.w - 16.0, (r.bottom() - foot_h - y - 10.0).max(60.0));
+        let off = ui.scroll_begin(SCROLL_PRESET, view);
+        let mut cy = view.y + 4.0 - off;
+        let bw = 112.0;
+        for it in cat.items {
+            let card_w = view.w - 24.0;
+            let tw = card_w - bw - 34.0;
+            let dh = ui.measure_wrap(it.desc, theme::FS_SMALL + 0.5, false, tw);
+            let h = 54.0 + dh + 10.0;
+            let card = Rect::new(view.x + 8.0, cy, card_w, h);
+            let on = !cat.replace && ap::contains(&pk.text, it.text);
+            let same = cat.replace && pk.text.trim() == it.text;
+            ui.round(card, 8.0, if on || same { theme::hex(0x18324F) } else { theme::hex(0x222833) });
+            ui.text(Rect::new(card.x + 12.0, cy + 8.0, tw, 20.0), it.label, theme::FS, theme::TEXT, true, 0);
+            ui.text(Rect::new(card.x + 12.0, cy + 30.0, tw, 18.0), it.text, theme::FS_SMALL, theme::hex(0x9DB7FF), false, 0);
+            ui.text_wrap(card.x + 12.0, cy + 52.0, tw, it.desc, theme::FS_SMALL + 0.5, theme::SUB, false);
+            let label = if cat.replace {
+                if same { "✓ 入っています" } else { "入れ替える" }
+            } else if on {
+                "✓ 外す"
+            } else {
+                "＋ 足す"
+            };
+            let br = Rect::new(card.right() - bw - 10.0, cy + (h - 30.0) / 2.0, bw, 30.0);
+            if ui.button(br, label, if on || same { Btn::Normal } else { Btn::Primary }) {
+                if on {
+                    pk.text = ap::remove(&pk.text, it.text);
+                } else {
+                    pk.text = ap::apply(&pk.text, cat, it);
+                    if !it.exe.is_empty() {
+                        pk.exe = Some(it.exe.to_string());
+                    }
+                }
+            }
+            cy += h + 8.0;
+        }
+        ui.scroll_end(SCROLL_PRESET, view, cy, off);
+
+        let fy = r.bottom() - foot_h;
+        ui.hline(r.x + 16.0, fy, r.w - 32.0, theme::BORDER);
+        ui.text(Rect::new(r.x + 16.0, fy + 8.0, 90.0, 20.0), "入る内容：", theme::FS_SMALL + 0.5, theme::SUB, false, 0);
+        let shown = if pk.text.trim().is_empty() { "（空）".to_string() } else { pk.text.clone() };
+        let th = ui.text_wrap(r.x + 100.0, fy + 8.0, r.w - 116.0, &shown, theme::FS_SMALL + 0.5, theme::TEXT, false);
+        if let Some(e) = pk.exe.clone() {
+            let msg = if pk.exe_field.is_some() {
+                format!("ランチャー（.exe）も {e} にします")
+            } else {
+                format!("ランチャー（.exe）を {e} にしてください（PC版ゲームのタブの「⚙ 外部コマンド連携設定」）")
+            };
+            ui.text(Rect::new(r.x + 16.0, fy + 12.0 + th.max(18.0), r.w - 32.0, 18.0), &msg, theme::FS_SMALL, theme::WARN, false, 0);
+        }
+        let by = r.bottom() - 46.0;
+        if ui.button(Rect::new(r.x + 16.0, by, 110.0, 32.0), "空にする", Btn::Normal) {
+            pk.text.clear();
+            pk.exe = None;
+        }
+        if ui.button(Rect::new(r.right() - 270.0, by, 140.0, 32.0), "決定", Btn::Primary) {
+            ui.set_edit(pk.field, &pk.text);
+            if let (Some(f), Some(e)) = (pk.exe_field, pk.exe.as_ref()) {
+                ui.set_edit(f, e);
+            }
+            return;
+        }
+        if ui.button(Rect::new(r.right() - 120.0, by, 104.0, 32.0), "キャンセル", Btn::Normal) {
+            return;
+        }
+        self.preset_pick = Some(pk);
     }
 
     fn group_modal(&mut self, ui: &mut Ui) {
@@ -1763,6 +1907,9 @@ impl View for Launcher {
             return;
         }
         let full = ui.full();
+        // 画面を覆う小窓（設定・プリセットなど）が開いている間は、後ろの画面にクリックを渡さない
+        let modal = self.pc_edit.is_some() || self.pc_group_edit.is_some() || self.pc_ext_modal.is_some() || self.group.is_some() || self.preset_pick.is_some();
+        let held = modal.then(|| ui.hold_input());
         let bar_h = self.data["bar_h"].as_f64().unwrap_or(30.0) as f32;
         let area = Rect::new(0.0, 0.0, full.w, (full.h - bar_h).max(100.0)).pad(18.0, 12.0);
         let mut y = area.y;
@@ -1802,11 +1949,15 @@ impl View for Launcher {
             Tab::Stats => self.stats(ui, area.x, cy, area.w - 10.0),
         };
         ui.scroll_end(SCROLL_MAIN, view, end + 10.0, off);
+        if let Some(h) = held {
+            ui.restore_input(h);
+        }
         self.group_modal(ui);
         self.trim_panel(ui);
         self.pc_edit_modal(ui);
         self.pc_group_modal(ui);
         self.pc_ext_modal(ui);
+        self.preset_modal(ui);
     }
 
     fn as_any(&mut self) -> &mut dyn Any {

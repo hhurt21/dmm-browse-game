@@ -254,6 +254,21 @@ impl<'a> Ui<'a> {
         false
     }
 
+    /// モーダルの後ろの画面がクリック・ホイールを受けないように、入力を預かる（あとで restore_input で戻す）
+    pub fn hold_input(&mut self) -> HeldInput {
+        let i = &mut self.surface.input;
+        HeldInput { click: i.click.take(), rclick: i.rclick.take(), mclick: i.mclick.take(), pressed: i.pressed.take(), wheel: std::mem::take(&mut i.wheel) }
+    }
+
+    pub fn restore_input(&mut self, h: HeldInput) {
+        let i = &mut self.surface.input;
+        i.click = h.click;
+        i.rclick = h.rclick;
+        i.mclick = h.mclick;
+        i.pressed = h.pressed;
+        i.wheel = h.wheel;
+    }
+
     pub fn pressed_in(&self, r: Rect) -> bool {
         self.surface
             .input
@@ -724,6 +739,15 @@ pub fn hsl(h: f32, s: f32, l: f32) -> Rgba {
 #[allow(dead_code)]
 fn _cast(x: &ID2D1Bitmap) -> bool {
     x.cast::<ID2D1Bitmap>().is_ok()
+}
+
+/// hold_input で預かった入力
+pub struct HeldInput {
+    click: Option<(f32, f32)>,
+    rclick: Option<(f32, f32)>,
+    mclick: Option<(f32, f32)>,
+    pressed: Option<(f32, f32)>,
+    wheel: f32,
 }
 
 #[cfg(test)]

@@ -5,6 +5,7 @@
 
 pub mod adaptive;
 pub mod alerts;
+pub mod arg_presets;
 pub mod bench;
 pub mod cold_reload;
 pub mod diag;
