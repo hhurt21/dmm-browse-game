@@ -2,10 +2,10 @@
 # target\release\play-cockpit-v<version>.exe と .sha256 を生成する。
 #
 # 既定では AV 誤検知を抑えるため標準の stable ビルドを使用する。
-# -Slim 指定時のみ nightly の build-std ビルドを試みる（セクション結合・メタデータ除去等の過激な最適化は行わない）。
+# 既定で nightly の build-std ビルド（小さく作る）を試みる。-Stable で通常ビルド（セクション結合・メタデータ除去等の過激な最適化は行わない）。
 param(
   [switch]$Publish,
-  [switch]$Slim,
+  [switch]$Stable,
   [string]$NotesFile = ""
 )
 
@@ -35,8 +35,8 @@ try {
   cargo test --release
   if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
-  $useSlim = $Slim -and (Test-Nightly)
-  if ($Slim -and -not $useSlim) {
+  $useSlim = (-not $Stable) -and (Test-Nightly)
+  if ((-not $Stable) -and -not $useSlim) {
     Write-Output "nightly（rust-src 付き）が無いので stable でビルドします。"
   }
 
