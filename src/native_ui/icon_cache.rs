@@ -92,6 +92,12 @@ fn load(f: Option<&IWICImagingFactory>, path: &str) -> Option<Pixels> {
     if lower.ends_with(".mp4") {
         return shell_thumb(path, SIIGBF_THUMBNAILONLY);
     }
+    if lower.ends_with(".exe") {
+        // exe はアイコンを直接取り出す（192px だけ等、決まった大きさを持たない exe ではシェルが小さな代わりの絵を返す）
+        if let Some(px) = exe_icon(path) {
+            return Some(px);
+        }
+    }
     if lower.ends_with(".exe") || lower.ends_with(".lnk") {
         return shell_thumb(path, SIIGBF_ICONONLY);
     }
@@ -125,6 +131,106 @@ fn load(f: Option<&IWICImagingFactory>, path: &str) -> Option<Pixels> {
         conv.CopyPixels(core::ptr::null(), nw * 4, &mut buf).ok()?;
         Some((nw, nh, buf))
     }
+}
+
+/// exe の中のいちばん大きいアイコンを MAX_SIDE 四方で取り出す（乗算済みアルファ）
+fn exe_icon(path: &str) -> Option<Pixels> {
+    use windows::Win32::Graphics::Gdi::{CreateCompatibleDC, CreateDIBSection, DeleteDC, SelectObject};
+    use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, DrawIconEx, PrivateExtractIconsW, DI_NORMAL, HICON};
+    let w: Vec<u16> = path.encode_utf16().collect();
+    if w.len() >= 260 {
+        return None;
+    }
+    let mut name = [0u16; 260];
+    name[..w.len()].copy_from_slice(&w);
+    let side = MAX_SIDE as i32;
+    unsafe {
+        let mut icons = [HICON::default()];
+        let mut id = 0u32;
+        let n = PrivateExtractIconsW(&name, 0, side, side, Some(&mut icons), Some(&mut id), 0);
+        if n == 0 || n == u32::MAX || icons[0].is_invalid() {
+            return None;
+        }
+        let icon = icons[0];
+        let mut bi = BITMAPINFO::default();
+        bi.bmiHeader = BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: side,
+            biHeight: -side,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        };
+        let dc = CreateCompatibleDC(None);
+        let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+        let out = match CreateDIBSection(Some(dc), &bi, DIB_RGB_COLORS, &mut bits, None, 0) {
+            Ok(bmp) if !bits.is_null() => {
+                let old = SelectObject(dc, HGDIOBJ(bmp.0));
+                let drawn = DrawIconEx(dc, 0, 0, icon, side, side, 0, None, DI_NORMAL).is_ok();
+                let len = (MAX_SIDE * MAX_SIDE * 4) as usize;
+                let mut buf = std::slice::from_raw_parts(bits as *const u8, len).to_vec();
+                SelectObject(dc, old);
+                let _ = DeleteObject(HGDIOBJ(bmp.0));
+                if drawn {
+                    // アルファを持たない古いアイコンは不透明にする（DrawIconEx が書いた色はそのまま乗算済み）
+                    if buf.as_chunks::<4>().0.iter().all(|p| p[3] == 0) {
+                        for p in buf.as_chunks_mut::<4>().0 {
+                            p[3] = 255;
+                        }
+                    }
+                    Some(trim_transparent(MAX_SIDE, MAX_SIDE, buf))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        let _ = DeleteDC(dc);
+        let _ = DestroyIcon(icon);
+        out
+    }
+}
+
+/// 透明な余白を切り落とす。小さいアイコンしか持たない exe は、大きな透明の画像の真ん中に
+/// 小さく描かれて返るので、そのままだとカードの枠の中で豆粒のように小さく見えていた
+fn trim_transparent(bw: u32, bh: u32, buf: Vec<u8>) -> Pixels {
+    if bw == 0 || bh == 0 {
+        return (bw, bh, buf);
+    }
+    let bg = [buf[0], buf[1], buf[2], buf[3]];
+    let (mut x0, mut y0, mut x1, mut y1) = (bw, bh, 0u32, 0u32);
+    for y in 0..bh {
+        for x in 0..bw {
+            let i = ((y * bw + x) * 4) as usize;
+            // 透明でも、四隅と同じ色の地（黒く塗られて返る場合）でもない点だけを中身とみなす
+            let differs = buf[i..i + 3].iter().zip(&bg[..3]).any(|(a, b)| a.abs_diff(*b) > 24);
+            if buf[i + 3] > 8 && (bg[3] <= 8 || differs) {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x1 <= x0 || y1 <= y0 {
+        return (bw, bh, buf);
+    }
+    // 正方形のまま切り出す（縦横比を崩さない）
+    let side = (x1 - x0).max(y1 - y0);
+    if side * 10 >= bw.min(bh) * 9 {
+        return (bw, bh, buf);
+    }
+    let cx = (x0 + x1) / 2;
+    let cy = (y0 + y1) / 2;
+    let sx = cx.saturating_sub(side / 2).min(bw - side);
+    let sy = cy.saturating_sub(side / 2).min(bh - side);
+    let mut out = Vec::with_capacity((side * side * 4) as usize);
+    for y in sy..sy + side {
+        let a = ((y * bw + sx) * 4) as usize;
+        out.extend_from_slice(&buf[a..a + (side * 4) as usize]);
+    }
+    (side, side, out)
 }
 
 /// 動画・実行ファイルのシェル画像／アイコンを取得（乗算済みアルファへ変換）
@@ -171,6 +277,9 @@ fn shell_thumb(path: &str, mode_flag: windows::Win32::UI::Shell::SIIGBF) -> Opti
                     p[3] = 255;
                 }
             }
+            if mode_flag == SIIGBF_ICONONLY {
+                return Some(trim_transparent(bw, bh, buf));
+            }
             Some((bw, bh, buf))
         })();
         let _ = DeleteObject(HGDIOBJ(hbm.0));
@@ -181,4 +290,44 @@ fn shell_thumb(path: &str, mode_flag: windows::Win32::UI::Shell::SIIGBF) -> Opti
 #[allow(dead_code)]
 fn _iface(x: &IShellItemImageFactory) -> bool {
     x.cast::<IShellItemImageFactory>().is_ok()
+}
+
+#[cfg(test)]
+mod trim_tests {
+    use super::trim_transparent;
+
+    #[test]
+    fn small_icon_in_big_transparent_image_is_cut_out() {
+        let (w, h) = (256u32, 256u32);
+        let mut buf = vec![0u8; (w * h * 4) as usize];
+        for y in 112..144 {
+            for x in 112..144 {
+                buf[((y * w + x) * 4 + 3) as usize] = 255;
+            }
+        }
+        let (nw, nh, out) = trim_transparent(w, h, buf);
+        assert_eq!((nw, nh), (32, 32));
+        assert!(out.chunks(4).all(|p| p[3] == 255));
+    }
+
+    #[test]
+    fn small_icon_on_opaque_black_is_cut_out() {
+        let (w, h) = (256u32, 256u32);
+        let mut buf: Vec<u8> = [0u8, 0, 0, 255].repeat((w * h) as usize);
+        for y in 120..136 {
+            for x in 100..140 {
+                let i = ((y * w + x) * 4) as usize;
+                buf[i..i + 3].copy_from_slice(&[200, 100, 50]);
+            }
+        }
+        let (nw, nh, _) = trim_transparent(w, h, buf);
+        assert_eq!((nw, nh), (40, 40));
+    }
+
+    #[test]
+    fn full_size_icon_is_kept() {
+        let (w, h) = (64u32, 64u32);
+        let buf = vec![255u8; (w * h * 4) as usize];
+        assert_eq!(trim_transparent(w, h, buf).0, 64);
+    }
 }

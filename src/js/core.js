@@ -225,6 +225,15 @@
     ) {
       return "offset";
     }
+    // 設定やカタログの寸法より実際のゲームが小さく、縦横比が同じとき（例：1280x720 の設定で中身は 1136x640）は実測を使う
+    if (
+      iw <= cfg.game_w + 16 &&
+      ih <= cfg.game_h + 16 &&
+      iw >= cfg.game_w * 0.5 &&
+      Math.abs(aspect - cfg.game_w / cfg.game_h) <= 0.06
+    ) {
+      return "full";
+    }
     if (iw > cfg.game_w + 24 || ih > cfg.game_h + 24) {
       return "full";
     }
@@ -811,7 +820,7 @@ ${frameCss}`;
 
   let lastFpsReportMs = 0;
   let lastAudioLevelMs = 0;
-  window.addEventListener("message", (ev) => {
+  window.__dfpMsgHub((ev) => {
     if (!isDmmGamePage) return;
     const d = ev && ev.data;
     if (!d || typeof d !== "object") return;
@@ -841,10 +850,12 @@ ${frameCss}`;
     if (typeof b.w !== "number" || typeof b.h !== "number") return;
     const nw = Math.round(b.w);
     const nh = Math.round(b.h);
-    const nox = Math.max(0, Math.round(b.ox || 0));
-    const noy = Math.max(0, Math.round(b.oy || 0));
     const ncx = b.cx ? 1 : 0;
     if (nw < 640 || nh < 400 || nw > 2560 || nh > 1440) return;
+    // 真ん中寄せ（cx）でも、枠の幅を DMM が固定しているときは枠が縮まないので、実際の位置（rox）を使う
+    const useRox = ncx && typeof b.rox === "number" && (target ? dmmFixedW >= 320 : false);
+    const nox = Math.max(0, Math.round(useRox ? b.rox : (b.ox || 0)));
+    const noy = Math.max(0, Math.round(b.oy || 0));
     if (target && dmmFixedW >= 320) {
       if (nox + nw > dmmFixedW + 260) return;
     }

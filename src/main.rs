@@ -7459,7 +7459,8 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         Some("stats_open") => {
-                            native_host::launcher_stats(play_stats.view());
+                            let now_names: std::collections::BTreeMap<String, String> = games.iter().map(|g| (g.key(), g.name.clone())).collect();
+                            native_host::launcher_stats(play_stats.view(&watch::now_local().0, &now_names));
                         }
                         Some("open_url") => {
                             winutil::open_https(v["url"].as_str().unwrap_or(""));

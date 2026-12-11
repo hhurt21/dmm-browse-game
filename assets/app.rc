@@ -3,8 +3,8 @@ APP_ICON ICON "icon.ico"
 1 24 "app.manifest"
 
 1 VERSIONINFO
-FILEVERSION     0,1,3,0
-PRODUCTVERSION  0,1,3,0
+FILEVERSION     0,1,4,0
+PRODUCTVERSION  0,1,4,0
 FILEFLAGSMASK   0x3fL
 FILEFLAGS       0x0L
 FILEOS          0x40004L
@@ -17,12 +17,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "hhurt21"
             VALUE "FileDescription",  "PlayCockpit"
-            VALUE "FileVersion",      "0.1.3.0"
+            VALUE "FileVersion",      "0.1.4.0"
             VALUE "InternalName",     "play-cockpit"
             VALUE "LegalCopyright",   "Copyright (c) 2026 hhurt21"
             VALUE "OriginalFilename", "play-cockpit.exe"
             VALUE "ProductName",      "PlayCockpit"
-            VALUE "ProductVersion",   "0.1.3.0"
+            VALUE "ProductVersion",   "0.1.4.0"
         END
     END
     BLOCK "VarFileInfo"

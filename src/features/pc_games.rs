@@ -311,7 +311,7 @@ impl Default for PcStore {
 impl PcStore {
     pub fn load(dir: &Path) -> Self {
         let path = dir.join("pc_games.json");
-        let parsed = fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok());
+        let parsed = crate::config::read_json(&path);
         let mut store = if let Some(v) = parsed {
             let games = v["games"]
                 .as_array()

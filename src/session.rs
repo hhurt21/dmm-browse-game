@@ -21,7 +21,7 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
     DevToolsProtocolEventReceivedEventHandler, NavigationStartingEventHandler,
-    ProcessFailedEventHandler, WebResourceRequestedEventHandler,
+    ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PWSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_MENU};
@@ -651,6 +651,27 @@ pub fn attach_webview2(
     let controller = webview.controller();
     let core = unsafe { controller.CoreWebView2().ok()? };
 
+    // JS からの連絡は WebView2 の連絡口（chrome.webview）で直接受ける。
+    // wry の with_ipc_handler は全フレームに消せない window.ipc を置くため、同じ名前を使うゲーム
+    // （例：御城プロジェクト:RE）が起動の最初に SyntaxError で止まっていた
+    {
+        let msg_proxy = proxy.clone();
+        let msg_handler = WebMessageReceivedEventHandler::create(Box::new(move |_, args| {
+            if let Some(args) = args {
+                let mut text = PWSTR::null();
+                if unsafe { args.TryGetWebMessageAsString(&mut text) }.is_ok() {
+                    let body = take_pwstr(text);
+                    let _ = msg_proxy.send_event(UserEvent::Ipc { from: wv_id, body });
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0i64;
+        unsafe {
+            let _ = core.add_WebMessageReceived(&msg_handler, &mut token);
+        }
+    }
+
     let key_proxy = proxy.clone();
     let df_clone = disabled_fkeys.clone();
     let key_handler = AcceleratorKeyPressedEventHandler::create(Box::new(move |_, args| {
@@ -946,7 +967,6 @@ pub fn spawn_session_webview(
     host.show_active(phys.width, phys.height);
 
     let init_js = build_init_script(settings, entry.as_ref(), false, bar_h, game_only_js);
-    let ipc_proxy = proxy.clone();
     let wv_id = WebViewId::Session(sid);
     let builder = if let Some(env) = shared_env.as_ref() {
         WebViewBuilder::new().with_environment(env.clone())
@@ -967,9 +987,6 @@ pub fn spawn_session_webview(
             }
         })
         .with_html("<!doctype html><html><body style='margin:0;background:#000'></body></html>")
-        .with_ipc_handler(move |req| {
-            let _ = ipc_proxy.send_event(UserEvent::Ipc { from: wv_id, body: req.body().clone() });
-        })
         .build_as_child(&host)?;
 
     let mut audio_root: Option<u32> = None;

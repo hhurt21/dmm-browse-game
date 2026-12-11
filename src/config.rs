@@ -90,6 +90,25 @@ pub fn aspect_label(gw: u32, gh: u32) -> &'static str {
     }
 }
 
+/// 設定の JSON を読む。先頭の BOM（メモ帳で保存すると付く）は外す。
+/// 読めないときは「<名前>.broken-<時刻>」に写してから None を返す（空として起動して次の保存で中身が消えないように）
+pub fn read_json(path: &Path) -> Option<Value> {
+    let bytes = fs::read(path).ok()?;
+    let body = bytes.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(&bytes);
+    if body.iter().all(|b| b.is_ascii_whitespace()) {
+        return None;
+    }
+    match serde_json::from_slice::<Value>(body) {
+        Ok(v) => Some(v),
+        Err(_) => {
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let _ = fs::copy(path, path.with_file_name(format!("{name}.broken-{stamp}")));
+            None
+        }
+    }
+}
+
 /// 設定ファイル・タイマー等の破損を防ぐためのアトミック保存
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> bool {
     if let Some(parent) = path.parent() {
@@ -405,14 +424,17 @@ impl GameEntry {
 pub fn known_game_metrics(id: &str) -> (u32, u32, i32) {
     match id {
         "aigis" | "aigisc" => (960, 640, 5),
+        // 実測（2026-12-11）：神姫PROJECT R は 960x640、エンジェリックリンク R は 1136x640
+        "kamipror" => (960, 640, 0),
+        "angelicr" => (1136, 640, 0),
         "kancolle" => (1200, 720, 0),
-        "flower" | "flower-x" | "tohken" | "bungo" | "kamipro" | "kamipror" | "taimanin_rpg" | "taimanin_rpgx"
+        "flower" | "flower-x" | "tohken" | "bungo" | "kamipro" | "taimanin_rpg" | "taimanin_rpgx"
         | "MistTrainGirls" | "MistTrainGirlsX" => {
             (1136, 640, 0)
         }
         "oshirore" | "monmusutd" | "monmusutdx" | "ayarabu"
         | "ayarabux" | "twinklestarknights" | "twinklestarknightsx" | "legeclo" | "girlscreation"
-        | "girlscreationr" | "sweethomemaid" | "sweethomemaid_r" | "angelic" | "angelicr"
+        | "girlscreationr" | "sweethomemaid" | "sweethomemaid_r" | "angelic"
         | "muvluv_gg_879524" | "muvluv_ggx_538269" | "escalationheroines" | "minashigo_x" | "deeponer" => {
             (1280, 720, 0)
         }
@@ -925,10 +947,8 @@ pub fn parse_game_input(raw: &str, default_host: &str) -> Option<(&'static str, 
 
 pub fn load_games(dir: &Path) -> Vec<GameEntry> {
     let p = dir.join("games.json");
-    if let Ok(text) = fs::read_to_string(&p) {
-        if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&text) {
-            return arr.iter().filter_map(GameEntry::from_json).collect();
-        }
+    if let Some(Value::Array(arr)) = read_json(&p) {
+        return arr.iter().filter_map(GameEntry::from_json).collect();
     }
     Vec::new()
 }
@@ -978,10 +998,7 @@ impl GameGroup {
 
 pub fn load_groups(dir: &Path) -> Vec<GameGroup> {
     let p = dir.join("groups.json");
-    let Ok(text) = fs::read_to_string(&p) else {
-        return Vec::new();
-    };
-    let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&text) else {
+    let Some(Value::Array(arr)) = read_json(&p) else {
         return Vec::new();
     };
     arr.iter().filter_map(GameGroup::from_json).collect()
@@ -1281,10 +1298,7 @@ impl Default for Settings {
 impl Settings {
     pub fn load(dir: &Path) -> Self {
         let mut s = Settings::default();
-        let Ok(text) = fs::read_to_string(dir.join("settings.json")) else {
-            return s;
-        };
-        let Ok(v) = serde_json::from_str::<Value>(&text) else {
+        let Some(v) = read_json(&dir.join("settings.json")) else {
             return s;
         };
         let loaded_ver = v["settings_ver"].as_u64().unwrap_or(0) as u32;
@@ -2119,5 +2133,24 @@ mod tests {
         assert!(!loaded.show_loading_gauge);
         assert_eq!(loaded.loading_hud_pos, Some([120, 80]));
         let _ = fs::remove_dir_all(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod read_json_tests {
+    use super::read_json;
+
+    #[test]
+    fn bom_is_ignored_and_broken_file_is_kept() {
+        let dir = std::env::temp_dir().join(format!("rj_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let p = dir.join("games.json");
+        std::fs::write(&p, b"\xEF\xBB\xBF[{\"id\":\"a\"}]").unwrap();
+        assert_eq!(read_json(&p).unwrap()[0]["id"], "a");
+        std::fs::write(&p, b"[{oops").unwrap();
+        assert!(read_json(&p).is_none());
+        let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("games.json.broken-"));
+        assert!(kept);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

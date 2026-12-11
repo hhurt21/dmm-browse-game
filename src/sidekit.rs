@@ -548,7 +548,7 @@ fn csv(s: &str) -> String {
 
 impl KitData {
     pub fn load(dir: &Path) -> Self {
-        let v: Value = std::fs::read_to_string(dir.join("sidekit.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let v: Value = crate::config::read_json(&dir.join("sidekit.json")).unwrap_or(Value::Null);
         let arr = |k: &str| v[k].as_array().cloned().unwrap_or_default();
         let checks: Vec<Check> = arr("checks").iter().filter_map(Check::from_json).collect();
         let stamina = arr("stamina")

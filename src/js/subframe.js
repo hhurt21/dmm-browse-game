@@ -1,8 +1,34 @@
 // DMM / FANZA ブラウザゲーム汎用プレイヤー用スクリプト（1/4: サブフレーム広告除去＆座標検出）
+// アプリ同士の合図（__dfp で始まるキーのオブジェクト）はここで受けて、ゲームの message 受け取りには流さない。
+// ゲームは受け取った message を JSON.parse するので、オブジェクトを渡すと "[object Object] is not valid JSON" で例外になっていた
+(() => {
+  if (window.__dfpMsgHub) return;
+  const hs = [];
+  Object.defineProperty(window, "__dfpMsgHub", { value: (h) => { hs.push(h); }, configurable: false });
+  window.addEventListener(
+    "message",
+    (ev) => {
+      const d = ev && ev.data;
+      if (!d || typeof d !== "object" || Array.isArray(d)) return;
+      let ours = false;
+      try {
+        for (const k of Object.keys(d)) {
+          if (k.startsWith("__dfp")) { ours = true; break; }
+        }
+      } catch (e) {}
+      if (!ours) return;
+      ev.stopImmediatePropagation();
+      for (const h of hs) {
+        try { h(ev); } catch (e) {}
+      }
+    },
+    true
+  );
+})();
 (() => {
   const send = (o) => {
     try {
-      window.ipc.postMessage(JSON.stringify(o));
+      window.chrome.webview.postMessage(JSON.stringify(o));
     } catch (e) {}
   };
 
@@ -363,7 +389,7 @@
       }, { passive: true });
     }
 
-    window.addEventListener("message", (ev) => {
+    window.__dfpMsgHub((ev) => {
       const d = ev && ev.data;
       if (!d || typeof d !== "object") return;
       if (typeof d.__dfpKeepActive === "boolean") {
@@ -414,6 +440,7 @@
       if (window.parent && window.parent.parent === window.top) {
         let lastChildSig = "";
         let lastChildBounds = null;
+        const childRelayed = new Map();
         let pendingChildSig = "";
         let pendingChildTimer = null;
         let childLean = true;
@@ -465,6 +492,22 @@
               best = r;
             }
           }
+          if (!best) {
+            // 自分の中に canvas が無いときは、さらに奥の iframe から届いた位置を使う（入れ子の深いゲーム）
+            for (const [win, v] of childRelayed) {
+              if (!v.el.isConnected) { childRelayed.delete(win); continue; }
+              const fr = v.el.getBoundingClientRect();
+              const w = Math.round(v.b.w);
+              const h2 = Math.round(v.b.h);
+              if (w < 480 || h2 < 320) continue;
+              const asp = w / h2;
+              if (asp < 1.0 || asp > 2.6) continue;
+              if (w * h2 > bestArea) {
+                bestArea = w * h2;
+                best = { left: fr.left + v.b.ox, top: fr.top + v.b.oy, width: w, height: h2 };
+              }
+            }
+          }
           if (!best) return;
           const w = Math.round(best.width);
           const h2 = Math.round(best.height);
@@ -505,13 +548,21 @@
           }
           commitChildBounds(w, h2, ox, oy, cx);
         };
-        window.addEventListener("message", (ev) => {
+        window.__dfpMsgHub((ev) => {
           const d = ev && ev.data;
           if (d && typeof d === "object" && typeof d.__dfpLean === "boolean") {
             if (d.__dfpLean === childLean) return;
             childLean = d.__dfpLean;
             syncChildNoScroll();
             if (childLean) sendChildCanvasBounds(true);
+          } else if (d && typeof d === "object" && d.__dfpChildBounds && typeof d.__dfpChildBounds.w === "number") {
+            for (const f of document.getElementsByTagName("iframe")) {
+              if (f.contentWindow === ev.source) {
+                childRelayed.set(ev.source, { el: f, b: d.__dfpChildBounds });
+                sendChildCanvasBounds(false);
+                break;
+              }
+            }
           }
         });
         let childResizeTimer = null;
@@ -589,6 +640,76 @@
         } else {
           startChildReport();
         }
+      } else if (window.parent) {
+        // 3階層目より深いフレーム：ゲームの見た目には一切触らず、大きな canvas の位置だけを親へ伝える。
+        // 初めて見るゲームで、ゲーム本体がさらに奥の iframe に入っていても位置を合わせるため
+        const deepRelayed = new Map();
+        let deepSig = "";
+        const deepReport = () => {
+          let best = null;
+          let bestArea = 0;
+          const take = (l, t, w0, h0) => {
+            const w = Math.round(w0);
+            const h2 = Math.round(h0);
+            if (w < 480 || h2 < 320) return;
+            const asp = w / h2;
+            if (asp < 1.0 || asp > 2.6) return;
+            if (w * h2 > bestArea) {
+              bestArea = w * h2;
+              best = { l, t, w, h: h2 };
+            }
+          };
+          for (const c of document.getElementsByTagName("canvas")) {
+            const r = c.getBoundingClientRect();
+            take(r.left, r.top, r.width, r.height);
+          }
+          if (!best) {
+            for (const [win, v] of deepRelayed) {
+              if (!v.el.isConnected) { deepRelayed.delete(win); continue; }
+              const r = v.el.getBoundingClientRect();
+              take(r.left + v.b.ox, r.top + v.b.oy, v.b.w, v.b.h);
+            }
+          }
+          if (!best) return;
+          const ox = Math.max(0, Math.round(best.l + (window.scrollX || 0)));
+          const oy = Math.max(0, Math.round(best.t + (window.scrollY || 0)));
+          const sig = `${best.w}x${best.h}+${ox},${oy}`;
+          if (sig === deepSig) return;
+          deepSig = sig;
+          try {
+            window.parent.postMessage({ __dfpChildBounds: { w: best.w, h: best.h, ox, oy, cx: 0 } }, "*");
+          } catch (e) {}
+        };
+        window.__dfpMsgHub((ev) => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== "object" || !d.__dfpChildBounds || typeof d.__dfpChildBounds.w !== "number") return;
+          for (const f of document.getElementsByTagName("iframe")) {
+            if (f.contentWindow === ev.source) {
+              deepRelayed.set(ev.source, { el: f, b: d.__dfpChildBounds });
+              deepReport();
+              break;
+            }
+          }
+        });
+        const startDeep = () => {
+          deepReport();
+          let resizeTimer = null;
+          window.addEventListener("resize", () => {
+            if (resizeTimer) clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => { resizeTimer = null; deepReport(); }, 250);
+          });
+          let ticks = 0;
+          const iv = setInterval(() => {
+            if (!document.hidden) deepReport();
+            ticks += 1;
+            if (ticks >= 30) {
+              clearInterval(iv);
+              setInterval(() => { if (!document.hidden) deepReport(); }, 10000);
+            }
+          }, 1000);
+        };
+        if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", startDeep);
+        else startDeep();
       }
       return;
     }
@@ -671,7 +792,9 @@
         if (w < 480 || h2 < 320) return;
         const aspect = w / h2;
         if (aspect < minAspect || aspect > 2.6) return;
-        cands.push({ el, r, score: w * h2 * bonus });
+        // 縦に長い・ほぼ正方形の枠はゲームの下のお知らせ欄であることが多い（例：スイートホームメイド R の info_frame 1310x1222）
+        const shapeBonus = el.tagName === "IFRAME" && aspect < 1.2 ? 0.5 : 1;
+        cands.push({ el, r, score: w * h2 * bonus * shapeBonus });
       };
       for (const c of document.getElementsByTagName("canvas")) consider(c, 1.15, 1.0);
       for (const f of document.getElementsByTagName("iframe")) {
@@ -701,6 +824,14 @@
       const sig = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`;
       if (SAFE_GAME_RE.test(sig) && !AD_HINT_RE.test(sig)) return false;
       if (el.querySelector && el.querySelector("canvas, button, input, textarea, select")) return false;
+      // 広告でない iframe を含む部分は、まだ大きさ 0 のゲーム本体かもしれない（例：フラワーナイトガール X の center_iframe）
+      if (tag !== "IFRAME" && el.querySelector) {
+        for (const f of el.getElementsByTagName("iframe")) {
+          const fs = f.getAttribute("src") || "";
+          // src がまだ無い（後で入る）ものも含める
+          if (!fs || (!AD_URL_RE.test(fs) && !BELOW_GAME_URL_RE.test(fs))) return false;
+        }
+      }
 
       if (tag === "IFRAME") {
         const src = el.getAttribute("src") || "";
@@ -749,6 +880,9 @@
       let ox = Math.max(0, Math.round(r.left + (window.scrollX || 0)));
       let oy = Math.max(0, Math.round(r.top + (window.scrollY || 0)));
       let cx = 0;
+      // rox は実際に測った横の位置。cx（真ん中寄せ）のときも捨てずに送る。
+      // 枠の幅を DMM が固定しているゲーム（例：オトギフロンティア R）は、枠が縮まず真ん中寄せの位置のままになるため
+      let rox = ox;
       if (
         mainEl.tagName === "IFRAME" &&
         childBounds &&
@@ -758,18 +892,19 @@
       ) {
         if (childBounds.w <= 2560 && childBounds.h <= 1440) {
           cx = childBounds.cx ? 1 : 0;
+          rox = ox + Math.max(0, childBounds.ox);
           ox += cx ? 0 : childBounds.ox;
           oy += childBounds.oy;
           w = childBounds.w;
           h2 = childBounds.h;
         }
       }
-      const sig = `${w}x${h2}+${ox},${oy}:${cx}`;
+      const sig = `${w}x${h2}+${ox},${oy}:${cx}:${rox}`;
       if (sig === lastSentSig) return;
       lastSentSig = sig;
       const msg =
         window.parent === window.top
-          ? { __dfpInnerBounds: { w, h: h2, ox, oy, cx } }
+          ? { __dfpInnerBounds: { w, h: h2, ox, oy, cx, rox } }
           : { __dfpChildBounds: { w, h: h2, ox, oy, cx } };
       try { window.parent.postMessage(msg, "*"); } catch (e) {}
     };
@@ -779,6 +914,18 @@
       if (!subLean) {
         clearSubCleanup();
         return;
+      }
+      // 隠した後でゲーム本体（canvas や広告でない iframe）が中に入ったものは隠すのをやめる
+      for (const el of document.querySelectorAll("[data-dfp-ad-hide]")) {
+        if (el.tagName === "IFRAME" || !el.querySelector) continue;
+        let holdsGame = !!el.querySelector("canvas");
+        if (!holdsGame) {
+          for (const f of el.getElementsByTagName("iframe")) {
+            const fs = f.getAttribute("src") || "";
+            if (fs && !AD_URL_RE.test(fs) && !BELOW_GAME_URL_RE.test(fs)) { holdsGame = true; break; }
+          }
+        }
+        if (holdsGame) el.removeAttribute("data-dfp-ad-hide");
       }
       const mainEl = findMainGameEl();
       mainElRef = mainEl;
@@ -830,7 +977,7 @@
           if (isTopThinStrip) {
             const tag2 = sib.tagName;
             if (tag2 === "CANVAS" || tag2 === "BUTTON" || tag2 === "INPUT" || tag2 === "TEXTAREA" || tag2 === "SELECT") continue;
-            if (sib.querySelector && sib.querySelector("canvas, button, input, textarea, select")) continue;
+            if (sib.querySelector && sib.querySelector("canvas, button, input, textarea, select, iframe")) continue;
           }
           const isLeft = !isBackFrame && sr.right <= mRect.left + 3;
           const mode = !isLeft || sib.tagName === "IFRAME" || sib.tagName === "INS" ? "none" : "vis";
@@ -887,7 +1034,7 @@
       reportBounds(mainEl);
     };
 
-    window.addEventListener("message", (ev) => {
+    window.__dfpMsgHub((ev) => {
       const d = ev && ev.data;
       if (!d || typeof d !== "object") return;
       if (typeof d.__dfpLean === "boolean") {
@@ -897,6 +1044,7 @@
         if (subLean) runSubClean();
         else clearSubCleanup();
       } else if (d.__dfpChildBounds && typeof d.__dfpChildBounds.w === "number") {
+        if (mainElRef && mainElRef.tagName === "IFRAME" && ev.source !== mainElRef.contentWindow) return;
         const nb = d.__dfpChildBounds;
         const prev = childBounds;
         if (

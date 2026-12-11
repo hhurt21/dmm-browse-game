@@ -1,6 +1,6 @@
 [package]
 name = "play-cockpit"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 license = "MIT"
 description = "Native Windows launcher & multi-view cockpit for PC games and browser games with D3D11 GPU upscaling and MP4 recording"

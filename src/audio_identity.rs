@@ -382,7 +382,11 @@ impl Worker {
 }
 
 fn short(id: &str) -> &str {
-    &id[id.len().saturating_sub(12)..]
+    let mut i = id.len().saturating_sub(12);
+    while !id.is_char_boundary(i) {
+        i += 1;
+    }
+    &id[i..]
 }
 
 /// 違っているものだけ書き換える。何か書き換えたら true

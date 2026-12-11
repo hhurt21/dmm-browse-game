@@ -500,7 +500,7 @@ impl Launcher {
             ui.text(Rect::new(x, y, w, 24.0), "読み込み中…", theme::FS, theme::SUB, false, 0);
             return y + 30.0;
         }
-        let hm = |s: u64| if s >= 3600 { format!("{}時間{:02}分", s / 3600, (s % 3600) / 60) } else { format!("{}分", s / 60) };
+        let hm = |s: u64| if s >= 3600 { format!("{}時間{:02}分", s / 3600, (s % 3600) / 60) } else if s < 60 { "1分未満".to_string() } else { format!("{}分", s / 60) };
         let bar_c = theme::hex(0x3B82F6);
         // 直近 7 日のゲーム別（横棒）
         ui.text(Rect::new(x, y, w, 24.0), "直近 7 日のプレイ時間（ゲーム別）", theme::FS_MID, theme::TEXT, true, 0);
@@ -686,7 +686,12 @@ impl Launcher {
         }
         let pt = g["play_secs_total"].as_u64().unwrap_or(0);
         if pt > 0 {
-            let today = g["play_secs_today"].as_u64().unwrap_or(0);
+            // 最後に遊んだ日が今日でなければ「今日」は 0（前の日の時間がそのまま出ていた）
+            let today = if g["play_today_date"].as_str().is_some_and(|d| d != crate::watch::now_local().0) {
+                0
+            } else {
+                g["play_secs_today"].as_u64().unwrap_or(0)
+            };
             let t = format!("⏱ 累計 {}{}", fmt_playtime(pt), if today > 0 { format!(" / 今日 {}", fmt_playtime(today)) } else { String::new() });
             badges.push((t.clone(), sub, theme::SUB, t));
         }
