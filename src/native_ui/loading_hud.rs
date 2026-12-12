@@ -6,7 +6,6 @@
 use std::any::Any;
 use std::time::Instant;
 
-use serde_json::json;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 

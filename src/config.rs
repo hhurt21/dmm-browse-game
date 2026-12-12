@@ -1,9 +1,11 @@
 //! ゲーム一覧（games.json）・ゲーム別解像度/画質/アイコン管理・プレイヤー設定（settings.json）・検索カタログ。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 pub const HOST_DMM: &str = "play.games.dmm.com";
 pub const HOST_FANZA: &str = "play.games.dmm.co.jp";
@@ -1034,7 +1036,7 @@ pub fn list_profiles(dir: &Path) -> Vec<String> {
         .filter(|e| e.metadata().map(|m| m.is_dir()).unwrap_or(false))
         .filter_map(|e| sanitize_profile_name(&e.file_name().to_string_lossy()))
         .collect();
-    out.sort();
+    out.ssort();
     out.dedup();
     out
 }
@@ -1134,6 +1136,8 @@ pub struct Settings {
     pub win_maximized: bool,
     // ツール・Discord・トレイ・全体管理ビュー・操作
     pub minimize_to_tray: bool,
+    /// 表示の言語（"auto" は Windows に合わせる / "ja" / "en"）
+    pub lang: String,
     /// v1.4.0（F-07）いつもタスクトレイにアイコンを出す（左クリックで音量ミキサー）
     pub tray_always: bool,
     pub shot_to_clipboard: bool,
@@ -1253,6 +1257,7 @@ impl Default for Settings {
             win_h: None,
             win_maximized: false,
             minimize_to_tray: false,
+            lang: "auto".into(),
             tray_always: false,
             shot_to_clipboard: true,
             shot_by_game: true,
@@ -1401,6 +1406,7 @@ impl Settings {
         if let Some(n) = v["win_h"].as_u64() { s.win_h = Some(n as u32); }
         if let Some(b) = v["win_maximized"].as_bool() { s.win_maximized = b; }
         if let Some(b) = v["minimize_to_tray"].as_bool() { s.minimize_to_tray = b; }
+        if let Some(x) = v["lang"].as_str() { s.lang = x.to_string(); }
         if let Some(b) = v["tray_always"].as_bool() { s.tray_always = b; }
         if let Some(b) = v["shot_to_clipboard"].as_bool() { s.shot_to_clipboard = b; }
         if let Some(b) = v["shot_by_game"].as_bool() { s.shot_by_game = b; }
@@ -1551,6 +1557,7 @@ impl Settings {
         m.insert("win_h".into(), json!(self.win_h));
         m.insert("win_maximized".into(), json!(self.win_maximized));
         m.insert("minimize_to_tray".into(), json!(self.minimize_to_tray));
+        m.insert("lang".into(), json!(self.lang));
         m.insert("tray_always".into(), json!(self.tray_always));
         m.insert("shot_to_clipboard".into(), json!(self.shot_to_clipboard));
         m.insert("shot_by_game".into(), json!(self.shot_by_game));

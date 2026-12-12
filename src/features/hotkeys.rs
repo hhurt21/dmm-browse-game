@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub const MOD_CTRL: u8 = 1;
 pub const MOD_SHIFT: u8 = 2;

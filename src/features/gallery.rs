@@ -5,10 +5,12 @@
 //! 保存フォルダを読み取り専用の仮想ホストとして見せる（ファイルをコピーしない）。
 //! 切り出し（無劣化）・Discord 向け 10 MB 圧縮は外部の ffmpeg.exe を使う（録画設定で見つけたもの）。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tao::event_loop::EventLoopProxy;
 
 use super::FeatureEvent;
@@ -96,7 +98,7 @@ pub fn list_with_favs(dirs: &[MediaDir], limit: usize, app_dir: Option<&Path>) -
             ));
         }
     }
-    items.sort_by_key(|a| std::cmp::Reverse(a.0));
+    items.ssort_by_key(|a| std::cmp::Reverse(a.0));
     Value::Array(items.into_iter().take(limit).map(|(_, v)| v).collect())
 }
 

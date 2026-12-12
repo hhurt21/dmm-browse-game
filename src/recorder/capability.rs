@@ -2,7 +2,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, MFStartup, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264, MFT_CATEGORY_VIDEO_ENCODER,

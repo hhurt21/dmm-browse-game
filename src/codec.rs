@@ -69,6 +69,23 @@ pub const ASSET_BGRA_TO_NV12_HLSL: usize = 3;
 pub const ASSET_SHADER_PRELUDE_HLSL: usize = 4;
 pub const ASSET_PRESET_CATALOG_TSV: usize = 5;
 pub const ASSET_BLOCKED_PATTERNS_TXT: usize = 6;
+/// 改善案：F9 の検索の索引（build.rs の f9_index）
+pub const ASSET_F9_INDEX: usize = 7;
+/// 改善案：更新したあとに出す変更点（src/whats_new.txt）
+pub const ASSET_WHATS_NEW: usize = 8;
+/// 英語の画面の表（src/i18n_en.txt）
+pub const ASSET_I18N_EN: usize = 9;
+
+/// その版の変更点（無ければ空）
+pub fn whats_new(ver: &str) -> Vec<String> {
+    asset_str(ASSET_WHATS_NEW)
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(v, _)| v.trim() == ver)
+        .map(|(_, t)| t.trim().to_string())
+        .take(8)
+        .collect()
+}
 
 const ASSETS_PACK_LZMS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/assets_pack.lzms"));
 

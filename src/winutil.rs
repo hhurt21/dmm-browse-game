@@ -10,7 +10,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use windows::core::{w, Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, GlobalFree, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -1001,6 +1001,37 @@ pub enum TrayAction {
     ToggleMute,
     ToggleClickThrough,
     Exit,
+    /// トレイのメニューから i 番目のゲームを起動する（set_tray_games の順）
+    Play(usize),
+}
+
+/// トレイのメニューに並べるゲーム（表示名, ID, ホスト）。最大 TRAY_GAMES_MAX 本
+static TRAY_GAMES: std::sync::Mutex<Vec<(String, String, String)>> = std::sync::Mutex::new(Vec::new());
+pub const TRAY_GAMES_MAX: usize = 8;
+const CMD_GAME_BASE: usize = 1100;
+
+/// 改善案：前面の窓のプロセス ID（無ければ 0）
+pub fn foreground_pid() -> u32 {
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+    let mut pid = 0u32;
+    unsafe {
+        let fg = GetForegroundWindow();
+        if !fg.is_invalid() {
+            GetWindowThreadProcessId(fg, Some(&mut pid));
+        }
+    }
+    pid
+}
+
+pub fn set_tray_games(list: Vec<(String, String, String)>) {
+    if let Ok(mut g) = TRAY_GAMES.lock() {
+        *g = list.into_iter().take(TRAY_GAMES_MAX).collect();
+    }
+}
+
+/// i 番目のゲーム（ID, ホスト）
+pub fn tray_game(i: usize) -> Option<(String, String)> {
+    TRAY_GAMES.lock().ok()?.get(i).map(|(_, id, host)| (id.clone(), host.clone()))
 }
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -1228,11 +1259,25 @@ unsafe extern "system" fn tray_wnd_proc(
                 }
             } else if ev == WM_RBUTTONUP {
                 if let Ok(menu) = CreatePopupMenu() {
-                    let _ = AppendMenuW(menu, MF_STRING, CMD_SHOW, PCWSTR(w!("表示する").as_ptr()));
-                    let _ = AppendMenuW(menu, MF_STRING, CMD_LAUNCHER, PCWSTR(w!("ランチャーへ戻る").as_ptr()));
-                    let _ = AppendMenuW(menu, MF_STRING, CMD_MUTE, PCWSTR(w!("ミュート切替").as_ptr()));
-                    let _ = AppendMenuW(menu, MF_STRING, CMD_PASSTHROUGH, PCWSTR(w!("クリック透過切替 (Ctrl+Shift+T)").as_ptr()));
-                    let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT, PCWSTR(w!("終了").as_ptr()));
+                    // お気に入り・最近のゲームをそのまま起動できるように上に並べる
+                    let games = TRAY_GAMES.lock().map(|g| g.clone()).unwrap_or_default();
+                    for (i, (name, _, _)) in games.iter().enumerate() {
+                        let label: Vec<u16> = format!("▶ {name}").encode_utf16().chain(Some(0)).collect();
+                        let _ = AppendMenuW(menu, MF_STRING, CMD_GAME_BASE + i, PCWSTR(label.as_ptr()));
+                    }
+                    if !games.is_empty() {
+                        let _ = AppendMenuW(menu, windows::Win32::UI::WindowsAndMessaging::MF_SEPARATOR, 0, PCWSTR::null());
+                    }
+                    for (cmd, label) in [
+                        (CMD_SHOW, "表示する"),
+                        (CMD_LAUNCHER, "ランチャーへ戻る"),
+                        (CMD_MUTE, "ミュート切替"),
+                        (CMD_PASSTHROUGH, "クリック透過切替 (Ctrl+Shift+T)"),
+                        (CMD_EXIT, "終了"),
+                    ] {
+                        let l: Vec<u16> = crate::i18n::tr(label).encode_utf16().chain(Some(0)).collect();
+                        let _ = AppendMenuW(menu, MF_STRING, cmd, PCWSTR(l.as_ptr()));
+                    }
                     let mut pt = POINT::default();
                     let _ = GetCursorPos(&mut pt);
                     let _ = SetForegroundWindow(hwnd);
@@ -1251,6 +1296,7 @@ unsafe extern "system" fn tray_wnd_proc(
                     CMD_MUTE => cb(TrayAction::ToggleMute),
                     CMD_PASSTHROUGH => cb(TrayAction::ToggleClickThrough),
                     CMD_EXIT => cb(TrayAction::Exit),
+                    c if (CMD_GAME_BASE..CMD_GAME_BASE + TRAY_GAMES_MAX).contains(&c) => cb(TrayAction::Play(c - CMD_GAME_BASE)),
                     _ => {}
                 }
             }

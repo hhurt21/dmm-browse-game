@@ -1,7 +1,7 @@
 //! v1.4.0（B-02）画質プリセット：画質の一式（超解像・シャープ・フィルタ・整数倍・色味・バンディング除去・外部シェーダー 3 枠）に
 //! 名前を付けて保存し、ワンクリックで当てる。JSON で書き出し・読み込みして人と共有できる（個人の情報は入らない）。
 
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 pub const MAX_PRESETS: usize = 20;
 

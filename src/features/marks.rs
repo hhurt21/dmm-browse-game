@@ -2,6 +2,8 @@
 //! Ctrl+Shift+J を押した時刻（UNIX 秒）を覚えておくだけ。録画の中身には触れない。
 //! ギャラリーの切り出しで「動画の終わりの時刻（更新日時）− 長さ」から動画の中の秒に直し、前後 10 秒を選べるようにする
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -47,7 +49,7 @@ pub fn add(now: i64) {
 pub fn offsets_in(marks: &[i64], end_unix: i64, dur: f64) -> Vec<f64> {
     let start = end_unix as f64 - dur;
     let mut v: Vec<f64> = marks.iter().map(|m| *m as f64 - start).filter(|o| *o >= 0.0 && *o <= dur + 1.0).map(|o| o.min(dur)).collect();
-    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    v.ssort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     v.dedup_by(|a, b| (*a - *b).abs() < 1.0);
     v
 }

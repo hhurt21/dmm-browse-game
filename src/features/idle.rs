@@ -4,7 +4,7 @@
 //! FPS 上限（既定 15fps）＋ソフト EcoQoS へ落とす。マウス・キーボードを触った瞬間に戻す。
 //! 録画中・リプレイ待機中のゲームと、音が鳴っているゲーム（動画再生中の目安）は対象外。
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 
@@ -18,11 +18,17 @@ pub struct IdleConfig {
     pub yield_fullscreen: bool,
     /// そのとき消音もする（既定 ON）
     pub yield_mute: bool,
+    /// Windows を画面ロックしたら、すぐ消音と省電力にする（既定 ON）
+    pub lock_saver: bool,
+    /// 改善案：バッテリー駆動の間はゲームの FPS を 30 までにする（録画中のゲームは除く・既定 ON）
+    pub battery_saver: bool,
+    /// 改善案：PC 版ゲームが前面の間は、ブラウザ版のゲームを省電力＋消音にする（既定 ON）
+    pub pc_front_saver: bool,
 }
 
 impl Default for IdleConfig {
     fn default() -> Self {
-        IdleConfig { enabled: false, idle_timeout_sec: 300, idle_fps_limit: 15, apply_soft_eco_qos: true, yield_fullscreen: true, yield_mute: true }
+        IdleConfig { enabled: false, idle_timeout_sec: 300, idle_fps_limit: 15, apply_soft_eco_qos: true, yield_fullscreen: true, yield_mute: true, lock_saver: true, battery_saver: true, pc_front_saver: true }
     }
 }
 
@@ -38,6 +44,9 @@ impl IdleConfig {
         if let Some(b) = v["apply_soft_eco_qos"].as_bool() { c.apply_soft_eco_qos = b; }
         if let Some(b) = v["yield_fullscreen"].as_bool() { c.yield_fullscreen = b; }
         if let Some(b) = v["yield_mute"].as_bool() { c.yield_mute = b; }
+        if let Some(b) = v["lock_saver"].as_bool() { c.lock_saver = b; }
+        if let Some(b) = v["battery_saver"].as_bool() { c.battery_saver = b; }
+        if let Some(b) = v["pc_front_saver"].as_bool() { c.pc_front_saver = b; }
         c
     }
 
@@ -49,8 +58,32 @@ impl IdleConfig {
             "apply_soft_eco_qos": self.apply_soft_eco_qos,
             "yield_fullscreen": self.yield_fullscreen,
             "yield_mute": self.yield_mute,
+            "lock_saver": self.lock_saver,
+            "battery_saver": self.battery_saver,
+            "pc_front_saver": self.pc_front_saver,
         })
     }
+}
+
+static ON_BATTERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 改善案：いまバッテリーで動いているか（最後に poll_battery で見た値）
+pub fn on_battery() -> bool {
+    ON_BATTERY.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// 電源の状態を見る。変わったら新しい値を返す（電源の無いデスクトップは常に false）
+pub fn poll_battery() -> Option<bool> {
+    use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+    let mut st = SYSTEM_POWER_STATUS::default();
+    let now = unsafe { GetSystemPowerStatus(&mut st) }.is_ok() && st.ACLineStatus == 0;
+    let old = ON_BATTERY.swap(now, std::sync::atomic::Ordering::Relaxed);
+    (old != now).then_some(now)
+}
+
+/// バッテリーのときの FPS（0 = 上限なしも 30 にする）
+pub fn battery_fps(base: u32) -> u32 {
+    if base == 0 { 30 } else { base.min(30) }
 }
 
 static IDLE_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

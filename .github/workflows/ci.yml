@@ -18,7 +18,7 @@ jobs:
       - name: 警告ゼロ（clippy）
         run: cargo clippy --all-targets -- -D warnings
       - name: テスト
-        run: cargo test --release
+        run: cargo test
       - name: 配布ファイルの大きさ（上限 3.0 MB・stable ビルドでの目安）
         shell: pwsh
         run: |

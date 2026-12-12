@@ -8,11 +8,13 @@
 //!
 //! データは sidekit.json（書き込みは bg_worker）。ゲームには一切触らない
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 // ---- 設定（settings.json の "v13"） ----
 
@@ -494,13 +496,13 @@ pub fn lap_stats(csv_text: &str, today: &str) -> Value {
             _ => {}
         }
     }
-    laps.sort();
+    laps.ssort();
     let gaps: Vec<i64> = laps.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0 && *g <= 1800).collect();
     let avg = if gaps.is_empty() { 0 } else { gaps.iter().sum::<i64>() / gaps.len() as i64 };
     let per_hour = if avg > 0 { 3600.0 / avg as f64 } else { 0.0 };
     let total = laps.len() as u64;
-    notes.sort_by_key(|x| std::cmp::Reverse(x.1));
-    per_day.sort();
+    notes.ssort_by_key(|x| std::cmp::Reverse(x.1));
+    per_day.ssort();
     let last7: Vec<Value> = per_day.iter().rev().take(7).rev().map(|(d, n)| json!({ "day": d, "n": n })).collect();
     json!({
         "total": total,
@@ -704,7 +706,7 @@ impl KitData {
 
     fn events_sorted(&self) -> Vec<Value> {
         let mut v: Vec<&EventItem> = self.events.iter().collect();
-        v.sort_by_key(|e| e.at);
+        v.ssort_by_key(|e| e.at);
         v.iter().map(|e| json!({ "id": e.id, "game": e.game, "game_name": e.game_name, "title": e.title, "kind": e.kind, "at": e.at })).collect()
     }
 
