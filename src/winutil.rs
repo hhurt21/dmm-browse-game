@@ -710,7 +710,7 @@ pub fn create_desktop_shortcut(name: &str, url: &str, id: &str) -> Result<PathBu
                 .map_err(|e| format!("SetPath失敗: {e}"))?;
             link.SetArguments(&HSTRING::from(format!("--game={url}")))
                 .map_err(|e| format!("SetArguments失敗: {e}"))?;
-            link.SetDescription(&HSTRING::from(format!("{file_stem} - PlayCockpit")))
+            link.SetDescription(&HSTRING::from(format!("{file_stem} - ブラゲランチャー")))
                 .map_err(|e| format!("SetDescription失敗: {e}"))?;
             link.SetIconLocation(&HSTRING::from(&exe_str), 0)
                 .map_err(|e| format!("SetIconLocation失敗: {e}"))?;
@@ -1171,7 +1171,7 @@ unsafe fn add_tray_icon(hwnd: HWND) {
         hIcon: hicon,
         ..Default::default()
     };
-    let tip: Vec<u16> = "PlayCockpit（クリックで表示）".encode_utf16().collect();
+    let tip: Vec<u16> = "ブラゲランチャー（クリックで表示）".encode_utf16().collect();
     let len = tip.len().min(nid.szTip.len() - 1);
     nid.szTip[..len].copy_from_slice(&tip[..len]);
     let _ = Shell_NotifyIconW(NIM_ADD, &nid);

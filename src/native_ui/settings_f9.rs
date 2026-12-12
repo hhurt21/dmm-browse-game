@@ -1126,7 +1126,7 @@ impl Settings {
         c.h3(ui, "ライセンス・サードパーティ帰属");
         c.note(
             ui,
-            "PlayCockpit: MIT License (Copyright (c) 2026 hhurt21)\n\
+            "ブラゲランチャー（BrowserGame Launcher for DMM、旧 PlayCockpit）: MIT License (Copyright (c) 2026 hhurt21)\n\
              内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n\
              外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n\
              詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。",
@@ -1496,7 +1496,7 @@ impl View for Settings {
         ui.clear(theme::hex(0x1B1D24));
         let mut area = full.pad(16.0, 12.0);
         let head = area.split_top(28.0, 6.0);
-        ui.text(head, "PlayCockpit 設定（F9 で閉じる）", theme::FS_BIG - 1.0, theme::TEXT, true, 0);
+        ui.text(head, "ブラゲランチャー 設定（F9 で閉じる）", theme::FS_BIG - 1.0, theme::TEXT, true, 0);
         if ui.button(Rect::new(head.right() - 90.0, head.y, 90.0, 28.0), "閉じる", Btn::Normal) {
             ui.send_t("close");
             ui.close = true;
