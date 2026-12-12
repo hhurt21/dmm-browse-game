@@ -1,6 +1,8 @@
-# PlayCockpit (`play-cockpit`)
+# ブラゲランチャー（BrowserGame Launcher for DMM）
 
-> **English Summary:** PlayCockpit is an unofficial, open-source native Windows launcher and multi-view cockpit for local PC games (`.exe`) and `https://` browser games, built with Rust, Direct2D, Direct3D 11, WebView2, and Media Foundation. It integrates per-game D3D11 GPU upscaling, WASAPI + MP4 recording, multi-window layouts, and optional platform scheme launching. Provided as-is under the MIT License; all trademarks belong to their respective owners.
+旧名 PlayCockpit。exe 名（`play-cockpit.exe`）とデータ保存先（`%LOCALAPPDATA%\PlayCockpit`）は互換のため旧名のままです。
+
+> **English Summary:** BrowserGame Launcher for DMM (formerly PlayCockpit) is an unofficial, open-source native Windows launcher and multi-view cockpit for local PC games (`.exe`) and `https://` browser games, built with Rust, Direct2D, Direct3D 11, WebView2, and Media Foundation. It integrates per-game D3D11 GPU upscaling, WASAPI + MP4 recording, multi-window layouts, and optional platform scheme launching. Provided as-is under the MIT License; all trademarks belong to their respective owners.
 
 > **非公式・個人開発ソフトウェアに関するご注意**  
 > 本ソフトウェアは個人開発のオープンソースツールであり、各種ゲーム配信プラットフォーム（DMM / FANZA 等）や各ゲームタイトル、Discord 等の開発・運営元とは一切関係のない非公式ソフトウェアです。各プラットフォームおよびゲームの利用規約への適合性は、利用者ご自身の責任でご確認ください。
@@ -9,7 +11,7 @@
 
 ```mermaid
 flowchart LR
-    PC["🖥️ PC アプリゲーム\n(任意 .exe / ローカル検出)"] --> Cockpit["PlayCockpit\n(Direct2D Native UI)"]
+    PC["🖥️ PC アプリゲーム\n(任意 .exe / ローカル検出)"] --> Cockpit["ブラゲランチャー\n(Direct2D Native UI)"]
     Web["🌐 ブラウザゲーム\n(任意 https:// URL 等)"] --> Cockpit
     Cockpit --> Launch["正規起動\n(直接 .exe / 公式スキーム / 任意外部コマンド)"]
     Cockpit --> Multi["全体管理ビュー\n(マルチビュー・分離窓)"]

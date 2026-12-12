@@ -928,7 +928,7 @@ fn layout_detached_windows(sessions: &[Session], settings: &config::Settings) {
         }
         let name = sessions.iter().find(|s| s.sid == w.active).map(|s| s.label()).unwrap_or_default();
         let extra = if w.tabs.len() >= 2 { format!("（タブ {} 件）", w.tabs.len()) } else { String::new() };
-        window_detach::set_title(w.id, &format!("{name}{extra} - PlayCockpit 分離ウィンドウ"));
+        window_detach::set_title(w.id, &format!("{name}{extra} - ブラゲランチャー 分離ウィンドウ"));
     }
 }
 
@@ -1450,7 +1450,7 @@ fn main() -> wry::Result<()> {
     };
 
     let window = WindowBuilder::new()
-        .with_title("PlayCockpit")
+        .with_title("ブラゲランチャー")
         .with_inner_size(LogicalSize::new(init_w as f64, init_h as f64))
         .with_always_on_top(settings.always_on_top)
         .build(&event_loop)
@@ -1986,19 +1986,19 @@ fn main() -> wry::Result<()> {
         }
         let head = match vm {
             ViewMode::MultiView => format!(
-                "全体管理ビュー ({} 件起動中) - PlayCockpit [{}]",
+                "全体管理ビュー ({} 件起動中) - ブラゲランチャー [{}]",
                 sessions.len(),
                 settings.preset_label()
             ),
             ViewMode::Single(_) => match cur_sess {
-                Some(s) => format!("{} - PlayCockpit [{}]", s.label(), settings.preset_label()),
-                None => format!("PlayCockpit [{}]", settings.preset_label()),
+                Some(s) => format!("{} - ブラゲランチャー [{}]", s.label(), settings.preset_label()),
+                None => format!("ブラゲランチャー [{}]", settings.preset_label()),
             },
             ViewMode::Launcher => {
                 if sessions.is_empty() {
-                    format!("PlayCockpit [{}]", settings.preset_label())
+                    format!("ブラゲランチャー [{}]", settings.preset_label())
                 } else {
-                    format!("PlayCockpit [起動中 {} 件] [{}]", sessions.len(), settings.preset_label())
+                    format!("ブラゲランチャー [起動中 {} 件] [{}]", sessions.len(), settings.preset_label())
                 }
             }
         };
@@ -3567,7 +3567,7 @@ fn main() -> wry::Result<()> {
                                 let extra = if w.tabs.len() >= 2 { format!("（タブ {} 件）", w.tabs.len()) } else { String::new() };
                                 window_detach::set_title(
                                     w.id,
-                                    &format!("{}{extra} ・ RAM {ram} MB ・ {} - PlayCockpit 分離ウィンドウ", s.label(), features::hud::badge_for(stage, soft, false)),
+                                    &format!("{}{extra} ・ RAM {ram} MB ・ {} - ブラゲランチャー 分離ウィンドウ", s.label(), features::hud::badge_for(stage, soft, false)),
                                 );
                             }
                         }
@@ -3594,7 +3594,7 @@ fn main() -> wry::Result<()> {
                             let game = sessions.iter().find(|s| s.sid == sid).map(|s| s.label()).unwrap_or_default();
                             let label = if r.label.is_empty() { "画面が変わりました".to_string() } else { r.label.clone() };
                             let text = format!("【{game}】{label}");
-                            tray.notify("PlayCockpit", &text);
+                            tray.notify("ブラゲランチャー", &text);
                             notify_event(&settings, "alert", &text, None, 8000);
                             notice = Some((format!("🔔 {text}"), Instant::now() + Duration::from_secs(8)));
                             alert_flash(&sessions, Some(sid));
@@ -4027,7 +4027,7 @@ fn main() -> wry::Result<()> {
                                         if alert_audio.entry((s.sid, i)).or_default().feed(playing, now_secs, r.cooldown_sec) {
                                             let label = if r.label.is_empty() { "音が鳴りました".to_string() } else { r.label.clone() };
                                             let text = format!("【{}】{label}", s.label());
-                                            tray.notify("PlayCockpit", &text);
+                                            tray.notify("ブラゲランチャー", &text);
                                             notify_event(&settings, "alert", &text, None, 8000);
                                             notice = Some((format!("🔔 {text}"), Instant::now() + Duration::from_secs(8)));
                                             let _ = watch_tx.send(WatchCmd::Write("alert", json!({ "sid": s.sid, "rule": i, "kind": "audio" })));
@@ -4149,7 +4149,7 @@ fn main() -> wry::Result<()> {
                     // v1.4.0（A-04）イベント・メンテの予定の知らせ
                     for msg in kit.due_events(&dir, timer::now_unix_i64()) {
                         notify_event(&settings, "timer", &msg, None, 10000);
-                        tray.notify("PlayCockpit", &msg);
+                        tray.notify("ブラゲランチャー", &msg);
                         notice = Some((msg, Instant::now() + Duration::from_secs(10)));
                     }
                     push_panel(&sessions, view_mode, focused_sid, &timers, &kit, &settings);
@@ -4228,7 +4228,7 @@ fn main() -> wry::Result<()> {
                         }
                         let labels: Vec<String> = fired.iter().map(|t| t.label.clone()).collect();
                         let msg = format!("⏰ タイマー通知：{}", labels.join(" / "));
-                        tray.notify("PlayCockpit リマインダー", &msg);
+                        tray.notify("ブラゲランチャー リマインダー", &msg);
                         notice = Some((msg.clone(), Instant::now() + Duration::from_secs(10)));
                         {
                             let act = (!first_game_key.is_empty())
@@ -4337,7 +4337,7 @@ fn main() -> wry::Result<()> {
                             if let Some(pg) = pc_store.games.iter().find(|g| pc_running.contains_key(&g.id)) {
                                 (pg.name.clone(), "PC版プレイ中".to_string())
                             } else {
-                                ("PlayCockpit".to_string(), "ランチャー待機中".to_string())
+                                ("ブラゲランチャー".to_string(), "ランチャー待機中".to_string())
                             }
                         }
                     };
@@ -7258,7 +7258,7 @@ fn main() -> wry::Result<()> {
                                 .map(|u| format!("専用メモリ {} MB・プロセス {}・CPU {:.0}%・VRAM {}/{} MB", u.private_mb, u.processes, u.cpu_percent, u.vram_used_mb, u.vram_budget_mb))
                                 .unwrap_or_else(|| "（まだ測っていません）".into());
                             let mut t = String::new();
-                            t.push_str(&format!("PlayCockpit 診断レポート\n版: {} / 作成: {stamp}\n", env!("CARGO_PKG_VERSION")));
+                            t.push_str(&format!("ブラゲランチャー 診断レポート\n版: {} / 作成: {stamp}\n", env!("CARGO_PKG_VERSION")));
                             t.push_str(&format!("画面: {}\n", match view_mode { ViewMode::Launcher => "ランチャー", ViewMode::Single(_) => "単体表示", ViewMode::MultiView => "全体管理ビュー" }));
                             t.push_str(&format!("起動中のゲーム: {} 本（プライバシー保護のためタイトル名は非出力）\n登録ゲーム: {} 件\n分離ウィンドウ: {} 枚\n", sessions.len(), games.len(), window_detach::count()));
                             t.push_str(&format!("{}\n", upscale::status_text()));
@@ -7805,7 +7805,7 @@ fn main() -> wry::Result<()> {
                                             }
                                         }
                                         window_detach::host_window::NewWindowSpec {
-                                            title: format!("{} - PlayCockpit 分離ウィンドウ", s.label()),
+                                            title: format!("{} - ブラゲランチャー 分離ウィンドウ", s.label()),
                                             pos,
                                             size,
                                             always_on_top: settings.always_on_top,
