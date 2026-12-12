@@ -1,7 +1,7 @@
 # 日本語	英語（英語が空の行は日本語のまま出る）。tools/i18n_extract.py で足す。{} は数字などの差し込み口
 #@ app_layout.rs
 （タブ {} 件）	({} tabs)
-{}{} - PlayCockpit 分離ウィンドウ	{}{} - PlayCockpit detached window
+{}{} - ブラゲランチャー 分離ウィンドウ	{}{} - BrowserGame Launcher detached window
 #@ app_notify.rs
 🎮 {} に切り替え	🎮 Switch to {}
 ▶ {} を起動	▶ Launch {}
@@ -30,7 +30,7 @@
 🧹 メモリを解放	🧹 Free memory
 ☁ 同期フォルダへ今すぐ写す	☁ Copy to sync folder now
 #@ audio_identity.rs
-{}（PlayCockpit）	{} (PlayCockpit)
+{}（ブラゲランチャー）	{} (BrowserGame Launcher)
 #@ config.rs
 WQHD基準	WQHD base
 4K基準	4K base
@@ -413,8 +413,8 @@ AI超解像 (CNN x2)	AI upscaling (CNN ×2)
 ドット絵くっきり	Sharp pixel art
 標準	Standard
 【固まり？】通信 {} 件が {} 秒返ってきません → F5 で読直	[Frozen?] {} requests have not returned for {} s → reload with F5
-全体管理ビュー ({} 件起動中) - PlayCockpit [{}]	Overview ({} running) - PlayCockpit [{}]
-PlayCockpit [起動中 {} 件] [{}]	PlayCockpit [{} running] [{}]
+全体管理ビュー ({} 件起動中) - ブラゲランチャー [{}]	Overview ({} running) - BrowserGame Launcher [{}]
+ブラゲランチャー [起動中 {} 件] [{}]	BrowserGame Launcher [{} running] [{}]
 [消音]	[Muted]
 メモリ {} MB / VRAM {} MB / {} プロセス / CPU {}%	Memory {} MB / VRAM {} MB / {} processes / CPU {}%
 メモリ {} MB / {} プロセス / CPU {}%	Memory {} MB / {} processes / CPU {}%
@@ -437,7 +437,7 @@ ANGLE「{}」で起動できなかったため標準（d3d11）に戻しまし�
 ⚠️「{}」で{}が発生したため自動復旧しました（累計 {} 回）	⚠️ {1} occurred in "{0}" and it was recovered automatically ({2} times in total)
 ⚠️「{}」で{}が発生しました。止まったままなら F5 で読み直してください（累計 {} 回）	⚠️ {1} occurred in "{0}". If it stays stuck, reload with F5 ({2} times in total)
 📂 ログを開く	📂 Open log
-{}{} ・ RAM {} MB ・ {} - PlayCockpit 分離ウィンドウ	{}{} ・ RAM {} MB ・ {} - PlayCockpit detached window
+{}{} ・ RAM {} MB ・ {} - ブラゲランチャー 分離ウィンドウ	{}{} ・ RAM {} MB ・ {} - BrowserGame Launcher detached window
 🖼 今の見た目を覚えました。いったん変わって、またこの見た目になったら知らせます	🖼 The current look has been remembered. You will be notified when it changes and then looks like this again
 見本と同じ見た目になりました	It looks like the sample again
 画面が変わりました	The screen changed
@@ -469,7 +469,7 @@ GPU が重いので外部シェーダーを半精度（FP16）に切り替えま
 【休憩のおすすめ】{}続けて遊んでいます。目と手を少し休めませんか	[Time for a break] You have been playing for {}. How about resting your eyes and hands for a bit?
 ⏰ あと 1 分：{}	⏰ 1 minute left: {}
 ⏰ タイマー通知：{}	⏰ Timer: {}
-PlayCockpit リマインダー	PlayCockpit reminder
+ブラゲランチャー リマインダー	BrowserGame Launcher reminder
 🎮 ゲームへ移動	🎮 Go to the game
 全体管理ビュー ({}タイトル)	Overview ({} titles)
 PC版プレイ中	Playing a PC game
@@ -509,7 +509,7 @@ GIFクリップを生成中（{}フレーム）…	Creating GIF clip ({} frames)
 ベンチマーク中：慣らし {} 秒のあと記録します	Benchmarking: recording after a {} s warm-up
 ❓ 使い方（F1）	❓ Help (F1)
 ようこそ。はじめの 3 歩：\n1. DMM のゲームのページで、上に出る「＋ マイゲームに追加」を押す\n2. マイゲームの「遊ぶ」で開く（F1 で使い方）\n3. F9 で画質・通知などを設定（上の検索欄で探せます）\n{}	Welcome. First 3 steps:\n1. On a DMM game page, press "+ Add to My games" at the top\n2. Open it with "Play" in My games (F1 for help)\n3. Set quality, notifications and more in F9 (search with the box at the top)\n{}
-PlayCockpit を v{} に更新しました	Updated PlayCockpit to v{}
+ブラゲランチャー を v{} に更新しました	Updated BrowserGame Launcher to v{}
 。主な変更：	. Main changes:
 \n・{}	\n・{}
 ワークスペース「{}」が見つかりませんでした	Workspace "{}" was not found
@@ -559,7 +559,7 @@ ffmpeg.exe が見つかりません（F9 → 🎬 録画 で場所を指定し�
 処理しています…（終わると一覧に出ます）	Processing… (it appears in the list when done)
 専用メモリ {} MB・プロセス {}・CPU {}%・VRAM {}/{} MB	Dedicated memory {} MB, {} processes, CPU {}%, VRAM {}/{} MB
 （まだ測っていません）	(not measured yet)
-PlayCockpit 診断レポート\n版: {} / 作成: {}\n	PlayCockpit diagnostic report\nVersion: {} / Created: {}\n
+ブラゲランチャー 診断レポート\n版: {} / 作成: {}\n	BrowserGame Launcher diagnostic report\nVersion: {} / Created: {}\n
 画面: {}\n	Screen: {}\n
 単体表示	Single view
 全体管理ビュー	Overview
@@ -603,7 +603,7 @@ PlayCockpit 診断レポート\n版: {} / 作成: {}\n	PlayCockpit diagnostic re
 録画中・リプレイ待機中のゲームは移せません（録画を止めると移せます）	Games that are recording or in replay standby cannot be moved (stop recording to move them)
 音量ミキサーで別の行に出すため、専用の環境で読み直しました	Reloaded in a dedicated environment so it shows as a separate row in the volume mixer
 専用の環境で起動できなかったので、そのまま分離しました	Could not start in a dedicated environment, so it was detached as is
-{} - PlayCockpit 分離ウィンドウ	{} - PlayCockpit detached window
+{} - ブラゲランチャー 分離ウィンドウ	{} - BrowserGame Launcher detached window
 「{}」を停止しました。	Stopped "{}".
 「{}」を再起動しました	Restarted "{}"
 再起動に失敗しました	Restart failed
@@ -681,7 +681,7 @@ PC 起動グループを保存しました	Saved the PC launch group
 #@ native_host.rs
 通知	Notifications
 案内	Guide
-PlayCockpit 設定	PlayCockpit settings
+ブラゲランチャー 設定	BrowserGame Launcher settings
 キー一覧（F1）	Key list (F1)
 音量ミキサー	Volume mixer
 ゲーム個別設定	Game settings
@@ -1526,7 +1526,7 @@ play.games.dmm.* の SW・外枠キャッシュだけを即時消去（ゲーム
 🌐 GitHub Releases ページを開く	🌐 Open the GitHub Releases page
 ※ セキュリティのため自動入れ替えは行いません。Releases ページから手動ダウンロードし、公開 SHA-256 ハッシュを照合してご利用ください。	* For security, the app does not replace itself automatically. Download it manually from the Releases page and verify the published SHA-256 hash.
 ライセンス・サードパーティ帰属	Licenses & third-party attribution
-PlayCockpit: MIT License (Copyright (c) 2026 hhurt21)\n内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。	PlayCockpit: MIT License (Copyright (c) 2026 hhurt21)\nBuilt-in AI upscaling shader (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\nDownloaded shaders (optional): Magpie ports (GPL-3.0 / LGPL-3.0), ArtCNN model (CC BY-NC 4.0, non-commercial only)\nSee THIRD_PARTY_LICENSES.md in the repository for details.
+ブラゲランチャー: MIT License (Copyright (c) 2026 hhurt21)\n内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。	BrowserGame Launcher: MIT License (Copyright (c) 2026 hhurt21)\nBuilt-in AI upscaling shader (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\nDownloaded shaders (optional): Magpie ports (GPL-3.0 / LGPL-3.0), ArtCNN model (CC BY-NC 4.0, non-commercial only)\nSee THIRD_PARTY_LICENSES.md in the repository for details.
 起動時に前回のゲーム・配置・音量を自動で再開する（ワンクリック再開もランチャーに表示）	Resume the last games, layout and volume automatically at launch (a one-click resume is also shown in the launcher)
 Multi-View の分離ウィンドウ（タブ）	Multi-View detached windows (tabs)
 タイルの見出しを窓の外へドラッグするか「⬈ 分離」で、読み直しなしに別ウィンドウへ移せます。別の分離ウィンドウの上で離すとタブとして合体、戻すときはキーバーの「↙ マルチへ戻す」（全部は Ctrl+Shift+M）。今の分離ウィンドウ：{} 窓	Drag a tile header outside the window or press "⬈ Detach" to move it into a separate window without reloading. Drop it on another detached window to merge as a tab; to return it, use "↙ Back to multi" on the key bar (Ctrl+Shift+M for all). Detached windows now: {}
@@ -1625,7 +1625,7 @@ Discord Webhook（任意）：	Discord webhook (optional):
 割り当て画面を開く（いま表示中のゲームの上に出ます）	Open the mapping screen (shown over the current game)
 📤 書き出す	📤 Export
 📥 読み込む	📥 Import
-書き出したファイルは別の PC や別のアプリ（GameDeck／PlayCockpit／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。	Exported files can be imported on another PC or in another app (GameDeck / PlayCockpit / Aigis Player). Importing replaces only the mappings of the games in the file.
+書き出したファイルは別の PC や別のアプリ（GameDeck／ブラゲランチャー／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。	Exported files can be imported on another PC or in another app (GameDeck / BrowserGame Launcher / Aigis Player). Importing replaces only the mappings of the games in the file.
 ホットキー設定（変更・衝突検知・無効化）	Hotkeys (change, conflict detection, disable)
 ⌨ 「{}」に割り当てるキーを押してください（Esc でキャンセル）	⌨ Press the key to assign to "{}" (Esc to cancel)
 [全体]	[Global]
@@ -1654,7 +1654,7 @@ SSAA は Unity WebGL・3D・Live2D のゲームを内部で高い解像度で描
 「{}」の検索結果（{} 件）	Results for "{}" ({})
 見つかりませんでした。別の言葉でも試してください（例：「録画」「通知」「音量」「メモリ」）。	Nothing found. Try other words (e.g. "録画" recording, "通知" notification, "音量" volume, "メモリ" memory).
 {} ＞ {}	{} > {}
-PlayCockpit 設定（F9 で閉じる）	PlayCockpit settings (F9 to close)
+ブラゲランチャー 設定（F9 で閉じる）	BrowserGame Launcher settings (F9 to close)
 設定を探す（例：録画・通知・音量）	Search settings (e.g. 録画・通知・音量)
 ⚙ {} の個別設定	⚙ Settings for {}
 🌐 登録 URL: {}	🌐 Registered URL: {}
@@ -1991,7 +1991,7 @@ SetDescription失敗: {}	SetDescription failed: {}
 SetIconLocation失敗: {}	SetIconLocation failed: {}
 IPersistFile失敗: {}	IPersistFile failed: {}
 Save失敗: {}	Save failed: {}
-PlayCockpit（クリックで表示）	PlayCockpit (click to show)
+ブラゲランチャー（クリックで表示）	BrowserGame Launcher (click to show)
 表示する	Show
 ランチャーへ戻る	Back to launcher
 ミュート切替	Toggle mute
@@ -2001,3 +2001,4 @@ PlayCockpit（クリックで表示）	PlayCockpit (click to show)
 アプリの操作：${a ? 	
 ﻿日時,ゲーム,種類,周回,メモ\n	
 ﻿日時,ゲーム,種類,周回,メモ\n2026-12-04 20:00:00,G,周回,1,\n2026-12-05 10:00:00,G,周回,2,\n2026-12-05 10:02:00,G,周回,3,\n2026-12-05 10:02:10,G,メモ,3,SR 1 枚\n2026-12-05 10:04:00,G,周回,4,\n2026-12-05 10:06:00,G,周回,5,\n2026-12-05 10:06:05,G,メモ,5,"SR 1 枚"\n2026-12-05 10:06:06,G,メモ,5,"金, 2"\n	
+ブラゲランチャー	BrowserGame Launcher

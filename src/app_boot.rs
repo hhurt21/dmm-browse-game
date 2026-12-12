@@ -52,7 +52,33 @@ pub(crate) fn app_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("PlayCockpit")
+    let dir = base.join("BrowserGameLauncher");
+    // 名前を変えた版（旧 PlayCockpit）のフォルダを一度だけ写す。旧フォルダは消さない（ログイン情報・設定をそのまま使えるように）
+    migrate_old_dir(&base.join("PlayCockpit"), &dir);
+    dir
+}
+
+/// 旧フォルダの中身を新しいフォルダへ写す。新しいフォルダが既にあるときは何もしない
+fn migrate_old_dir(old: &std::path::Path, new: &std::path::Path) {
+    if new.exists() || !old.exists() {
+        return;
+    }
+    let _ = copy_dir(old, new);
+}
+
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            let _ = copy_dir(&entry.path(), &to);
+        } else {
+            // 使われているファイル（開いたままのログなど）は飛ばして、残りを写す
+            let _ = std::fs::copy(entry.path(), &to);
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u64, any_game_keeps_bg: bool) -> String {

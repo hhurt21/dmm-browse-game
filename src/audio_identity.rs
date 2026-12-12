@@ -44,7 +44,7 @@ pub const APP_GROUPING: GUID = GUID::from_u128(0x6b1f2c4e_8d3a_4f7b_9e21_d0a5c3f
 pub fn app_identity() -> AudioIdentity {
     let exe = std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
     // 番号なしの exe のフルパス（",0" / ",-1" は EarTrumpet でアイコンが出なかった。2026-11-29 実機）
-    AudioIdentity { display_name: "PlayCockpit".into(), icon_path: exe, grouping: APP_GROUPING }
+    AudioIdentity { display_name: "ブラゲランチャー".into(), icon_path: exe, grouping: APP_GROUPING }
 }
 
 /// ゲーム別の見え方（名前はゲーム名・グループはゲームごとに固定の GUID）
@@ -56,7 +56,7 @@ pub fn game_identity(game_key: &str, game_name: &str) -> AudioIdentity {
         h = h.wrapping_mul(0x0000000001000000000000000000013B);
     }
     let mut id = app_identity();
-    id.display_name = format!("{game_name}（PlayCockpit）");
+    id.display_name = format!("{game_name}（ブラゲランチャー）");
     id.grouping = GUID::from_u128(h);
     id
 }
@@ -161,7 +161,7 @@ pub fn start() {
 
 fn log(line: &str) {
     let Some(dir) = std::env::var_os("LOCALAPPDATA") else { return };
-    let p = std::path::PathBuf::from(dir).join("PlayCockpit").join("audio_identity.log");
+    let p = std::path::PathBuf::from(dir).join("BrowserGameLauncher").join("audio_identity.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "{t} {line}");

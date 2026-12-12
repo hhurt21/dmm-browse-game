@@ -16,12 +16,12 @@ BEGIN
         BLOCK "041104b0"
         BEGIN
             VALUE "CompanyName",      "hhurt21"
-            VALUE "FileDescription",  "PlayCockpit"
+            VALUE "FileDescription",  "BrowserGame Launcher for DMM"
             VALUE "FileVersion",      "0.1.4.0"
             VALUE "InternalName",     "play-cockpit"
             VALUE "LegalCopyright",   "Copyright (c) 2026 hhurt21"
             VALUE "OriginalFilename", "play-cockpit.exe"
-            VALUE "ProductName",      "PlayCockpit"
+            VALUE "ProductName",      "BrowserGame Launcher for DMM"
             VALUE "ProductVersion",   "0.1.4.0"
         END
     END
