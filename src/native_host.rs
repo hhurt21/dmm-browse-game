@@ -315,7 +315,7 @@ pub fn menu(payload: &Value) {
         return;
     }
     let st = ensure_popup(|x| &mut x.settings, |o| {
-        native_ui::create_owned(o, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME, Default::default(), (0, 0, 10, 10), "PlayCockpit 設定", Box::new(settings_f9::Settings::default()))
+        native_ui::create_owned(o, WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_THICKFRAME, Default::default(), (0, 0, 10, 10), "ブラゲランチャー 設定", Box::new(settings_f9::Settings::default()))
     });
     let was = native_ui::is_visible(st);
     crate::upscale::set_status_view(st);
