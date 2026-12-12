@@ -2,7 +2,7 @@
 
 ## 脆弱性の報告方法
 
-PlayCockpit（`play-cockpit`）にセキュリティ上の問題・情報漏洩リスク・脆弱性を発見した場合は、公開 Issue へ詳細を投稿する前に、GitHub リポジトリの **Security Advisories（Private vulnerability reporting）** から非公開でご報告ください。
+ブラゲランチャー（旧名 PlayCockpit、exe 名 `play-cockpit`）にセキュリティ上の問題・情報漏洩リスク・脆弱性を発見した場合は、公開 Issue へ詳細を投稿する前に、GitHub リポジトリの **Security Advisories（Private vulnerability reporting）** から非公開でご報告ください。
 
 ---
 

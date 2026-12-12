@@ -1177,7 +1177,7 @@ impl Settings {
         c.h3(ui, "ライセンス・サードパーティ帰属");
         c.note(
             ui,
-            "PlayCockpit: MIT License (Copyright (c) 2026 hhurt21)\n\
+            "ブラゲランチャー（BrowserGame Launcher for DMM、旧 PlayCockpit）: MIT License (Copyright (c) 2026 hhurt21)\n\
              内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n\
              外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n\
              詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。",
@@ -1462,7 +1462,7 @@ impl Settings {
             Some(2) => ui.send_t("pad_import"),
             _ => {}
         }
-        c.note(ui, "書き出したファイルは別の PC や別のアプリ（GameDeck／PlayCockpit／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。");
+        c.note(ui, "書き出したファイルは別の PC や別のアプリ（GameDeck／ブラゲランチャー／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。");
         // #2 ホットキー完全カスタマイズ
         c.h3(ui, "ホットキー設定（変更・衝突検知・無効化）");
         if let Some(target_id) = self.capturing_hk.clone() {
@@ -1623,7 +1623,7 @@ impl View for Settings {
         ui.clear(theme::hex(0x1B1D24));
         let mut area = full.pad(16.0, 12.0);
         let head = area.split_top(28.0, 6.0);
-        ui.text(head, "PlayCockpit 設定（F9 で閉じる）", theme::FS_BIG - 1.0, theme::TEXT, true, 0);
+        ui.text(head, "ブラゲランチャー 設定（F9 で閉じる）", theme::FS_BIG - 1.0, theme::TEXT, true, 0);
         self.again = false;
         let sw = (head.w * 0.34).clamp(180.0, 320.0);
         let query = ui.edit(E_SEARCH, Rect::new(head.right() - 98.0 - sw, head.y, sw, 28.0), "", "設定を探す（例：録画・通知・音量）");
