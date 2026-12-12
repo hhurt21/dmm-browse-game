@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::fs;
 use std::path::PathBuf;
 
@@ -903,7 +905,7 @@ mod tests {
             aenc.drain(&mut packets).expect("drain audio");
 
             let out = std::env::temp_dir().join(format!("{}_{out_name}", std::process::id()));
-            packets.sort_by_key(|p| p.pts_100ns);
+            packets.ssort_by_key(|p| p.pts_100ns);
             let base = packets.first().map(|p| p.pts_100ns).unwrap_or(0);
             let (p, sz) = flush_replay_packets_to_mp4(
                 out.clone(),
@@ -1013,7 +1015,7 @@ mod tests {
             aenc.drain(&mut packets).expect("drain aud");
             assert!(!packets.is_empty(), "HW H.264 MFT produced no packets");
 
-            packets.sort_by_key(|p| p.pts_100ns);
+            packets.ssort_by_key(|p| p.pts_100ns);
             let base = packets.first().map(|p| p.pts_100ns).unwrap_or(0);
             let out = std::env::temp_dir().join(format!("dfp_test_hw_h264_60_{}.mp4", std::process::id()));
             let (p, sz) = flush_replay_packets_to_mp4(

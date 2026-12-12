@@ -3,7 +3,7 @@
 
 use std::any::Any;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::layout::Rect;
 use super::theme;
@@ -191,7 +191,7 @@ impl View for Keybar {
             ui.send_t("open_mixer");
         }
         if item(ui, &mut x, "📋 パネル", Btn::Normal, "サイドパネル（タイマー・スタミナ・デイリー・周回・通信）。Ctrl+K でコマンドパレット").0 {
-            ui.send_kv("kit_set", "panel_toggle", serde_json::json!(true));
+            ui.send_kv("kit_set", "panel_toggle", json!(true));
         }
         let in_game = bs["launcher"].as_bool() != Some(true) || bs["multi_view"].as_bool() == Some(true);
         if in_game {

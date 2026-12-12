@@ -261,7 +261,7 @@ pub fn status_json() -> serde_json::Value {
     RT.with(|rt| {
         let rt = rt.borrow();
         let (light, susp) = rt.planner.counts();
-        serde_json::json!({
+        json!({
             "bg_light": light,
             "bg_suspended": susp,
         })
@@ -310,11 +310,11 @@ fn run_actions(actions: Vec<Action>, sessions: &[Session], phys: PhysicalSize<u3
                             let ok = rt.planner.accept_pids(sid, gen, &pids, Stage::HiddenLight);
                             (ok, trim, eco)
                         });
-                        log_event(serde_json::json!({ "act": "stage1", "sid": sid, "pids": pids, "applied": ok, "trim": trim, "eco": eco }));
+                        log_event(json!({ "act": "stage1", "sid": sid, "pids": pids, "applied": ok, "trim": trim, "eco": eco }));
                         if ok {
                             // v1.0 8章①：裏のゲームの専用レンダラーへ CPU 上限
                             let capped = crate::runtime_opt::cap_pids(sid, &pids);
-                            log_event(serde_json::json!({ "act": "cpu_cap", "sid": sid, "added": capped, "on": crate::runtime_opt::is_capped(sid) }));
+                            log_event(json!({ "act": "cpu_cap", "sid": sid, "added": capped, "on": crate::runtime_opt::is_capped(sid) }));
                             working_set::queue_light(pids, trim, eco);
                         }
                     }),
@@ -328,13 +328,13 @@ fn run_actions(actions: Vec<Action>, sessions: &[Session], phys: PhysicalSize<u3
                     set_webview_memory_low(c, true);
                     try_suspend_core(c);
                 }
-                log_event(serde_json::json!({ "act": "stage2_suspend", "sid": sid }));
+                log_event(json!({ "act": "stage2_suspend", "sid": sid }));
                 crate::features::perf_diag::note_mem_event();
             }
             Action::Restore { sid, was, eco_pids } => {
                 crate::runtime_opt::uncap(sid);
                 crate::runtime_opt::set_mini(sid, false);
-                log_event(serde_json::json!({ "act": "stage0_restore", "sid": sid, "from": stage_name(was), "eco_off": eco_pids.len() }));
+                log_event(json!({ "act": "stage0_restore", "sid": sid, "from": stage_name(was), "eco_off": eco_pids.len() }));
                 working_set::queue_eco(eco_pids, false);
                 if let Some(s) = sessions.iter().find(|s| s.sid == sid) {
                     if let Some(c) = s.core.as_ref() {
@@ -358,7 +358,7 @@ fn run_actions(actions: Vec<Action>, sessions: &[Session], phys: PhysicalSize<u3
                     &core,
                     Box::new(move |pids| {
                         let ok = RT.with(|rt| rt.borrow_mut().planner.accept_soft_pids(sid, gen, &pids));
-                        log_event(serde_json::json!({ "act": "mv_soft_eco", "sid": sid, "pids": pids, "applied": ok }));
+                        log_event(json!({ "act": "mv_soft_eco", "sid": sid, "pids": pids, "applied": ok }));
                         if ok {
                             working_set::queue_eco(pids, true);
                         }

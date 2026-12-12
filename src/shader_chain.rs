@@ -6,6 +6,8 @@
 //! - 各パスはコンピュートシェーダーとして個別にコンパイルし（別スレッド・`.cso` を `shaders\cache` に保存）、その間は内蔵の超解像で表示を続ける
 //! - FP16 は使わない（MF = float）。INPUT は前処理後の画像、OUTPUT は既定で入力の 2 倍
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -685,7 +687,7 @@ pub fn list_files(dir: &Path) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    v.sort();
+    v.ssort();
     v
 }
 

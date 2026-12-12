@@ -3,7 +3,7 @@
 
 use std::any::Any;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::layout::{HStack, Rect};
 use super::theme::{self, Rgba};
@@ -36,11 +36,14 @@ pub struct Settings {
     tm_focus: bool,
     edits_seeded: bool,
     capturing_hk: Option<String>,
+    /// 改善案：検索から飛ぶ先の見出し・もう 1 回描き直す
+    jump: Option<String>,
+    again: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { data: Value::Null, tab: 0, qual_scope: 0, purge_msg: String::new(), tm_game: 0, tm_act: 0, tm_focus: false, edits_seeded: false, capturing_hk: None }
+        Settings { data: Value::Null, tab: 0, qual_scope: 0, purge_msg: String::new(), tm_game: 0, tm_act: 0, tm_focus: false, edits_seeded: false, capturing_hk: None, jump: None, again: false }
     }
 }
 
@@ -63,10 +66,19 @@ struct Col {
     x: f32,
     y: f32,
     w: f32,
+    /// 改善案：検索から飛ぶ見出しと、その位置
+    jump: Option<String>,
+    jump_y: Option<f32>,
 }
 
 impl Col {
+    fn new(x: f32, y: f32, w: f32) -> Col {
+        Col { x, y, w, jump: None, jump_y: None }
+    }
     fn h3(&mut self, ui: &mut Ui, s: &str) {
+        if self.jump_y.is_none() && self.jump.as_deref() == Some(s) {
+            self.jump_y = Some(self.y);
+        }
         self.y += 6.0;
         self.y += ui.heading(self.x, self.y, self.w, s);
     }
@@ -148,6 +160,33 @@ const E_DISK: u64 = 0x5E25;
 const E_COLD_TIME: u64 = 0x5E30;
 const E_WEBHOOK: u64 = 0x5E31;
 const E_QP_NAME: u64 = 0x5E32;
+const E_DAILY_CHK: u64 = 0x5E33;
+const E_SEARCH: u64 = 0x5E34;
+
+/// 改善案：F9 の検索。見出しか項目の文字に含まれるものを、タブと見出しの組で返す（最大 40）
+fn search_hits(q: &str) -> Vec<(usize, String, String)> {
+    let q = q.trim().to_lowercase();
+    let mut out: Vec<(usize, String, String)> = Vec::new();
+    if q.is_empty() {
+        return out;
+    }
+    for line in crate::codec::asset_str(crate::codec::ASSET_F9_INDEX).lines() {
+        let mut it = line.splitn(3, '\t');
+        let (Some(tab), Some(head), Some(text)) = (it.next(), it.next(), it.next()) else { continue };
+        let Some(ti) = TABS.iter().position(|(k, _)| *k == tab) else { continue };
+        if !text.to_lowercase().contains(&q) && !head.to_lowercase().contains(&q) {
+            continue;
+        }
+        if out.iter().any(|(t, h, _)| *t == ti && h == head) {
+            continue;
+        }
+        out.push((ti, head.to_string(), text.to_string()));
+        if out.len() >= 40 {
+            break;
+        }
+    }
+    out
+}
 
 impl Settings {
     fn per_game(&self) -> bool {
@@ -163,6 +202,18 @@ impl Settings {
 
     fn display(&mut self, ui: &mut Ui, c: &mut Col) {
         let s = self.data.clone();
+        // 表示の言語（Language）
+        {
+            let cur = match s["lang"].as_str().unwrap_or("auto") {
+                "ja" => 1,
+                "en" => 2,
+                _ => 0,
+            };
+            let st = |i: usize| if i == cur { Btn::On } else { Btn::Normal };
+            if let Some(i) = c.buttons(ui, &[("🌐 自動（Windows に合わせる）", st(0)), ("日本語", st(1)), ("English", st(2))]) {
+                ui.send_kv("display", "lang", json!(["auto", "ja", "en"][i]));
+            }
+        }
         let per = self.per_game();
         let gname = s["game_name"].as_str().unwrap_or("").to_string();
         if b(&s["in_game"]) {
@@ -1201,6 +1252,37 @@ impl Settings {
         if c.chk(ui, "そのときゲームの音も消す（戻ると鳴ります）", on, None) {
             ui.send_nested("v08_set", "idle_power_save", "yield_mute", json!(!on));
         }
+        let on = b_def(&idle["lock_saver"], true);
+        if c.chk(ui, "Windows を画面ロックしたら、すぐに消音と省電力にする（ロックを解くと戻ります・録画中は除く）", on, Some(tag_now())) {
+            ui.send_nested("v08_set", "idle_power_save", "lock_saver", json!(!on));
+        }
+        let on = b_def(&idle["pc_front_saver"], true);
+        if c.chk(ui, "PC 版ゲームの窓が前面の間は、ブラウザ版のゲームを省電力と消音にする（録画中は除く）", on, Some(tag_now())) {
+            ui.send_nested("v08_set", "idle_power_save", "pc_front_saver", json!(!on));
+        }
+        let on = b_def(&idle["battery_saver"], true);
+        if c.chk(ui, "ノート PC がバッテリーで動いている間は、ゲームの FPS を 30 までにする（電源につなぐと戻ります）", on, Some(tag_now())) {
+            ui.send_nested("v08_set", "idle_power_save", "battery_saver", json!(!on));
+        }
+        c.h3(ui, "週のまとめ・開き忘れの知らせ");
+        let on = b_def(&v8["weekly_summary"], true);
+        if c.chk(ui, "月曜に、先週のプレイ時間（合計・上位 3 本・前の週との差）を知らせる", on, Some(tag_now())) {
+            ui.send_kv("v08_set", "weekly_summary", json!(!on));
+        }
+        let on = b(&v8["daily_check"]);
+        if c.chk(ui, "タグに「毎日」か「日課」を付けたゲームを、決めた時刻までに開いていなければ知らせる（1 日 1 回）", on, Some(tag_now())) {
+            ui.send_kv("v08_set", "daily_check", json!(!on));
+        }
+        if let Some(v) = text_row(ui, c, E_DAILY_CHK, "知らせる時刻（例 21:00）：", v8["daily_check_time"].as_str().unwrap_or("21:00"), "21:00", &mut false) {
+            if parse_hhmm(&v).is_some() {
+                ui.send_kv("v08_set", "daily_check_time", json!(v.trim()));
+            }
+        }
+        let bm = [0i64, 30, 60, 90, 120];
+        if let Some(i) = c.choices(ui, "休憩の知らせ：", &["しない", "30 分ごと", "1 時間ごと", "1 時間半ごと", "2 時間ごと"], pick(&bm, n(&v8["break_remind_min"], 0))) {
+            ui.send_kv("v08_set", "break_remind_min", json!(bm[i]));
+        }
+        c.note(ui, "休憩の知らせは、ゲームを続けて開いている時間で数えます（5 分以上閉じていたら数え直し）。タグはゲームの編集（タグ・メモ）で付けられます。PC 版ゲームのタグも見ます。知らせ方は「種別ごとの配信設定」の「タイマー・予定」に従います。");
         let on = b(&cold["enabled"]);
         if c.chk(ui, "放置中だけ、決めた時刻（または RAM 上限超え）にゲームを順に読み直してメモリを戻す", on, Some(tag_now())) {
             ui.send_nested("v08_set", "cold_reload_schedule", "enabled", json!(!on));
@@ -1257,18 +1339,20 @@ impl Settings {
         let langs: Vec<String> = s["ocr_langs"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
         c.note(ui, &format!("使える言語：{}", if langs.is_empty() { "なし（Windows の設定 → 時刻と言語 → 言語 で日本語の「光学式文字認識」を追加）".into() } else { langs.join("・") }));
         c.h3(ui, "画面・音の変化アラート");
-        c.note(ui, "周回完了の表示・エラー画面・ボス出現などを、画面の色の変化や「無音 → 音が鳴った」で知らせます（Windows の通知と、設定すれば Discord）。");
+        c.note(ui, "周回完了の表示・エラー画面・ボス出現などを、画面の色の変化や「無音 → 音が鳴った」で知らせます（Windows の通知と、設定すれば Discord）。「見本と同じ見た目」は、選んだ範囲の今の見た目を覚えて、いったん変わってからまた同じ見た目になったときに知らせます（例：周回が終わって「OK」ボタンが出た）。");
         let mut items: Vec<(&str, Btn)> = Vec::new();
         if in_game {
             items.push(("＋ 画面の変化を見張る範囲を選ぶ", Btn::Normal));
+            items.push(("＋ 見本と同じ見た目になったら知らせる（範囲を選ぶ）", Btn::Normal));
             items.push(("＋ このゲームで音が鳴ったら知らせる", Btn::Normal));
         }
         items.push(("＋ どのゲームでも音が鳴ったら知らせる", Btn::Normal));
         if let Some(i) = c.buttons(ui, &items) {
-            let i = if in_game { i } else { i + 2 };
+            let i = if in_game { i } else { i + 3 };
             match i {
                 0 => ui.send_kv("select_rect_start", "mode", json!("alert")),
-                1 => ui.send_kv("alert_add_audio", "scope", json!("game")),
+                1 => ui.send_kv("select_rect_start", "mode", json!("alert_image")),
+                2 => ui.send_kv("alert_add_audio", "scope", json!("game")),
                 _ => ui.send_kv("alert_add_audio", "scope", json!("all")),
             }
         }
@@ -1280,7 +1364,11 @@ impl Settings {
             let en = b(&a["enabled"]);
             let label = format!(
                 "{} ・ {}{}{}",
-                if a["kind"].as_str() == Some("color") { "🖼 画面の変化" } else { "🔊 音が鳴ったら" },
+                match a["kind"].as_str() {
+                    Some("color") => "🎨 画面の変化",
+                    Some("image") => "🖼 見本と同じ見た目",
+                    _ => "🔊 音が鳴ったら",
+                },
                 a["game"].as_str().unwrap_or(""),
                 a["label"].as_str().filter(|l| !l.is_empty()).map(|l| format!(" ・ {l}")).unwrap_or_default(),
                 if en { "" } else { "（停止中）" }
@@ -1296,6 +1384,10 @@ impl Settings {
         }
         if let Some(v) = text_row(ui, c, E_WEBHOOK, "Discord Webhook（任意）：", v8["alert_webhook_url"].as_str().unwrap_or(""), "https://discord.com/api/webhooks/...", &mut false) {
             ui.send_kv("v08_set", "alert_webhook_url", json!(v));
+        }
+        let on = b_def(&v8["alert_save_replay"], true);
+        if c.chk(ui, "リプレイ待機中にアラートが出たら、その瞬間の直前を自動で保存する", on, Some(tag_now())) {
+            ui.send_kv("v08_set", "alert_save_replay", json!(!on));
         }
         c.h3(ui, "音量差の自動補正（オートノーマライザー）");
         let on = b(&v8["audio_normalizer_enabled"]);
@@ -1361,10 +1453,16 @@ impl Settings {
         }
         c.h3(ui, "コントローラー・キーの割り当て（ゲームごと）");
         c.note(ui, "キーやコントローラーのボタンに「決まった場所を押す」「範囲のどこかをランダムに押す」「アプリの操作（F1〜F12）」を割り当てます。スティックでカーソルも動かせます。");
-        if c.buttons(ui, &[("割り当て画面を開く（いま表示中のゲームの上に出ます）", Btn::Primary)]).is_some() {
-            ui.send_t("pad_editor_open");
-            ui.close = true;
+        match c.buttons(ui, &[("割り当て画面を開く（いま表示中のゲームの上に出ます）", Btn::Primary), ("📤 書き出す", Btn::Normal), ("📥 読み込む", Btn::Normal)]) {
+            Some(0) => {
+                ui.send_t("pad_editor_open");
+                ui.close = true;
+            }
+            Some(1) => ui.send_t("pad_export"),
+            Some(2) => ui.send_t("pad_import"),
+            _ => {}
         }
+        c.note(ui, "書き出したファイルは別の PC や別のアプリ（GameDeck／PlayCockpit／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。");
         // #2 ホットキー完全カスタマイズ
         c.h3(ui, "ホットキー設定（変更・衝突検知・無効化）");
         if let Some(target_id) = self.capturing_hk.clone() {
@@ -1473,6 +1571,35 @@ fn game_runtime_rows(ui: &mut Ui, c: &mut Col, ro: &Value, key: Option<&str>) {
     c.note(ui, "SSAA は Unity WebGL・3D・Live2D のゲームを内部で高い解像度で描いてジャギーを減らします。全体管理ビューで 2 本以上並べたときと、VRAM が 80% を超えたときは自動で通常に戻します。");
 }
 
+impl Settings {
+    /// 改善案：F9 の検索結果。押すとそのタブのその見出しへ飛ぶ
+    fn search_results(&mut self, ui: &mut Ui, c: &mut Col, q: &str) {
+        let hits = search_hits(q);
+        c.h3(ui, &format!("「{}」の検索結果（{} 件）", q.trim(), hits.len()));
+        if hits.is_empty() {
+            c.note(ui, "見つかりませんでした。別の言葉でも試してください（例：「録画」「通知」「音量」「メモリ」）。");
+            return;
+        }
+        for (ti, head, text) in hits {
+            let label = if head.is_empty() { TABS[ti].1.to_string() } else { format!("{} ＞ {}", TABS[ti].1, head) };
+            if c.buttons(ui, &[(label.as_str(), Btn::Normal)]).is_some() {
+                self.tab = ti;
+                self.jump = (!head.is_empty()).then_some(head.clone());
+                self.again = true;
+                ui.set_edit(E_SEARCH, "");
+                ui.scroll_to_top(SCROLL);
+            }
+            if text != head {
+                let mut short: String = text.chars().take(80).collect();
+                if text.chars().count() > 80 {
+                    short.push('…');
+                }
+                c.note(ui, &short);
+            }
+        }
+    }
+}
+
 impl View for Settings {
     fn on_close(&mut self, out: &mut Vec<Action>) -> bool {
         if self.capturing_hk.take().is_some() {
@@ -1497,6 +1624,9 @@ impl View for Settings {
         let mut area = full.pad(16.0, 12.0);
         let head = area.split_top(28.0, 6.0);
         ui.text(head, "PlayCockpit 設定（F9 で閉じる）", theme::FS_BIG - 1.0, theme::TEXT, true, 0);
+        self.again = false;
+        let sw = (head.w * 0.34).clamp(180.0, 320.0);
+        let query = ui.edit(E_SEARCH, Rect::new(head.right() - 98.0 - sw, head.y, sw, 28.0), "", "設定を探す（例：録画・通知・音量）");
         if ui.button(Rect::new(head.right() - 90.0, head.y, 90.0, 28.0), "閉じる", Btn::Normal) {
             ui.send_t("close");
             ui.close = true;
@@ -1513,7 +1643,11 @@ impl View for Settings {
         }
         let view = Rect::new(0.0, area.y, full.w, area.h + 12.0);
         let off = ui.scroll_begin(SCROLL, view);
-        let mut c = Col { x: area.x, y: area.y - off, w: area.w - 12.0 };
+        let mut c = Col::new(area.x, area.y - off, area.w - 12.0);
+        c.jump = self.jump.take();
+        if !query.trim().is_empty() {
+            self.search_results(ui, &mut c, &query);
+        } else {
         match TABS[self.tab].0 {
             "display" => self.display(ui, &mut c),
             "perf" => self.perf(ui, &mut c),
@@ -1522,11 +1656,16 @@ impl View for Settings {
             "tools" => self.tools(ui, &mut c),
             _ => self.extra(ui, &mut c),
         }
+        }
+        if let Some(y) = c.jump_y {
+            ui.scroll_set(SCROLL, y - (area.y - off) - 4.0);
+            self.again = true;
+        }
         ui.scroll_end(SCROLL, view, c.y + 16.0, off);
     }
 
     fn timer_ms(&self) -> u32 {
-        if self.capturing_hk.is_some() {
+        if self.capturing_hk.is_some() || self.again {
             return 40;
         }
         // 録画時間・タイマーの残り時間を 1 秒ごとに更新
@@ -1608,7 +1747,7 @@ impl View for GameModal {
         let foot_h = 50.0;
         let view = Rect::new(0.0, 0.0, full.w, full.h - foot_h - 8.0);
         let off = ui.scroll_begin(0x5C0A, view);
-        let mut c = Col { x: area.x, y: area.y - off, w: area.w - 12.0 };
+        let mut c = Col::new(area.x, area.y - off, area.w - 12.0);
         let seed = !self.seeded;
         let ed = |ui: &mut Ui, id: u64, r: Rect, init: &str, ph: &str| -> String {
             let t = ui.edit(id, r, init, ph);
@@ -1760,6 +1899,16 @@ impl View for GameModal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_finds_headings_across_tabs() {
+        let h = search_hits("リプレイ");
+        assert!(h.iter().any(|(t, _, _)| TABS[*t].0 == "rec"), "{h:?}");
+        let h = search_hits("週のまとめ");
+        assert!(h.iter().any(|(t, head, _)| TABS[*t].0 == "extra" && head.contains("週のまとめ")), "{h:?}");
+        assert!(search_hits("").is_empty());
+        assert!(search_hits("ぜったいに無い言葉xyz").is_empty());
+    }
 
     #[test]
     fn hhmm_and_remaining() {

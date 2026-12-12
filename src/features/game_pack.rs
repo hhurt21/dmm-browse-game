@@ -2,7 +2,7 @@
 //! そのゲームの毎日のタイマーを 1 つの JSON にして、人と共有する。
 //! 個人の情報（メモ・タグ・プレイ時間・窓の位置・ログイン）は入れない。
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::config::{GameEntry, HOST_DMM, HOST_FANZA};
 

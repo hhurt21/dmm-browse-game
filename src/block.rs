@@ -21,5 +21,5 @@ pub fn blocked_urls(extra_dmm: bool) -> Vec<String> {
 }
 
 pub fn set_blocked_urls_params(extra_dmm: bool) -> String {
-    serde_json::json!({ "urls": blocked_urls(extra_dmm) }).to_string()
+    json!({ "urls": blocked_urls(extra_dmm) }).to_string()
 }

@@ -332,7 +332,7 @@ pub fn create_owned(owner: isize, style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, rect
     // WS_CLIPCHILDREN：入力欄（EDIT）の上を描き直しで塗らない（マウスを動かすたびに入力欄がちらつくのを防ぐ）
     let h = create(owner, style | WS_CLIPCHILDREN, ex, rect, view, false);
     if h != 0 {
-        let t: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
+        let t: Vec<u16> = crate::i18n::tr(title).encode_utf16().chain(Some(0)).collect();
         unsafe {
             let _ = SetWindowTextW(HWND(h as *mut _), PCWSTR(t.as_ptr()));
         }
@@ -624,6 +624,7 @@ impl View for TipView {
 
 /// 文字の大きさ（DIP）。折り返し幅 max_w
 fn text_size(s: &str, size: f32, max_w: f32) -> (f32, f32) {
+    let s = &*crate::i18n::tr(s);
     let Some(g) = gfx() else { return (max_w, size * 1.5) };
     let Some(f) = g.format(size, false, 3) else { return (max_w, size * 1.5) };
     let ws: Vec<u16> = s.encode_utf16().collect();

@@ -4,7 +4,7 @@
 
 use std::time::Instant;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::launcher::Launcher;
 use super::layout::{HStack, Rect};

@@ -1,6 +1,6 @@
 [package]
 name = "play-cockpit"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 license = "MIT"
 description = "Native Windows launcher & multi-view cockpit for PC games and browser games with D3D11 GPU upscaling and MP4 recording"
@@ -10,6 +10,7 @@ repository = "https://github.com/hhurt21/dmm-browse-game"
 wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 tao = { version = "0.37", default-features = false, features = ["rwh_06"] }
 webview2-com = "0.39"
+serde = { version = "1", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 windows-core = "0.62"
 windows = { version = "0.62", features = [
@@ -52,6 +53,7 @@ windows = { version = "0.62", features = [
     "Win32_System_Performance",
     "Win32_System_Pipes",
     "Win32_System_Power",
+    "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_ProcessStatus",
     "Win32_System_SystemInformation",
@@ -79,3 +81,11 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# 開発用・テストのビルドを軽くする（2026-12-13）。落ちたときにファイル名と行がわかれば足りるので行番号だけ、
+# ライブラリにはデバッグ用の情報を付けない（作業フォルダも大きくならない）
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

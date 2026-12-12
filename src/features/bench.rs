@@ -5,6 +5,8 @@
 //! `%LOCALAPPDATA%\PlayCockpit\logs\benchmark-日時.csv` に書き、終わったらアプリを閉じる。
 //! 1% Low FPS は 1 秒ごとの FPS の下位 1%（1 秒単位なので、フレーム単位の 1% Low より粗い）。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -65,7 +67,7 @@ pub fn percentile_low(values: &[u32], p: f64) -> u32 {
         return 0;
     }
     let mut v = values.to_vec();
-    v.sort_unstable();
+    v.ssort();
     let idx = (((v.len() as f64) * p / 100.0).ceil() as usize).saturating_sub(1).min(v.len() - 1);
     v[idx]
 }
@@ -94,7 +96,7 @@ pub fn to_csv(samples: &[Sample]) -> String {
     }
     out.push_str("\nsummary_game,avg_fps,low1pct_fps,min_fps,avg_game_ram_mb,samples\n");
     let mut sids: Vec<usize> = samples.iter().map(|s| s.sid).collect();
-    sids.sort_unstable();
+    sids.ssort();
     sids.dedup();
     for sid in sids {
         let rows: Vec<&Sample> = samples.iter().filter(|s| s.sid == sid).collect();

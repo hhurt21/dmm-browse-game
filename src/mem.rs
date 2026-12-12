@@ -1,6 +1,8 @@
 //! 自分と子孫プロセス（WebView2 の各役）の専用メモリと CPU 使用率を数え、
 //! 優先度ブースト＆Windows 省電力スロットリング（EcoQoS）解除を行う。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::time::{Duration, Instant};
@@ -351,7 +353,7 @@ mod tree_tests {
             .map(|(p, n)| (p, n.to_string()))
             .collect();
         let mut v = volume_targets(100, tree, &names);
-        v.sort();
+        v.ssort();
         assert_eq!(v, vec![100, 101, 102]);
     }
 

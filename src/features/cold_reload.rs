@@ -4,7 +4,7 @@
 //! 無操作が `require_idle_sec`（既定 600 秒）以上続いている場合だけゲームを読み直す。
 //! 操作中・録画中・リプレイ待機中のゲームは絶対に読み直さない。
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ColdReloadConfig {

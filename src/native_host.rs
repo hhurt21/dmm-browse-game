@@ -9,7 +9,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tao::event_loop::EventLoopProxy;
 use windows::Win32::Foundation::{COLORREF, HWND, POINT, RECT};
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
@@ -465,8 +465,8 @@ pub fn game_modal_icon(path: &str) {
 /// 「よろしいですか？」。OK なら true（メインスレッドで止まる標準のダイアログ）
 pub fn confirm(title: &str, body: &str) -> bool {
     let owner = owner_for_popup();
-    let t: Vec<u16> = title.encode_utf16().chain(Some(0)).collect();
-    let b: Vec<u16> = body.encode_utf16().chain(Some(0)).collect();
+    let t: Vec<u16> = crate::i18n::tr(title).encode_utf16().chain(Some(0)).collect();
+    let b: Vec<u16> = crate::i18n::tr(body).encode_utf16().chain(Some(0)).collect();
     unsafe {
         MessageBoxW(
             Some(HWND(owner as *mut _)),

@@ -6,6 +6,8 @@
 //! 対象ゲームのメインフレーム ID（`ICoreWebView2_20::FrameId`）だけのものに限る。
 //! 他のゲームと共有しているレンダラー・GPU プロセス・ブラウザ本体には触らない。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::sync::mpsc::{self, Sender};
 use std::sync::OnceLock;
 
@@ -93,7 +95,7 @@ pub fn exclusive_renderer_pids(entries: &[(u32, Vec<u32>)], main_id: u32) -> Vec
         .filter(|(pid, roots)| *pid != 0 && !roots.is_empty() && roots.iter().all(|r| *r == main_id))
         .map(|(pid, _)| *pid)
         .collect();
-    out.sort_unstable();
+    out.ssort();
     out.dedup();
     out
 }

@@ -4,7 +4,7 @@
 
 use std::any::Any;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::layout::Rect;
 use super::theme;

@@ -17,8 +17,14 @@ if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
 }
 $ver = $Matches[1]
 $tag = "v$ver"
+# 更新したあとに出す変更点（src/whats_new.txt）にこの版の行があるか
+$wn = Join-Path $root "src\whats_new.txt"
+if ((Test-Path $wn) -and -not (Select-String -Path $wn -Pattern ("^" + [regex]::Escape($ver) + "`t") -Quiet)) {
+  Write-Warning "src/whats_new.txt に $ver の行がありません（更新したあとの通知が「更新しました」だけになります）"
+}
 $binName = "play-cockpit-$tag.exe"
-if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "2" }
+# 同時に作る数（2026-12-13 に 2→6。空きメモリ 12GB で問題なし・SERAPHIM と同じ）
+if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "6" }
 
 function Test-Nightly {
   $list = (& rustup toolchain list 2>$null) -join "`n"
@@ -32,7 +38,8 @@ try {
   cargo clippy --all-targets -- -D warnings
   if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed" }
 
-  cargo test --release
+  # テストは開発用の設定で（最適化つきで作り直すのに 44 秒かかっていた → 4 秒。2026-12-13）
+  cargo test
   if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
   $useSlim = (-not $Stable) -and (Test-Nightly)
