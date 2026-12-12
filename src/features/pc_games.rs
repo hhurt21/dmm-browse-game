@@ -607,29 +607,75 @@ pub fn parse_dmm_cnf_str(text: &str) -> Vec<PcGame> {
 
 /// コマンドライン文字列をクォート考慮で引数ベクタに分割する
 pub fn split_args(input: &str) -> Vec<String> {
+    // Windows（CommandLineToArgvW）と同じ決まりで分ける：
+    // ・引用符の前の \ は 2 個で 1 個。奇数個なら引用符そのもの
+    // ・"" は空の引数として残す（空の値で後ろの引数がずれないように）
     let mut out = Vec::new();
     let mut cur = String::new();
+    let mut has = false;
     let mut in_quote = false;
     let mut chars = input.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '"' => in_quote = !in_quote,
-            '\\' if in_quote && chars.peek() == Some(&'"') => {
-                if let Some(q) = chars.next() {
-                    cur.push(q);
+            '\\' => {
+                let mut n = 1;
+                while chars.peek() == Some(&'\\') {
+                    chars.next();
+                    n += 1;
                 }
+                has = true;
+                if chars.peek() == Some(&'"') {
+                    cur.push_str(&"\\".repeat(n / 2));
+                    if n % 2 == 1 {
+                        chars.next();
+                        cur.push('"');
+                    }
+                } else {
+                    cur.push_str(&"\\".repeat(n));
+                }
+            }
+            '"' => {
+                has = true;
+                in_quote = !in_quote;
             }
             c if c.is_whitespace() && !in_quote => {
-                if !cur.is_empty() {
+                if has {
                     out.push(std::mem::take(&mut cur));
+                    has = false;
                 }
             }
-            _ => cur.push(c),
+            _ => {
+                has = true;
+                cur.push(c);
+            }
         }
     }
-    if !cur.is_empty() {
+    if has {
         out.push(cur);
     }
+    out
+}
+
+/// 引用符で囲む値の中身：" は \" に、引用符の直前に来る \ は 2 個にする
+fn escape_in_quotes(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    let mut bs = 0usize;
+    for c in s.chars() {
+        if c == '\\' {
+            bs += 1;
+            continue;
+        }
+        if c == '"' {
+            out.push_str(&"\\".repeat(bs * 2 + 1));
+            out.push('"');
+        } else {
+            out.push_str(&"\\".repeat(bs));
+            out.push(c);
+        }
+        bs = 0;
+    }
+    // 末尾の \ は閉じる引用符の前に来るので 2 倍にする
+    out.push_str(&"\\".repeat(bs * 2));
     out
 }
 
@@ -643,7 +689,7 @@ pub fn quote_arg_if_needed(s: &str) -> String {
         return s.to_string();
     }
     if s.chars().any(char::is_whitespace) {
-        format!("\"{}\"", s.replace('"', "\\\""))
+        format!("\"{}\"", escape_in_quotes(s))
     } else {
         s.to_string()
     }
@@ -658,7 +704,7 @@ fn replace_path_placeholder(tpl: &str, key: &str, val: &str) -> String {
         let after = &rest[idx + key.len()..];
         let after_quote = after.starts_with('"');
         if before_quote && after_quote {
-            out.push_str(&val.replace('"', "\\\""));
+            out.push_str(&escape_in_quotes(val));
         } else {
             out.push_str(&quote_arg_if_needed(val));
         }
@@ -1088,6 +1134,38 @@ pub fn create_pc_shortcut(g: &PcGame) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn split_args_windows_rules() {
+        // 末尾が \ のフォルダ（ドライブ直下など）でも引用符が閉じる
+        assert_eq!(split_args(r#"--dir "D:\\" --x"#), vec!["--dir", r"D:\", "--x"]);
+        // 空の値は空の引数として残る
+        assert_eq!(split_args(r#"--exe "" --x"#), vec!["--exe", "", "--x"]);
+        // 引用符の中の \" は引用符そのもの
+        assert_eq!(split_args(r#""a \"b\" c""#), vec![r#"a "b" c"#]);
+        // 普通のパスの \ はそのまま
+        assert_eq!(split_args(r"C:\a\b.exe -x"), vec![r"C:\a\b.exe", "-x"]);
+    }
+
+    #[test]
+    fn expand_template_root_dir_and_empty_exe() {
+        let mut g = PcGame::new_detected(
+            "game".into(),
+            "MANUAL".into(),
+            r"D:\".into(),
+            String::new(),
+            "1.0".into(),
+            true,
+        );
+        g.launch_args = String::new();
+        let e = expand_template(r#"--exe {exe} --dir "{dir}" --last"#, &g);
+        assert_eq!(split_args(&e), vec!["--exe", "", "--dir", r"D:\", "--last"]);
+        let e = expand_template("--dir {dir} --last", &g);
+        assert_eq!(split_args(&e), vec!["--dir", r"D:\", "--last"]);
+        g.install_dir = r"D:\My Games\".into();
+        let e = expand_template("--dir {dir} --last", &g);
+        assert_eq!(split_args(&e), vec!["--dir", r"D:\My Games\", "--last"]);
+    }
 
     #[test]
     fn official_titles_replace_only_auto_names() {

@@ -84,7 +84,19 @@ fn is_media_file(name: &str) -> bool {
     low.ends_with(".png") || low.ends_with(".mp4") || low.ends_with(".gif") || low.ends_with(".jpg") || low.ends_with(".webp")
 }
 
-fn collect_media(app_dir: &Path) -> Vec<MediaEntry> {
+/// アプリが付けた録画の名前か（{id}_{YYYYMMDD}_{HHMMSS}_…fps.mp4）
+fn is_app_recording(name: &str) -> bool {
+    let low = name.to_ascii_lowercase();
+    if !low.ends_with("fps.mp4") {
+        return false;
+    }
+    let parts: Vec<&str> = low.split('_').collect();
+    parts.windows(2).any(|w| {
+        w[0].len() == 8 && w[0].bytes().all(|c| c.is_ascii_digit()) && w[1].len() == 6 && w[1].bytes().all(|c| c.is_ascii_digit())
+    })
+}
+
+fn collect_media(app_dir: &Path, rec_dir: &Path) -> Vec<MediaEntry> {
     let mut out = Vec::new();
     for root in ["shots", "recordings", "clips"] {
         let base = app_dir.join(root);
@@ -108,20 +120,40 @@ fn collect_media(app_dir: &Path) -> Vec<MediaEntry> {
             }
         }
     }
+    // 録画の保存先をアプリのフォルダの外に変えているときは、そこも数える。
+    // ほかのファイルを消さないよう、アプリが付けた名前の録画（.mp4）だけ・下のフォルダは replays だけ
+    if !rec_dir.starts_with(app_dir) {
+        for dir in [rec_dir.to_path_buf(), rec_dir.join("replays")] {
+            let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+            for e in rd.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !is_app_recording(&name) {
+                    continue;
+                }
+                if let Ok(meta) = e.metadata() {
+                    if !meta.is_file() {
+                        continue;
+                    }
+                    let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+                    out.push(MediaEntry { path: e.path(), name, size: meta.len(), mtime });
+                }
+            }
+        }
+    }
     out
 }
 
-pub fn total_media_mb(app_dir: &Path) -> u64 {
-    collect_media(app_dir).iter().map(|e| e.size).sum::<u64>() / (1024 * 1024)
+pub fn total_media_mb(app_dir: &Path, rec_dir: &Path) -> u64 {
+    collect_media(app_dir, rec_dir).iter().map(|e| e.size).sum::<u64>() / (1024 * 1024)
 }
 
-pub fn run_cleanup(app_dir: &Path, cfg: &StorageRotConfig) -> (usize, u64) {
-    run_cleanup_at(app_dir, cfg, SystemTime::now())
+pub fn run_cleanup(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig) -> (usize, u64) {
+    run_cleanup_at(app_dir, rec_dir, cfg, SystemTime::now())
 }
 
-fn run_cleanup_at(app_dir: &Path, cfg: &StorageRotConfig, now: SystemTime) -> (usize, u64) {
+fn run_cleanup_at(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig, now: SystemTime) -> (usize, u64) {
     let favs = load_favorites(app_dir);
-    let mut entries = collect_media(app_dir);
+    let mut entries = collect_media(app_dir, rec_dir);
     entries.sort_by_key(|e| e.mtime);
     let mut removed = 0usize;
     let mut freed = 0u64;
@@ -164,7 +196,7 @@ fn run_cleanup_at(app_dir: &Path, cfg: &StorageRotConfig, now: SystemTime) -> (u
 
 static LAST_AUTO: Mutex<Option<Instant>> = Mutex::new(None);
 
-pub fn maybe_cleanup_async(app_dir: &Path, cfg: &StorageRotConfig) {
+pub fn maybe_cleanup_async(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig) {
     if !cfg.enabled || (cfg.max_gb == 0 && cfg.max_days == 0) {
         return;
     }
@@ -175,15 +207,37 @@ pub fn maybe_cleanup_async(app_dir: &Path, cfg: &StorageRotConfig) {
         *g = Some(Instant::now());
     }
     let dir = app_dir.to_path_buf();
+    let rec = rec_dir.to_path_buf();
     let cfg = cfg.clone();
     std::thread::spawn(move || {
-        let _ = run_cleanup(&dir, &cfg);
+        let _ = run_cleanup(&dir, &rec, &cfg);
     });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn custom_recording_dir_counts_only_app_recordings() {
+        let base = std::env::temp_dir().join(format!("rot_rec_{}", std::process::id()));
+        let app = base.join("app");
+        let rec = base.join("videos");
+        std::fs::create_dir_all(app.join("shots")).unwrap();
+        std::fs::create_dir_all(rec.join("replays")).unwrap();
+        std::fs::create_dir_all(rec.join("other")).unwrap();
+        std::fs::write(rec.join("aigis_20261127_233015_av1_60fps.mp4"), vec![0u8; 10]).unwrap();
+        std::fs::write(rec.join("replays").join("aigis_20261127_233520_replay30s_h264_45fps.mp4"), vec![0u8; 10]).unwrap();
+        // 利用者のほかの動画・下のフォルダは数えない
+        std::fs::write(rec.join("family.mp4"), vec![0u8; 10]).unwrap();
+        std::fs::write(rec.join("other").join("x_20261127_233015_av1_60fps.mp4"), vec![0u8; 10]).unwrap();
+        let names: Vec<String> = collect_media(&app, &rec).into_iter().map(|e| e.name).collect();
+        assert_eq!(names.len(), 2, "{names:?}");
+        assert!(is_app_recording("aigis_20261127_233015_av1_60fps.mp4"));
+        assert!(!is_app_recording("aigis_20261127_233015_av1_60fps.mp4.part"));
+        assert!(!is_app_recording("family.mp4"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn rotation_respects_days_size_and_favorites() {
@@ -200,7 +254,7 @@ mod tests {
 
         let cfg = StorageRotConfig { enabled: true, max_gb: 0, max_days: 7 };
         let future = SystemTime::now() + Duration::from_secs(10 * 86400);
-        let (n, freed) = run_cleanup_at(&dir, &cfg, future);
+        let (n, freed) = run_cleanup_at(&dir, &dir.join("recordings"), &cfg, future);
         assert_eq!(n, 2);
         assert_eq!(freed, 3072);
         assert!(!old_p.exists());

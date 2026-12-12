@@ -206,6 +206,7 @@ static ACTIVE: Mutex<Option<PadMap>> = Mutex::new(None);
 static GAME: Mutex<String> = Mutex::new(String::new());
 static CAPTURE: AtomicBool = AtomicBool::new(false);
 static PAD_CONNECTED: AtomicBool = AtomicBool::new(false);
+static TYPING: AtomicBool = AtomicBool::new(false);
 
 pub fn set_active(m: &PadMap) {
     if let Ok(mut g) = ACTIVE.lock() {
@@ -225,6 +226,33 @@ pub fn set_game(key: &str) {
 /// 割り当て画面が開いている間は、割り当てを動かさずに押されたボタンを知らせる
 pub fn set_capture(on: bool) {
     CAPTURE.store(on, Ordering::Relaxed);
+}
+
+/// ゲームの中の文字入力欄にカーソルがあるか（ページから知らせてもらう）
+pub fn set_typing(on: bool) {
+    TYPING.store(on, Ordering::Relaxed);
+}
+
+/// 文字を入力している最中か（ゲームの入力欄か、アプリの設定の入力欄）。このあいだはキーの割り当てを動かさない
+fn typing_now() -> bool {
+    if TYPING.load(Ordering::Relaxed) {
+        return true;
+    }
+    use windows::Win32::UI::WindowsAndMessaging::{GetClassNameW, GetForegroundWindow, GetGUIThreadInfo, GetWindowThreadProcessId, GUITHREADINFO};
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.0.is_null() {
+            return false;
+        }
+        let tid = GetWindowThreadProcessId(fg, None);
+        let mut gi = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+        if GetGUIThreadInfo(tid, &mut gi).is_err() || gi.hwndFocus.0.is_null() {
+            return false;
+        }
+        let mut buf = [0u16; 32];
+        let n = GetClassNameW(gi.hwndFocus, &mut buf) as usize;
+        String::from_utf16_lossy(&buf[..n.min(buf.len())]).eq_ignore_ascii_case("Edit")
+    }
 }
 
 pub fn pad_connected() -> bool {
@@ -450,7 +478,7 @@ pub fn spawn(out: impl Fn(PadOut) -> bool + Send + 'static) {
                             cur.insert(name);
                         }
                     }
-                } else if !ctrl_alt {
+                } else if !ctrl_alt && !typing_now() {
                     for b in map.binds(&game) {
                         if let Some(vk) = b.input.strip_prefix("key:").and_then(|k| k.parse::<i32>().ok()) {
                             if unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 } != 0 {

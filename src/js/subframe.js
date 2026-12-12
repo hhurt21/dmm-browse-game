@@ -32,6 +32,43 @@
     } catch (e) {}
   };
 
+  // ---- 全フレーム共通：文字の入力欄にカーソルがある間は、キーの割り当てを止めてもらう ----
+  (() => {
+    const editable = (el) => {
+      if (!el) return false;
+      if (el.isContentEditable) return true;
+      const t = (el.tagName || "").toLowerCase();
+      if (t === "textarea") return !el.readOnly && !el.disabled;
+      if (t !== "input") return false;
+      if (el.readOnly || el.disabled) return false;
+      return !/^(button|checkbox|radio|range|color|file|image|reset|submit|hidden)$/i.test(el.type || "text");
+    };
+    const isTop = window.top === window;
+    let last = null;
+    const tell = (on) => {
+      if (isTop) send({ t: "pad_typing", on });
+      else try { window.top.postMessage({ __dfpTyping: on }, "*"); } catch (e) {}
+    };
+    const report = () => {
+      let on = false;
+      try { on = document.hasFocus() && editable(document.activeElement); } catch (e) {}
+      if (on === last) return;
+      last = on;
+      tell(on);
+    };
+    const later = () => setTimeout(report, 0);
+    window.addEventListener("focusin", report, true);
+    window.addEventListener("focusout", later, true);
+    window.addEventListener("blur", later);
+    window.addEventListener("focus", later);
+    if (isTop && window.__dfpMsgHub) {
+      window.__dfpMsgHub((ev) => {
+        const d = ev && ev.data;
+        if (d && typeof d.__dfpTyping === "boolean") send({ t: "pad_typing", on: d.__dfpTyping });
+      });
+    }
+  })();
+
   // ---- 全フレーム共通：非アクティブ時でもアニメーション・動画・進行を止めない制御（認証・決済は除外） ----
   (() => {
     const h = (location.hostname || "").toLowerCase();

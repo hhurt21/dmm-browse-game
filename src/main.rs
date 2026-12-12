@@ -1371,7 +1371,7 @@ fn main() -> wry::Result<()> {
     features::padmap::set_active(&settings.padmap);
     // ゲーム画面の表示範囲（ページの点）。コントローラー・キー割り当てのクリック位置に使う
     let mut pad_rects: HashMap<usize, (f64, f64, f64, f64)> = HashMap::new();
-    features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
+    features::storage_rot::maybe_cleanup_async(&dir, &settings.recording.resolve_output_dirs(&dir).0, &settings.storage_rot);
     sidekit::apply_cfg(&settings.kit);
     let mut kit_tick: u32 = 0;
     if settings.clear_cache_next_boot && !opt.child {
@@ -1821,6 +1821,8 @@ fn main() -> wry::Result<()> {
     let mut gpu_runtime_paused = false;
     // 割り当て画面のあいだだけ超解像を止めた（閉じたら戻す）
     let mut pad_gpu_hold = false;
+    // 割り当て画面を開いているゲーム（読み直し・停止で閉じた合図が来ないときに後始末する）
+    let mut pad_editor_sid: Option<usize> = None;
 
     let mut notice: Option<(String, Instant)> = None;
     let mut session_stalls: HashMap<usize, watch::Stall> = HashMap::new();
@@ -2945,7 +2947,7 @@ fn main() -> wry::Result<()> {
             "burst_summary": last_burst_summary,
             "hotkeys": settings.hotkeys.to_value(),
             "storage_rot": settings.storage_rot.to_value(),
-            "media_total_mb": features::storage_rot::total_media_mb(&dir_for_menu),
+            "media_total_mb": features::storage_rot::total_media_mb(&dir_for_menu, &settings.recording.resolve_output_dirs(&dir_for_menu).0),
             "notify": settings.notify.to_value(),
             "defender_cmd": "Add-MpPreference -ExclusionPath '%LOCALAPPDATA%\\PlayCockpit\\WebView2'",
         });
@@ -3024,7 +3026,7 @@ fn main() -> wry::Result<()> {
                 UserEvent::Notice(msg) => {
                     // v1.1.0：タイトルだけでなく通知にも出す（DNS クリアの結果など）
                     if msg.starts_with("スクショを保存") {
-                        features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
+                        features::storage_rot::maybe_cleanup_async(&dir, &settings.recording.resolve_output_dirs(&dir).0, &settings.storage_rot);
                     }
                     native_host::toast(&msg, None, 5000, msg.starts_with('⚠'));
                     notice = Some((msg, Instant::now() + Duration::from_secs(6)));
@@ -3409,7 +3411,7 @@ fn main() -> wry::Result<()> {
                         };
                         let which = if is_replay { "replays" } else { "recordings" };
                         notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
-                        features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
+                        features::storage_rot::maybe_cleanup_async(&dir, &settings.recording.resolve_output_dirs(&dir).0, &settings.storage_rot);
                         {
                             native_host::toast(&(msg), Some(("📂 フォルダを開く".to_string(), json!({ "t": "open_dir", "which": which }))), 5000, false);
                         }
@@ -3749,6 +3751,18 @@ fn main() -> wry::Result<()> {
                 UserEvent::Tick => {
                     {
                         pad_rects.retain(|id, _| sessions.iter().any(|s| s.sid == *id));
+                        if pad_editor_sid.is_some_and(|id| !sessions.iter().any(|s| s.sid == id)) {
+                            pad_editor_sid = None;
+                            features::padmap::set_capture(false);
+                            if pad_gpu_hold {
+                                pad_gpu_hold = false;
+                                gpu_runtime_paused = false;
+                                sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
+                            }
+                        }
                         features::padmap::set_game(&focus_target(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)).map(|s| s.key()).unwrap_or_default());
                         // v1.0 7章・8章の見回り
                         runtime_opt::set_cap_config(&settings.runtime_opt);
@@ -4540,10 +4554,6 @@ fn main() -> wry::Result<()> {
                         let Some(sess) = focus_target(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)) else {
                             return;
                         };
-                        // ゲーム画面が出ていないとき（ログイン画面など）は何もしない
-                        let Some(rect) = pad_rects.get(&sess.sid).copied() else {
-                            return;
-                        };
                         match &a {
                             features::padmap::Action::App(id) => {
                                 if let Some(vk) = features::padmap::fkey_vk(id) {
@@ -4553,6 +4563,10 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                             features::padmap::Action::Click { .. } => {
+                                // ゲーム画面が出ていないとき（ログイン画面など）は押さない（アプリの操作は動かす）
+                                let Some(rect) = pad_rects.get(&sess.sid).copied() else {
+                                    return;
+                                };
                                 let Some((x, y)) = features::padmap::pick_point(&a, rect) else {
                                     return;
                                 };
@@ -4738,7 +4752,7 @@ fn main() -> wry::Result<()> {
                 UserEvent::ClipSaved { filename, frames } => {
                     let msg = format!("🎬 GIFクリップ保存完了（{frames}フレーム）：{filename}");
                     notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
-                    features::storage_rot::maybe_cleanup_async(&dir, &settings.storage_rot);
+                    features::storage_rot::maybe_cleanup_async(&dir, &settings.recording.resolve_output_dirs(&dir).0, &settings.storage_rot);
                     {
                         native_host::toast(&(msg), Some(("📂 クリップフォルダ".to_string(), json!({ "t": "open_dir", "which": "clips" }))), 8500, false);
                     }
@@ -6738,14 +6752,15 @@ fn main() -> wry::Result<()> {
                         }
                         Some("storage_rot_now") => {
                             let d = dir.clone();
+                            let rd = settings.recording.resolve_output_dirs(&dir).0;
                             let cfg = settings.storage_rot.clone();
                             let px = proxy.clone();
                             std::thread::spawn(move || {
-                                let (n, mb) = features::storage_rot::run_cleanup(&d, &cfg);
+                                let (n, mb) = features::storage_rot::run_cleanup(&d, &rd, &cfg);
                                 let msg = if n == 0 {
                                     "整理対象のファイルはありませんでした".to_string()
                                 } else {
-                                    format!("メディアを整理しました（{n} 件 / {mb} MB 削減）")
+                                    format!("メディアを整理しました（{n} 件 / {:.1} MB 削減）", mb as f64 / 1_048_576.0)
                                 };
                                 let _ = px.send_event(UserEvent::Notice(msg));
                             });
@@ -8397,6 +8412,9 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                         }
+                        Some("pad_typing") => {
+                            features::padmap::set_typing(v["on"].as_bool().unwrap_or(false));
+                        }
                         Some("pad_rect") => {
                             if let Some(sid) = match from { WebViewId::Session(s) => Some(s), _ => None } {
                                 let (x, y, w, h) = (
@@ -8413,6 +8431,7 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         Some("pad_editor_closed") => {
+                            pad_editor_sid = None;
                             features::padmap::set_capture(false);
                             if pad_gpu_hold {
                                 pad_gpu_hold = false;
@@ -8452,6 +8471,7 @@ fn main() -> wry::Result<()> {
                                 gpu_runtime_paused = true;
                                 pad_gpu_hold = true;
                             }
+                            pad_editor_sid = Some(sess.sid);
                             let key = sess.key();
                             let binds: Vec<Value> = settings.padmap.binds(&key).iter().map(|b| b.to_value()).collect();
                             let actions: Vec<Value> = native_ui::keybar::FKEYS
@@ -8481,6 +8501,21 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         Some("page_ready") => {
+                            features::padmap::set_typing(false);
+                            if let WebViewId::Session(s) = &from {
+                                if pad_editor_sid == Some(*s) {
+                                    pad_editor_sid = None;
+                                    features::padmap::set_capture(false);
+                                    if pad_gpu_hold {
+                                        pad_gpu_hold = false;
+                                        gpu_runtime_paused = false;
+                                        sync_display(
+                                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                    );
+                                    }
+                                }
+                            }
                             if let WebViewId::Session(sid) = from {
                                 if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
                                     sess.last_applied_perf.borrow_mut().clear();

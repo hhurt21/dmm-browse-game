@@ -271,20 +271,26 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
       } else {
         let start = null;
         let box = null;
-        layer.addEventListener("mousedown", (e) => {
+        // 枠の外で離しても受け取れるよう、押した間はポインターをこの層につかまえておく
+        layer.addEventListener("pointerdown", (e) => {
+          if (e.button !== 0) return;
           start = frac(e);
+          if (box) box.remove();
           box = el("div", { class: "drag" });
           root.append(box);
+          try {
+            layer.setPointerCapture(e.pointerId);
+          } catch (err) {}
           e.preventDefault();
         });
-        layer.addEventListener("mousemove", (e) => {
+        layer.addEventListener("pointermove", (e) => {
           if (!start || !box) return;
           const p = frac(e);
           const x = Math.min(start.x, p.x);
           const y = Math.min(start.y, p.y);
           box.style.cssText = `left:${g.x + x * g.w}px;top:${g.y + y * g.h}px;width:${Math.abs(p.x - start.x) * g.w}px;height:${Math.abs(p.y - start.y) * g.h}px`;
         });
-        layer.addEventListener("mouseup", (e) => {
+        const finish = (e) => {
           if (!start) return;
           const p = frac(e);
           const x = Math.min(start.x, p.x);
@@ -299,6 +305,12 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
             return;
           }
           addBind({ in: st.pending.in, do: "click", x, y, w, h });
+        };
+        layer.addEventListener("pointerup", finish);
+        layer.addEventListener("pointercancel", () => {
+          start = null;
+          if (box) box.remove();
+          box = null;
         });
       }
       root.append(layer);
