@@ -1,5 +1,5 @@
 ﻿# Cargo.toml の version を読み取り、リリース用のバージョン付きバイナリ
-# target\release\play-cockpit-v<version>.exe と .sha256 を生成する。
+# target\release\browser-game-launcher-v<version>.exe と .sha256 を生成する。
 #
 # 既定では AV 誤検知を抑えるため標準の stable ビルドを使用する。
 # 既定で nightly の build-std ビルド（小さく作る）を試みる。-Stable で通常ビルド（セクション結合・メタデータ除去等の過激な最適化は行わない）。
@@ -17,8 +17,14 @@ if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') {
 }
 $ver = $Matches[1]
 $tag = "v$ver"
-$binName = "play-cockpit-$tag.exe"
-if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "2" }
+# 更新したあとに出す変更点（src/whats_new.txt）にこの版の行があるか
+$wn = Join-Path $root "src\whats_new.txt"
+if ((Test-Path $wn) -and -not (Select-String -Path $wn -Pattern ("^" + [regex]::Escape($ver) + "`t") -Quiet)) {
+  Write-Warning "src/whats_new.txt に $ver の行がありません（更新したあとの通知が「更新しました」だけになります）"
+}
+$binName = "browser-game-launcher-$tag.exe"
+# 同時に作る数（2026-12-13 に 2→6。空きメモリ 12GB で問題なし・SERAPHIM と同じ）
+if (-not $env:CARGO_BUILD_JOBS) { $env:CARGO_BUILD_JOBS = "6" }
 
 function Test-Nightly {
   $list = (& rustup toolchain list 2>$null) -join "`n"
@@ -32,7 +38,8 @@ try {
   cargo clippy --all-targets -- -D warnings
   if ($LASTEXITCODE -ne 0) { throw "cargo clippy failed" }
 
-  cargo test --release
+  # テストは開発用の設定で（最適化つきで作り直すのに 44 秒かかっていた → 4 秒。2026-12-13）
+  cargo test
   if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
   $useSlim = (-not $Stable) -and (Test-Nightly)
@@ -53,16 +60,16 @@ try {
       $env:RUSTFLAGS = $oldFlags
       $env:CARGO_TARGET_DIR = $oldTarget
     }
-    $src = Join-Path $root "target-slim\x86_64-pc-windows-msvc\release\play-cockpit.exe"
+    $src = Join-Path $root "target-slim\x86_64-pc-windows-msvc\release\browser-game-launcher.exe"
   } else {
     cargo build --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-    $src = Join-Path $root "target\release\play-cockpit.exe"
+    $src = Join-Path $root "target\release\browser-game-launcher.exe"
   }
 
   $dst = Join-Path $root "target\release\$binName"
   New-Item -ItemType Directory -Force (Join-Path $root "target\release") | Out-Null
-  Get-ChildItem (Join-Path $root "target\release\play-cockpit-v*.exe") -ErrorAction SilentlyContinue |
+  Get-ChildItem (Join-Path $root "target\release\browser-game-launcher-v*.exe") -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -ne $binName } |
     ForEach-Object { Remove-Item $_.FullName -Force -ErrorAction SilentlyContinue }
   Copy-Item $src $dst -Force

@@ -161,7 +161,7 @@ pub fn start() {
 
 fn log(line: &str) {
     let Some(dir) = std::env::var_os("LOCALAPPDATA") else { return };
-    let p = std::path::PathBuf::from(dir).join("PlayCockpit").join("audio_identity.log");
+    let p = std::path::PathBuf::from(dir).join("BrowserGameLauncher").join("audio_identity.log");
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
         let _ = writeln!(f, "{t} {line}");

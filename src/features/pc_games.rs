@@ -6,12 +6,14 @@
 //!   2. `direct`：ローカル `.exe` 直接起動（コマンドライン引数・管理者昇格・優先度ブースト対応）
 //!   3. `external`：ユーザーが明示指定した任意の外部コマンドへの連携
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::config::atomic_write;
 
@@ -361,7 +363,7 @@ impl PcStore {
     pub fn auto_named_targets(&self) -> Vec<(String, String)> {
         self.games
             .iter()
-            .filter(|g| g.game_type != "CUSTOM" && name_is_auto(g))
+            .filter(|g| matches!(g.game_type.as_str(), "ACL" | "GCL") && name_is_auto(g))
             .map(|g| (g.id.clone(), g.game_type.clone()))
             .collect()
     }
@@ -385,10 +387,9 @@ impl PcStore {
     }
 
     pub fn rescan_default(&mut self) -> (usize, usize) {
-        let Some(cnf) = default_dmm_cnf_path() else {
-            return (0, 0);
-        };
-        let detected = scan_dmm_cnf(&cnf);
+        let mut detected = default_dmm_cnf_path().map(|cnf| scan_dmm_cnf(&cnf)).unwrap_or_default();
+        // 改善案：Steam・Epic Games のインストール済みゲームも読む（読み取り専用）
+        detected.extend(super::stores::scan_all());
         self.merge_detected(detected)
     }
 
@@ -439,10 +440,10 @@ impl PcStore {
             .filter(|g| self.show_uninstalled || g.installed || running.contains_key(&g.id))
             .collect();
         match self.sort_mode.as_str() {
-            "recent" => list.sort_by(|a, b| b.last_played_unix.cmp(&a.last_played_unix).then_with(|| a.name.cmp(&b.name))),
-            "playtime" => list.sort_by(|a, b| b.play_secs_total.cmp(&a.play_secs_total).then_with(|| a.name.cmp(&b.name))),
-            "name" => list.sort_by_key(|a| a.name.to_lowercase()),
-            _ => list.sort_by(|a, b| {
+            "recent" => list.ssort_by(|a, b| b.last_played_unix.cmp(&a.last_played_unix).then_with(|| a.name.cmp(&b.name))),
+            "playtime" => list.ssort_by(|a, b| b.play_secs_total.cmp(&a.play_secs_total).then_with(|| a.name.cmp(&b.name))),
+            "name" => list.ssort_by_key(|a| a.name.to_lowercase()),
+            _ => list.ssort_by(|a, b| {
                 running.contains_key(&b.id).cmp(&running.contains_key(&a.id))
                     .then_with(|| b.favorite.cmp(&a.favorite))
                     .then_with(|| b.last_played_unix.cmp(&a.last_played_unix))
@@ -726,6 +727,9 @@ pub fn expand_template(tpl: &str, g: &PcGame) -> String {
 
 /// 公式スキーム URL を組み立てる
 pub fn build_scheme_url(g: &PcGame) -> Result<String, String> {
+    if let Some(u) = super::stores::launch_url(g) {
+        return u;
+    }
     if !is_safe_product_id(&g.id) {
         return Err("productId が不正なため公式スキームで起動できません".into());
     }

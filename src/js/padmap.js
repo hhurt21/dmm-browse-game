@@ -124,7 +124,7 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
   const actionText = (b) => {
     if (b.do === "app") {
       const a = (st.actions || []).find((x) => x.id === b.id);
-      return `アプリの操作：${a ? `${a.id} ${a.label}` : b.id}`;
+      return 'アプリの操作：' + (a ? a.id + ' ' + a.label : b.id);
     }
     const pct = (v) => `${Math.round(v * 100)}%`;
     return b.w > 0 || b.h > 0

@@ -3,9 +3,11 @@
 //! 周回（#15 カウンターとメモ・CSV）／通信（#5 相手先ごとの遅れと CPU）。
 //! 残り時間は 1 秒ごとにこの画面で数え直す（main から毎秒は送らない）
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::any::Any;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::layout::Rect;
 use super::theme;
@@ -73,7 +75,7 @@ impl SidePanel {
         let mut list: Vec<Value> = self.data["timers"].as_array().cloned().unwrap_or_default();
         list.retain(|t| t["enabled"].as_bool() == Some(true));
         // カウントダウンを残り時間の短い順、そのあと毎日の通知
-        list.sort_by_key(|t| if t["kind"] == "countdown" { t["fire_at_unix"].as_i64().unwrap_or(0) } else { i64::MAX });
+        list.ssort_by_key(|t| if t["kind"] == "countdown" { t["fire_at_unix"].as_i64().unwrap_or(0) } else { i64::MAX });
         if list.is_empty() {
             ui.text(Rect::new(x, y, w, 22.0), "動いているタイマーはありません", theme::FS, theme::SUB, false, 0);
             y += 26.0;

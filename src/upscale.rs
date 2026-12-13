@@ -1792,7 +1792,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             }
             if let Some((gx, gy)) = map_to_game(lparam) {
                 let btns = OVERLAY_BUTTONS.load(Ordering::Relaxed);
-                send_mouse(serde_json::json!({
+                send_mouse(json!({
                     "type": "mouseMoved", "x": gx, "y": gy, "buttons": btns,
                 }));
             }
@@ -1821,7 +1821,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 SetCapture(hwnd);
             }
             if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(serde_json::json!({
+                send_mouse(json!({
                     "type": "mousePressed", "x": gx, "y": gy,
                     "button": "left", "buttons": 1, "clickCount": 1,
                 }));
@@ -1830,7 +1830,7 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_LBUTTONDBLCLK => {
             if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(serde_json::json!({
+                send_mouse(json!({
                     "type": "mousePressed", "x": gx, "y": gy,
                     "button": "left", "buttons": 1, "clickCount": 2,
                 }));
@@ -1847,7 +1847,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let _ = ReleaseCapture();
             }
             if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(serde_json::json!({
+                send_mouse(json!({
                     "type": "mouseReleased", "x": gx, "y": gy,
                     "button": "left", "buttons": next, "clickCount": 1,
                 }));
@@ -1860,7 +1860,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 SetCapture(hwnd);
             }
             if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(serde_json::json!({
+                send_mouse(json!({
                     "type": "mousePressed", "x": gx, "y": gy,
                     "button": "right", "buttons": 2, "clickCount": 1,
                 }));
@@ -1873,7 +1873,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let _ = ReleaseCapture();
             }
             if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(serde_json::json!({
+                send_mouse(json!({
                     "type": "mouseReleased", "x": gx, "y": gy,
                     "button": "right", "buttons": next, "clickCount": 1,
                 }));
@@ -1886,7 +1886,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 SetCapture(hwnd);
             }
             if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(serde_json::json!({
+                send_mouse(json!({
                     "type": "mousePressed", "x": gx, "y": gy,
                     "button": "middle", "buttons": 4, "clickCount": 1,
                 }));
@@ -1899,7 +1899,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 let _ = ReleaseCapture();
             }
             if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(serde_json::json!({
+                send_mouse(json!({
                     "type": "mouseReleased", "x": gx, "y": gy,
                     "button": "middle", "buttons": next, "clickCount": 1,
                 }));
@@ -1911,7 +1911,7 @@ unsafe extern "system" fn overlay_wnd_proc(
             let zoom = (OVERLAY_CAP_ZOOM_MILLI.load(Ordering::Relaxed).clamp(250, 1000) as f64) / 1000.0;
             let cx = OVERLAY_SRC_W.load(Ordering::Relaxed) as f64 * 0.5 * zoom;
             let cy = OVERLAY_SRC_H.load(Ordering::Relaxed) as f64 * 0.5 * zoom;
-            send_mouse(serde_json::json!({
+            send_mouse(json!({
                 "type": "mouseWheel", "x": cx, "y": cy, "deltaX": 0.0, "deltaY": -delta,
             }));
             LRESULT(0)
@@ -1926,7 +1926,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                 }
                 return LRESULT(0);
             }
-            send_key_cdp(serde_json::json!({
+            send_key_cdp(json!({
                 "type": "rawKeyDown",
                 "windowsVirtualKeyCode": vk,
                 "nativeVirtualKeyCode": vk,
@@ -1936,7 +1936,7 @@ unsafe extern "system" fn overlay_wnd_proc(
         }
         WM_KEYUP | WM_SYSKEYUP => {
             let vk = wparam.0 as u32;
-            send_key_cdp(serde_json::json!({
+            send_key_cdp(json!({
                 "type": "keyUp",
                 "windowsVirtualKeyCode": vk,
                 "nativeVirtualKeyCode": vk,
@@ -1947,7 +1947,7 @@ unsafe extern "system" fn overlay_wnd_proc(
         WM_CHAR => {
             if let Some(ch) = char::from_u32(wparam.0 as u32) {
                 if !ch.is_control() || ch == '\r' || ch == '\t' {
-                    send_key_cdp(serde_json::json!({
+                    send_key_cdp(json!({
                         "type": "char",
                         "text": ch.to_string(),
                         "modifiers": current_cdp_modifiers(),

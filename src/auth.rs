@@ -5,11 +5,13 @@
 //! - 配布用の `.exe` には一切含まれず、別 PC / 別ユーザーへ `.exe` を渡したときは必ず新規ログインが必要。
 //! - PlayCockpit のアップデートでバイナリが入れ替わってもログイン状態を維持する。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2, ICoreWebView2Cookie, ICoreWebView2CookieManager, ICoreWebView2_2,
     COREWEBVIEW2_COOKIE_SAME_SITE_KIND,
@@ -144,7 +146,7 @@ pub fn merge_cookies(
         map.insert(key, c);
     }
     let mut out: Vec<SavedCookie> = map.into_values().collect();
-    out.sort_by(|a, b| {
+    out.ssort_by(|a, b| {
         a.domain
             .cmp(&b.domain)
             .then_with(|| a.path.cmp(&b.path))

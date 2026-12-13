@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// コントローラーのボタン名（保存・表示に使う）と XInput のビット
 pub const PAD_BUTTONS: &[(&str, &str, u16)] = &[
@@ -147,6 +147,38 @@ impl PadMap {
         } else {
             self.games.insert(game.to_string(), binds);
         }
+    }
+
+    /// 書き出し用の JSON（ゲームごとの割り当てだけ。オン／オフやカーソルの設定は入れない）
+    pub fn export_text(&self) -> String {
+        let games: serde_json::Map<String, Value> =
+            self.games.iter().map(|(k, l)| (k.clone(), Value::Array(l.iter().map(Bind::to_value).collect()))).collect();
+        serde_json::to_string_pretty(&json!({ "padmap_export": 1, "games": games })).unwrap_or_default()
+    }
+
+    /// 読み込み。書き出したファイルのほか settings.json の padmap 欄そのままも受ける。
+    /// 入っていたゲームの割り当てだけ置き換え、他のゲームは残す。戻り値は読み込んだゲームの数。
+    pub fn import_text(&mut self, text: &str) -> Result<usize, String> {
+        let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| "JSON として読めませんでした".to_string())?;
+        let root = if v["games"].is_object() { &v } else { &v["padmap"] };
+        let Some(o) = root["games"].as_object() else {
+            return Err("キーの割り当てのファイルではありません".into());
+        };
+        let mut n = 0;
+        for (k, list) in o.iter().take(500) {
+            if k.is_empty() || k.len() > 200 {
+                continue;
+            }
+            let binds = binds_from_json(list);
+            if !binds.is_empty() {
+                self.games.insert(k.clone(), binds);
+                n += 1;
+            }
+        }
+        if n == 0 {
+            return Err("読み込める割り当てがありませんでした".into());
+        }
+        Ok(n)
     }
 }
 
@@ -541,6 +573,22 @@ pub fn spawn(out: impl Fn(PadOut) -> bool + Send + 'static) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn export_import_roundtrip() {
+        let mut a = PadMap::default();
+        a.set_binds("g1", binds_from_json(&json!([{ "in": "key:65", "do": "app", "id": "F5" }])));
+        let text = a.export_text();
+        let mut b = PadMap::default();
+        b.set_binds("g2", binds_from_json(&json!([{ "in": "pad:A", "do": "click", "x": 0.5, "y": 0.5, "w": 0, "h": 0 }])));
+        assert_eq!(b.import_text(&text), Ok(1));
+        assert_eq!(b.binds("g1").len(), 1);
+        assert_eq!(b.binds("g2").len(), 1, "他のゲームは残す");
+        assert!(b.import_text("{}").is_err());
+        assert!(b.import_text("not json").is_err());
+        let wrapped = format!("{{\"padmap\": {}}}", a.to_value());
+        assert_eq!(PadMap::default().import_text(&wrapped), Ok(1), "settings.json の形も読める");
+    }
+
     use super::*;
 
     #[test]

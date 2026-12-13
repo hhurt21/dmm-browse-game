@@ -1,3 +1,5 @@
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
@@ -367,7 +369,7 @@ impl FfmpegReplaySegments {
                 }
             })
             .collect();
-        items.sort_by(|a, b| a.0.cmp(&b.0));
+        items.ssort_by(|a, b| a.0.cmp(&b.0));
         // 最後の 1 つは現在書き込み中の可能性が高いので確定済みのみ返す
         if !items.is_empty() {
             items.pop();

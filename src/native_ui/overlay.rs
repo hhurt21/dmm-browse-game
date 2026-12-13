@@ -73,7 +73,7 @@ unsafe fn paint_text(h: HWND, text: &str, bg: u32, fg: u32, border: u32) {
     SetBkMode(dc, TRANSPARENT);
     SetTextColor(dc, COLORREF(fg));
     let mut tr = RECT { left: rc.left + 8, top: rc.top + 6, right: rc.right - 8, bottom: rc.bottom - 6 };
-    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    let mut wide: Vec<u16> = crate::i18n::tr(text).encode_utf16().collect();
     DrawTextW(dc, &mut wide, &mut tr, DT_LEFT | DT_WORDBREAK);
     let _ = DeleteObject(b.into());
     let _ = DeleteObject(fr.into());

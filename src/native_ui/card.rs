@@ -47,7 +47,7 @@ pub fn render(title: &str, sub: &str, lines: &[String], shot: Option<(u32, u32, 
         }
         let text = |s: &str, size: f32, bold: bool, c: theme::Rgba, r: D2D_RECT_F| {
             if let (Some(f), Some(b)) = (g.format(size, bold, 0), brush(c)) {
-                let w: Vec<u16> = s.encode_utf16().collect();
+                let w: Vec<u16> = crate::i18n::tr(s).encode_utf16().collect();
                 rt.DrawText(&w, &f, &r, &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             }
         };

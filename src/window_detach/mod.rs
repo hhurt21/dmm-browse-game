@@ -12,7 +12,7 @@ pub mod snap;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tao::dpi::PhysicalSize;
 use tao::window::{Fullscreen, Window, WindowId};
 use windows::Win32::Foundation::{HWND, RECT};
@@ -348,6 +348,7 @@ pub fn jump_tab(id: usize, idx: usize) -> Option<usize> {
 }
 
 pub fn set_title(id: usize, title: &str) {
+    let title = &*crate::i18n::tr(title);
     REG.with(|r| {
         if let Some(w) = r.borrow().wins.iter().find(|w| w.id == id) {
             if w.window.title() != title {
