@@ -21,9 +21,9 @@
 ### A. PC アプリ版ゲームに対して行うこと
 - **正規起動**：
   1. ローカル `.exe` の直接起動（ユーザー指定の引数・任意の管理者昇格）
-  2. 公式スキーム起動（`dmmgameplayer://play/<ACL|GCL>/<productId>`）
+  2. 公式スキーム起動（`dmmgameplayer://play/<ACL|GCL>/<productId>`・Steam は `steam://rungameid/<番号>`・Epic Games は `com.epicgames.launcher://apps/<AppName>?action=launch&silent=true`）
   3. ユーザーが明示指定した外部コマンドへの引数受け渡し
-- **ローカル構成ファイル参照**：`%APPDATA%\dmmgameplayer5\dmmgame.cnf` 等を読み取り専用で参照し、登録補助にのみ使用します。
+- **ローカル構成ファイル参照**：`%APPDATA%\dmmgameplayer5\dmmgame.cnf` 等を読み取り専用で参照し、登録補助にのみ使用します。Steam（レジストリの `HKCU\Software\Valve\Steam\SteamPath`、`steamapps\libraryfolders.vdf`・`appmanifest_*.acf`）と Epic Games（`%ProgramData%\Epic\EpicGamesLauncher\Data\Manifests\*.item`）のインストール済み一覧も同じく読み取り専用で参照します（書き換え・ログイン情報の参照はしません）。
 - **プロセス監視・管理**：登録済み `.exe` の稼働検出（`CreateToolhelp32Snapshot`）、ウィンドウ位置取得・復元（`SetWindowPos`）、通常終了要求（`WM_CLOSE`）、ユーザー確認後の強制終了（`TerminateProcess`）を行います。
 - **優先度ブースト（既定 OFF・任意オプトイン）**：設定を有効にしたタイトルに限り、`OpenProcess` + `SetPriorityClass` + Power Throttling 解除を適用します（※アンチチート搭載ゲームでは OFF 推奨）。
 - **画面超解像・録画**：Windows Graphics Capture + Direct3D 11 オーバーレイおよび WASAPI ループバック録音をウィンドウの外側から適用します。

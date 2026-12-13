@@ -1,13 +1,15 @@
 //! 固まりの見張りと記録（汎用 DMM / FANZA ブラウザゲーム対応・セッション別監視）。
 //! 通信の出入りだけを見る（中身は読まない）。裏スレッドで処理し、UI スレッドを止めない。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::HashMap;
 use std::fs::{self, create_dir_all, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
 const SLOW: Duration = Duration::from_secs(3);
@@ -373,7 +375,7 @@ fn cleanup_by_count(dir: &Path, keep: usize) -> usize {
         return 0;
     }
     // 名前が日時で始まるので、名前順＝古い順
-    files.sort();
+    files.ssort();
     let extra = files.len() + 1 - keep;
     files.into_iter().take(extra).filter(|p| fs::remove_file(p).is_ok()).count()
 }
@@ -438,7 +440,7 @@ impl SessionWatch {
 
     fn pending_summary(&self) -> Value {
         let mut v: Vec<&Req> = self.pending.values().collect();
-        v.sort_by_key(|r| r.start);
+        v.ssort_by_key(|r| r.start);
         Value::Array(
             v.iter()
                 .take(8)
@@ -481,7 +483,7 @@ pub fn todays_logs(dir: &Path) -> String {
             files.push(c);
         }
     }
-    files.sort();
+    files.ssort();
     files.iter().filter_map(|p| fs::read_to_string(p).ok()).collect::<Vec<_>>().join("")
 }
 
@@ -524,7 +526,7 @@ pub fn mask_secrets(line: &str) -> String {
     if cuts.is_empty() {
         return out;
     }
-    cuts.sort();
+    cuts.ssort();
     let mut res = String::with_capacity(out.len());
     let mut last = 0;
     for (a, z) in cuts {
@@ -621,7 +623,7 @@ pub fn net_snapshot() -> Value {
     let Ok(g) = NET.lock() else { return Value::Null };
     let Some(a) = g.as_ref() else { return json!({ "hosts": [] }) };
     let mut v: Vec<(&String, &HostStat)> = a.hosts.iter().collect();
-    v.sort_by_key(|x| std::cmp::Reverse(x.1.n));
+    v.ssort_by_key(|x| std::cmp::Reverse(x.1.n));
     json!({
         "hosts": v.iter().take(8).map(|(h, s)| json!({ "host": h, "n": s.n, "avg": s.total_ms / s.n.max(1) as u64, "max": s.max_ms, "err": s.err })).collect::<Vec<_>>(),
         "cpu": a.cpu.round() as u32,
@@ -1028,7 +1030,7 @@ mod tests {
         assert!(m.contains("tokens left 3"), "{m}");
         if let Some(home) = std::env::var_os("USERPROFILE") {
             let h = home.to_string_lossy().into_owned();
-            let j = serde_json::json!({ "p": format!("{h}\\x.txt") }).to_string();
+            let j = json!({ "p": format!("{h}\\x.txt") }).to_string();
             assert!(!mask_secrets(&j).contains(&h.replace('\\', "\\\\")), "{}", mask_secrets(&j));
         }
     }

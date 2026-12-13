@@ -144,5 +144,82 @@ fn main() {
         let raw = std::fs::read(p).expect("アセットを読み込めませんでした");
         push_packed_chunk(&mut pack, &raw, is_hlsl);
     }
+    println!("cargo:rerun-if-changed=src/native_ui/settings_f9.rs");
+    push_packed_chunk(&mut pack, f9_index("src/native_ui/settings_f9.rs").as_bytes(), false);
+    println!("cargo:rerun-if-changed=src/whats_new.txt");
+    push_packed_chunk(&mut pack, &std::fs::read("src/whats_new.txt").expect("whats_new.txt を読めませんでした"), false);
+    // 英語の画面の表（src/i18n.rs）
+    println!("cargo:rerun-if-changed=src/i18n_en.txt");
+    push_packed_chunk(&mut pack, &std::fs::read("src/i18n_en.txt").expect("i18n_en.txt を読めませんでした"), false);
     lzms_compress_bytes(&pack, "assets_pack.lzms");
+}
+
+/// 改善案：F9 の検索用の索引。タブの関数（fn display など）の中の日本語の文字列を
+/// 「タブ\t見出し\t文字」の行にする（見出しは c.h3 の文字。format! の中身は入れない）
+fn f9_index(path: &str) -> String {
+    const TABS: [&str; 6] = ["display", "perf", "guard", "rec", "tools", "extra"];
+    let src = std::fs::read_to_string(path).unwrap_or_default();
+    let mut out = String::new();
+    let mut tab: Option<&str> = None;
+    let mut head = String::new();
+    for line in src.lines() {
+        let t = line.trim_start();
+        if let Some(rest) = t.strip_prefix("fn ").or_else(|| t.strip_prefix("pub fn ")) {
+            let name = rest.split(['(', '<']).next().unwrap_or("");
+            tab = TABS.iter().copied().find(|x| *x == name);
+            head.clear();
+            continue;
+        }
+        let Some(tab) = tab else { continue };
+        if t.starts_with("//") {
+            continue;
+        }
+        let lits = string_literals(t);
+        if t.contains("c.h3(ui, \"") {
+            if let Some(h) = lits.first() {
+                head = h.clone();
+                out.push_str(&format!("{tab}\t{head}\t{head}\n"));
+            }
+            continue;
+        }
+        for s in lits {
+            if s.is_ascii() || s.contains('{') || s.chars().count() < 2 {
+                continue;
+            }
+            out.push_str(&format!("{tab}\t{head}\t{s}\n"));
+        }
+    }
+    out
+}
+
+/// 1 行の中の "..." を取り出す（\" と \\ だけ戻す）
+fn string_literals(line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut it = line.chars();
+    while let Some(c) = it.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        let mut closed = false;
+        while let Some(c) = it.next() {
+            match c {
+                '\\' => {
+                    if let Some(n) = it.next() {
+                        s.push(if n == 'n' { ' ' } else { n });
+                    }
+                }
+                '"' => {
+                    closed = true;
+                    break;
+                }
+                '\t' => s.push(' '),
+                _ => s.push(c),
+            }
+        }
+        if closed {
+            out.push(s);
+        }
+    }
+    out
 }

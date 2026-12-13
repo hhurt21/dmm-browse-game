@@ -1,11 +1,13 @@
 //! v1.1.0 外部シェーダー：Magpie 形式（MagpieFX v4）のエフェクト `.hlsl` を読み込み、超解像の「2 倍拡大」の段として実行する。
 //!
-//! - 置き場所は `%LOCALAPPDATA%\PlayCockpit\shaders\`（Magpie の `src/Effects` にある ArtCNN 版・Anime4K v4・FSRCNNX などをそのまま置ける）
+//! - 置き場所は `%LOCALAPPDATA%\BrowserGameLauncher\shaders\`（Magpie の `src/Effects` にある ArtCNN 版・Anime4K v4・FSRCNNX などをそのまま置ける）
 //! - 対応：`//!TEXTURE`（WIDTH / HEIGHT / FORMAT）・`//!SAMPLER`（FILTER / ADDRESS）・`//!PARAMETER`（既定値で固定）・`//!COMMON`・
 //!   `//!PASS`（IN / OUT / BLOCK_SIZE / NUM_THREADS / STYLE PS・CS）。`//!SOURCE`（画像ファイルのテクスチャ）は未対応
 //! - 各パスはコンピュートシェーダーとして個別にコンパイルし（別スレッド・`.cso` を `shaders\cache` に保存）、その間は内蔵の超解像で表示を続ける
 //! - FP16 は使わない（MF = float）。INPUT は前処理後の画像、OUTPUT は既定で入力の 2 倍
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -685,7 +687,7 @@ pub fn list_files(dir: &Path) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default();
-    v.sort();
+    v.ssort();
     v
 }
 

@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReplayBufferConfig {

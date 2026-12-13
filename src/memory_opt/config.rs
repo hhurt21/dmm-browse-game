@@ -1,6 +1,6 @@
 //! 省メモリ＆低負荷チューニング（v0.7.0）の設定とプリセット展開・安全下限クランプ。
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// V8 ヒープ上限の安全下限（これ未満は演出中の Stop-the-World GC 連発を招くため絞らない）
 pub const V8_HEAP_MIN_MB: u32 = 1024;

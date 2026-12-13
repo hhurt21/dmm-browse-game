@@ -3,6 +3,12 @@
 // 窓まわりの関数は引数が多く、COM の型は長いので、この 4 つはまとめて許す（直すと読みにくくなる）
 #![allow(clippy::too_many_arguments, clippy::type_complexity, clippy::field_reassign_with_default, clippy::large_enum_variant)]
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
+#[macro_use]
+mod jsonm;
+mod ssort;
+mod i18n;
 mod audio_identity;
 mod aspect;
 mod auth;
@@ -29,6 +35,12 @@ mod upscale;
 mod watch;
 mod window_detach;
 mod winutil;
+mod app_layout;
+mod app_audio;
+mod app_notify;
+mod app_boot;
+#[allow(unused_imports)]
+use {app_layout::*, app_audio::*, app_notify::*, app_boot::*};
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -37,7 +49,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy};
@@ -88,7 +100,13 @@ fn try_accept_combo(idx: usize) -> bool {
 
 fn game_only_js() -> &'static str {
     static JS: OnceLock<String> = OnceLock::new();
-    JS.get_or_init(|| codec::asset_str(codec::ASSET_GAME_ONLY_JS))
+    static JS_EN: OnceLock<String> = OnceLock::new();
+    let ja = JS.get_or_init(|| codec::asset_str(codec::ASSET_GAME_ONLY_JS));
+    if i18n::is_en() {
+        JS_EN.get_or_init(|| i18n::tr_js(ja))
+    } else {
+        ja
+    }
 }
 
 const HELP_BAR_H: f64 = 40.0;
@@ -200,1117 +218,6 @@ struct Options {
     minimized: bool,
 }
 
-fn options() -> Options {
-    let args: Vec<String> = std::env::args().collect();
-    let runtime_override = if args.iter().any(|a| a == "--runtime") {
-        Some(true)
-    } else if args.iter().any(|a| a == "--no-runtime") {
-        Some(false)
-    } else {
-        None
-    };
-    Options {
-        normal: args.iter().any(|a| a == "--normal"),
-        block_ads: !args.iter().any(|a| a == "--no-block"),
-        auto_reload: args
-            .iter()
-            .find_map(|a| a.strip_prefix("--auto-reload="))
-            .and_then(|s| s.parse::<u64>().ok())
-            .map(|s| s.max(watch::STALL.as_secs())),
-        runtime_override,
-        no_watch_override: args.iter().any(|a| a == "--no-watch"),
-        boost: !args.iter().any(|a| a == "--no-boost"),
-        child: args.iter().any(|a| a == "--child"),
-        direct_game: args.iter().find_map(|a| a.strip_prefix("--game=").map(|s| s.to_string())),
-        pc_game: args
-            .iter()
-            .find_map(|a| a.strip_prefix("--pc-game="))
-            .map(|s| s.trim().trim_matches('"').to_string())
-            .filter(|s| !s.is_empty()),
-        profile: args
-            .iter()
-            .find_map(|a| a.strip_prefix("--profile="))
-            .and_then(config::sanitize_profile_name),
-        workspace: args
-            .iter()
-            .find_map(|a| a.strip_prefix("--workspace="))
-            .map(|s| s.trim().trim_matches('"').chars().take(60).collect::<String>())
-            .filter(|s| !s.is_empty()),
-        mute: args.iter().any(|a| a == "--mute"),
-        minimized: args.iter().any(|a| a == "--minimized"),
-    }
-}
-
-fn app_dir() -> PathBuf {
-    // v1.5.0（D-03）ポータブル：exe と同じ場所に portable.flag があれば、その横の data フォルダにすべて置く
-    if let Some(d) = winutil::portable_dir() {
-        return d;
-    }
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("PlayCockpit")
-}
-
-fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u64, any_game_keeps_bg: bool) -> String {
-    // --normal（比較用）は v0.6.0 までと同じ引数のままにする
-    // v1.1.0：別の窓の裏に隠れても止めない（Windows の隠蔽判定でのスロットリングを常に切る・既定 ON）
-    let keep_occluded = normal
-        || s.bs_disable_occlusion
-        || memory_opt::webview_flags::keep_occluded_unthrottled(s.keep_bg_active, any_game_keeps_bg);
-    let mut disable: Vec<&str> = DISABLE_BG_FEATURES
-        .iter()
-        .copied()
-        // 裏で放置周回させるゲームが無いときは、Chromium 標準の「隠れた窓を休ませる」を活かす（施策4）
-        .filter(|f| keep_occluded || *f != "CalculateNativeWinOcclusion")
-        .collect();
-    let extra = if normal { Vec::new() } else { memory_opt::webview_flags::extra_disabled_features(&s.memory_opt) };
-    for f in extra {
-        if !disable.contains(&f) {
-            disable.push(f);
-        }
-    }
-    let mut enable_feats: Vec<&str> = Vec::new();
-    let mut args = if normal {
-        format!("--disable-features={} {BG_UNTHROTTLE_ARGS}", disable.join(","))
-    } else {
-        if !s.split_services {
-            disable.push("AudioServiceOutOfProcess");
-            enable_feats.push("NetworkServiceInProcess2");
-        }
-        let mut out = format!("--disable-features={}", disable.join(","));
-        if !enable_feats.is_empty() {
-            out.push_str(&format!(" --enable-features={}", enable_feats.join(",")));
-        }
-        if s.split_renderer {
-            out.push_str(" --process-per-tab");
-        }
-        out.push(' ');
-        out.push_str(BG_UNTHROTTLE_ARGS);
-        out
-    };
-    if keep_occluded {
-        args.push_str(" --disable-backgrounding-occluded-windows");
-    }
-    if !normal {
-        if let Some(js) = memory_opt::webview_flags::js_flags_arg(&s.memory_opt) {
-            args.push(' ');
-            args.push_str(&js);
-        }
-    }
-    if !normal && s.gpu_vram_offload {
-        // AMD Windows 環境でのマルチ動画再生時に DXGI swapchain ストールを招く zero-copy は使わず、
-        // 安全な GPU ラスタライズ + D3D11 ANGLE + 動画デコード + VRAM 予算拡張のみ適用する
-        args.push_str(&format!(
-            " --enable-gpu-rasterization --enable-accelerated-2d-canvas \
-             --enable-accelerated-video-decode --ignore-gpu-blocklist --use-angle=d3d11 \
-             --force_high_performance_gpu --force-gpu-mem-available-mb={vram_budget_mb}"
-        ));
-    }
-    if !normal {
-        // v1.1.0：音声・動画のキャッシュ（OP 動画・ボイスの読み直しを減らす）／HTTP/3／zero-copy（AMD の複数動画で止まる報告があるので既定 OFF）
-        if s.bs_media_cache_mb > 0 {
-            args.push_str(&format!(" --media-cache-size={}", s.bs_media_cache_mb as u64 * 1024 * 1024));
-        }
-        if s.bs_quic {
-            args.push_str(" --enable-quic");
-        }
-        if s.bs_zero_copy {
-            args.push_str(" --enable-zero-copy");
-        }
-    }
-    // 調べ用：PLAY_COCKPIT_EXTRA_ARGS の起動引数を足す（--log-net-log など。普段は使わない）
-    if let Ok(x) = std::env::var("PLAY_COCKPIT_EXTRA_ARGS") {
-        args.push(' ');
-        args.push_str(&x);
-    }
-    if let Ok(port) = std::env::var("PLAY_COCKPIT_DEBUG_PORT") {
-        if port.parse::<u16>().is_ok() {
-            args.push_str(&format!(
-                " --remote-debugging-port={port} --remote-debugging-address=127.0.0.1"
-            ));
-        }
-    }
-    args
-}
-
-fn fit_zoom_area(avail_w: f64, avail_h: f64, integer_scale: bool, game_w: f64, game_h: f64) -> f64 {
-    let z = (avail_w.max(120.0) / game_w.max(1.0))
-        .min(avail_h.max(100.0) / game_h.max(1.0))
-        .clamp(0.15, 4.0);
-    if integer_scale && z >= 1.0 {
-        z.floor().max(1.0)
-    } else {
-        z
-    }
-}
-
-fn fit_zoom(window: &Window, game_only: bool, integer_scale: bool, bar_h: f64, game_w: f64, game_h: f64) -> f64 {
-    if !game_only {
-        return 1.0;
-    }
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-    let avail_h = (size.height - bar_h).max(160.0);
-    fit_zoom_area(size.width, avail_h, integer_scale, game_w, game_h)
-}
-
-fn should_replace_title(cur: &str, id: &str, host: &str) -> bool {
-    let t = cur.trim();
-    t.is_empty() || t == id || t == host || config::is_placeholder_title(t) || config::looks_verbose_title(t)
-}
-
-fn max_game_work_area(window: &Window, bar_h: f64) -> Option<(u32, u32)> {
-    let hwnd = window.hwnd();
-    let dpi = window.scale_factor().max(0.5);
-    let (ww, wh) = winutil::monitor_work_area_logical(hwnd, dpi)?;
-    let max_w = ww.saturating_sub(24).max(640);
-    let max_h = wh.saturating_sub(bar_h.round() as u32 + 44).max(360);
-    Some((max_w, max_h))
-}
-
-fn apply_optimal_window_size(
-    window: &Window,
-    gw: u32,
-    gh: u32,
-    settings: &config::Settings,
-    is_fullscreen: bool,
-) -> Option<(u32, u32)> {
-    if is_fullscreen || window.is_maximized() || window.is_minimized() {
-        return None;
-    }
-    let bh = bar_height(settings.show_keybar);
-    let work = max_game_work_area(window, bh);
-    let (ow, oh) = config::optimal_game_resolution(gw, gh, &settings.res_target, work);
-    window.set_inner_size(LogicalSize::new(ow as f64, oh as f64 + bh));
-    Some((ow, oh))
-}
-
-fn gpu_capture_zoom(window: &Window, bar_h: f64, game_w: f64, game_h: f64) -> f64 {
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-    let avail_h = (size.height - bar_h).max(160.0);
-    (size.width / game_w.max(1.0)).min(avail_h / game_h.max(1.0)).clamp(0.25, 1.0)
-}
-
-fn game_origin(
-    window: &Window,
-    game_only: bool,
-    integer_scale: bool,
-    gpu_capture: bool,
-    bar_h: f64,
-    game_w: f64,
-    game_h: f64,
-) -> (f64, f64) {
-    if gpu_capture {
-        return (0.0, 0.0);
-    }
-    let z = fit_zoom(window, game_only, integer_scale, bar_h, game_w, game_h);
-    let size = window.inner_size().to_logical::<f64>(window.scale_factor());
-    let avail_h = if game_only {
-        (size.height - bar_h).max(160.0)
-    } else {
-        size.height
-    };
-    (((size.width / z) - game_w).max(0.0) / 2.0, ((avail_h / z) - game_h).max(0.0) / 2.0)
-}
-
-fn spawn_watch_worker(log_dir: PathBuf, proxy: EventLoopProxy<UserEvent>) -> Sender<WatchCmd> {
-    let (tx, rx): (Sender<WatchCmd>, Receiver<WatchCmd>) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut watch = watch::MultiWatch::new(log_dir);
-        let mut last_tick = Instant::now();
-        let mut last_load_push = Instant::now();
-        let mut last_stalls: HashMap<usize, watch::Stall> = HashMap::new();
-        let mut last_loads: HashMap<usize, watch::LoadProgress> = HashMap::new();
-        loop {
-            let fast = watch.has_active_load() || !last_loads.is_empty();
-            let step = if fast { Duration::from_millis(120) } else { Duration::from_secs(1) };
-            let wait = step.min(Duration::from_secs(1).saturating_sub(last_tick.elapsed()));
-            match rx.recv_timeout(wait) {
-                Ok(cmd) => match cmd {
-                    WatchCmd::Cdp(sid, method, json_str) => {
-                        if let Ok(v) = serde_json::from_str::<Value>(&json_str) {
-                            watch.on_cdp(sid, method, &v);
-                        }
-                    }
-                    WatchCmd::Navigated(sid, url) => {
-                        watch.on_navigated(sid, &url);
-                        if last_stalls.remove(&sid).is_some() {
-                            let _ = proxy.send_event(UserEvent::Stalls(last_stalls.clone()));
-                        }
-                        if last_loads.remove(&sid).is_some() {
-                            let _ = proxy.send_event(UserEvent::LoadProgress(last_loads.clone()));
-                        }
-                    }
-                    WatchCmd::RemoveSession(sid) => {
-                        watch.remove_session(sid);
-                        if last_stalls.remove(&sid).is_some() {
-                            let _ = proxy.send_event(UserEvent::Stalls(last_stalls.clone()));
-                        }
-                        if last_loads.remove(&sid).is_some() {
-                            let _ = proxy.send_event(UserEvent::LoadProgress(last_loads.clone()));
-                        }
-                    }
-                    WatchCmd::NoteCpu(top) => watch.note_cpu(top),
-                    WatchCmd::Write(ev, v) => watch.write(ev, v),
-                    WatchCmd::Reload { sid, by, usage } => {
-                        watch.reload(sid, &by, usage);
-                        if last_stalls.remove(&sid).is_some() {
-                            let _ = proxy.send_event(UserEvent::Stalls(last_stalls.clone()));
-                        }
-                        if last_loads.remove(&sid).is_some() {
-                            let _ = proxy.send_event(UserEvent::LoadProgress(last_loads.clone()));
-                        }
-                    }
-                    WatchCmd::LagMark { sid, usage } => watch.lag_mark(sid, usage),
-                    WatchCmd::UsageLog(v) => watch.usage_log(v),
-                    WatchCmd::Exit(usage) => {
-                        watch.write("exit", usage);
-                        break;
-                    }
-                },
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-            if watch.has_active_load() || !last_loads.is_empty() {
-                if last_load_push.elapsed() >= Duration::from_millis(100) {
-                    last_load_push = Instant::now();
-                    let lp = watch.load_progress();
-                    if lp != last_loads {
-                        last_loads = lp.clone();
-                        let _ = proxy.send_event(UserEvent::LoadProgress(lp));
-                    }
-                }
-            } else {
-                last_load_push = Instant::now();
-            }
-            if last_tick.elapsed() >= Duration::from_secs(1) {
-                last_tick = Instant::now();
-                let st = watch.tick();
-                if st != last_stalls {
-                    last_stalls = st.clone();
-                    let _ = proxy.send_event(UserEvent::Stalls(st));
-                }
-            }
-        }
-    });
-    tx
-}
-
-/// 全体音量の WASAPI 側。アプリ内部モードでは自分の音声セッションを 100% に戻すだけ
-/// （以前の版が下げた値を Windows が覚えていて、他アプリの WebView2 に残っているのを直す）
-fn spawn_volume_apply(vol_pct: u8, delay_ms: u64, internal: bool) {
-    if !internal && vol_pct >= 100 {
-        return;
-    }
-    let vol = if internal { 1.0 } else { (vol_pct as f32) / 100.0 };
-    std::thread::spawn(move || {
-        if delay_ms > 0 {
-            std::thread::sleep(Duration::from_millis(delay_ms));
-        }
-        winutil::set_tree_volume(&non_iso_tree_pids(), vol);
-    });
-}
-
-fn compute_tiles(
-    window: &Window,
-    sessions: &[Session],
-    settings: &config::Settings,
-    spotlight: Option<usize>,
-    is_fullscreen: bool,
-) -> Vec<TileRect> {
-    let dpi = window.scale_factor().max(0.5);
-    let phys = window.inner_size();
-    let lw = (phys.width as f64 / dpi).round().max(320.0) as u32;
-    let lh = (phys.height as f64 / dpi).round().max(240.0) as u32;
-    let top_h = if is_fullscreen { session::MV_TOP_H_FULL } else { session::MV_TOP_H };
-    let bh = if is_fullscreen { 0 } else { bar_height(settings.show_keybar).round() as u32 };
-    // 分離ウィンドウへ移したゲームは全体管理ビューに並べない
-    let sids: Vec<usize> = sessions.iter().filter(|s| s.detached_win.is_none()).map(|s| s.sid).collect();
-    calc_multiview_tiles(lw, lh, top_h, bh, &sids, MultiViewLayout::parse(&settings.mv_layout), spotlight)
-}
-
-fn apply_mv_tile_order(sessions: &mut [Session], order: &[String]) {
-    if order.is_empty() || sessions.len() < 2 {
-        return;
-    }
-    sessions.sort_by_key(|s| {
-        let k = s.key();
-        order.iter().position(|x| x == &k).unwrap_or(usize::MAX)
-    });
-}
-
-fn swap_spotlight_in_order<T>(items: &mut [T], cur_spot_idx: usize, target_idx: usize) -> bool {
-    if cur_spot_idx < items.len() && target_idx < items.len() && cur_spot_idx != target_idx {
-        items.swap(cur_spot_idx, target_idx);
-        return true;
-    }
-    false
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_workspace(
-    name: &str,
-    window: &Window,
-    is_fullscreen: bool,
-    view_mode: ViewMode,
-    settings: &config::Settings,
-    sessions: &[Session],
-) -> features::workspace::Workspace {
-    let key_of = |sid: usize| sessions.iter().find(|s| s.sid == sid).map(|s| s.key());
-    let main_bounds = if window.is_maximized() || is_fullscreen {
-        None
-    } else {
-        window.outer_position().ok().map(|p| {
-            let sz = window.inner_size();
-            [p.x, p.y, sz.width as i32, sz.height as i32]
-        })
-    };
-    let mut volumes = std::collections::BTreeMap::new();
-    for s in sessions {
-        let k = s.key();
-        if !k.is_empty() {
-            volumes.insert(k, s.volume);
-        }
-    }
-    features::workspace::Workspace {
-        name: name.to_string(),
-        main_bounds,
-        main_maximized: window.is_maximized(),
-        view: match view_mode {
-            ViewMode::Launcher => "launcher",
-            ViewMode::Single(_) => "single",
-            ViewMode::MultiView => "multi",
-        }
-        .to_string(),
-        mv_layout: settings.mv_layout.clone(),
-        main_games: sessions.iter().filter(|s| s.detached_win.is_none() && s.entry.is_some()).map(|s| s.key()).collect(),
-        single_game: match view_mode {
-            ViewMode::Single(id) => key_of(id),
-            _ => None,
-        },
-        detached: window_detach::snapshot()
-            .iter()
-            .map(|w| features::workspace::DetachedLayout {
-                bounds: window_detach::outer_bounds(w.id).unwrap_or([100, 100, 960, 676]),
-                tabs: w.tabs.iter().filter_map(|sid| key_of(*sid)).collect(),
-                active: key_of(w.active),
-            })
-            .filter(|d| !d.tabs.is_empty())
-            .collect(),
-        volumes,
-    }
-}
-
-fn sync_memo_overlay(main_hwnd: isize, sessions: &[Session], vm: ViewMode, fsid: Option<usize>, kit: &sidekit::KitData, hidden: bool) {
-    let text = if hidden || vm == ViewMode::Launcher {
-        None
-    } else {
-        focus_target(vm, fsid, sessions)
-            .and_then(|id| sessions.iter().find(|s| s.sid == id))
-            .and_then(|s| kit.overlay_text(&s.key()))
-    };
-    match text {
-        Some(t) => native_ui::overlay::set_memo(main_hwnd, &t, true),
-        None => native_ui::overlay::set_memo(main_hwnd, "", false),
-    }
-}
-
-fn hide_or_keep_behind(s: &Session, phys: PhysicalSize<u32>, rect: wry::Rect, sleep_bg: bool) {
-    // 録画・リプレイ対象は非表示化しない（Stage 0 保護）。Stage 2 で一時停止中のゲームは隠したまま
-    let protected = memory_opt::is_protected(s.sid);
-    if memory_opt::is_suspended(s.sid) || (sleep_bg && !protected) {
-        s.host.park_hidden(phys.width, phys.height);
-        let _ = s.webview.set_visible(false);
-        if let Some(c) = s.core.as_ref() {
-            set_webview_memory_low(c, true);
-        }
-    } else {
-        // SetIsVisible(false) や SW_HIDE を呼ぶと Chromium が requestAnimationFrame を 0fps に停止させ
-        // Unity WebGL 等が進行停止するため、透明漏れしない HWND_BOTTOM へ重ねて裏進行を維持する
-        s.host.set_rect(0, 0, phys.width, phys.height, false);
-        if runtime_opt::is_mini(s.sid) {
-            let _ = s.webview.set_bounds(rect_size(runtime_opt::MINI_W, runtime_opt::MINI_H));
-        } else {
-            let _ = s.webview.set_bounds(rect);
-        }
-        let _ = s.webview.set_visible(true);
-        if let Some(c) = s.core.as_ref() {
-            set_webview_memory_low(c, !protected && memory_opt::wants_low_memory(s.sid));
-        }
-    }
-}
-
-/// 省メモリ制御（memory_opt）へ渡す各セッションの状態
-fn memopt_views(
-    sessions: &[Session],
-    vm: ViewMode,
-    focused_sid: Option<usize>,
-    window_hidden: bool,
-    settings: &config::Settings,
-) -> Vec<memory_opt::SessionView> {
-    let focus = match vm {
-        ViewMode::Single(id) => Some(id),
-        ViewMode::MultiView => focused_sid
-            .filter(|id| sessions.iter().any(|s| s.sid == *id))
-            .or_else(|| sessions.first().map(|s| s.sid)),
-        ViewMode::Launcher => None,
-    };
-    sessions
-        .iter()
-        .map(|s| {
-            let shown = if s.detached_win.is_some() {
-                window_detach::is_shown(s.sid)
-            } else {
-                !window_hidden
-                    && match vm {
-                        ViewMode::Single(id) => id == s.sid,
-                        ViewMode::MultiView => true,
-                        ViewMode::Launcher => false,
-                    }
-            };
-            let is_focused_tile = focus == Some(s.sid);
-            let tile_fps = settings.effective_session_fps(s.entry.as_ref(), true, is_focused_tile);
-            memory_opt::SessionView {
-                sid: s.sid,
-                shown,
-                protected: memory_opt::is_protected(s.sid),
-                allow_suspend: settings.effective_allow_bg_suspend(s.entry.as_ref()),
-                // FPS を 15 以下に落としている非選択タイルだけ（動画を滑らかに見せたいタイルには当てない）
-                soft_eco: vm == ViewMode::MultiView && !is_focused_tile && (1..=15).contains(&tile_fps),
-                // 放置省電力中：音が鳴っているゲーム（動画再生中の目安）は外す
-                mini_resize: vm != ViewMode::MultiView && s.entry.as_ref().map(|g| g.runtime_opt.background_mini_resize).unwrap_or(false),
-                idle_soft: features::idle::is_active()
-                    && settings.v08.idle.apply_soft_eco_qos
-                    && !s.core.as_ref().and_then(features::alerts::is_playing_audio).unwrap_or(false),
-            }
-        })
-        .collect()
-}
-
-/// ギャラリーで見せるフォルダ（録画・リプレイ・GIF・スクショ）
-fn notify_event(
-    settings: &config::Settings,
-    kind: &str,
-    msg: &str,
-    action: Option<(String, Value)>,
-    toast_ms: u32,
-) {
-    let (_, h, _) = watch::now_local_hm();
-    let in_night = settings.night_on && features::night::in_window(h, settings.night_start, settings.night_end);
-    let quiet = sidekit::quiet();
-    let (sound, toast, webhook) = features::notify_cfg::eval_route(&settings.notify, kind, in_night, quiet);
-    if toast {
-        native_host::toast(msg, action, toast_ms.into(), false);
-    }
-    if sound {
-        features::notify_cfg::play_sound(&settings.notify.wav_path);
-    }
-    if webhook && !settings.v08.alert_webhook_url.is_empty() {
-        features::alerts::post_webhook(settings.v08.alert_webhook_url.clone(), msg.to_string());
-    }
-}
-
-fn media_dirs_for(
-    settings: &config::Settings,
-    dir: &std::path::Path,
-    clip_dir: &std::path::Path,
-    shot_dir: &std::path::Path,
-) -> Vec<features::gallery::MediaDir> {
-    let (rec, rep) = settings.recording.resolve_output_dirs(dir);
-    features::gallery::media_dirs(rec, rep, clip_dir.to_path_buf(), shot_dir.to_path_buf())
-}
-
-/// ページへ送る FPS 上限：放置省電力中は落とす（録画中・音が鳴っているゲームはそのまま）
-fn page_fps(settings: &config::Settings, s: Option<&Session>, base: u32, rec_target: Option<usize>, rec_on: bool) -> u32 {
-    let Some(s) = s else { return base };
-    if !features::idle::is_active() {
-        return base;
-    }
-    let protected = (rec_on && rec_target == Some(s.sid)) || memory_opt::is_protected(s.sid);
-    let playing = s.core.as_ref().and_then(features::alerts::is_playing_audio).unwrap_or(false);
-    features::idle::idle_fps_for(base, &settings.v08.idle, true, protected, playing)
-}
-
-/// v1.6.0（①）音を鳴らしているゲーム（sid + 1。0 = なし）
-static ACTIVE_AUDIO: AtomicUsize = AtomicUsize::new(0);
-
-/// v1.6.0（①）選んでいないゲームを下げる倍率（ダッキングが OFF・選んでいるゲームは 1.0）
-fn duck_gain(settings: &config::Settings, sid: usize) -> f64 {
-    if !settings.mute_inactive_games || settings.duck_inactive_pct == 0 {
-        return 1.0;
-    }
-    let a = ACTIVE_AUDIO.load(Ordering::Relaxed);
-    if a == 0 || a == sid + 1 {
-        1.0
-    } else {
-        settings.duck_inactive_pct as f64 / 100.0
-    }
-}
-
-/// ページへ送るゲーム別音量：ユーザーの音量 × オートノーマライザーの補正（下げるだけ）
-fn page_vol(settings: &config::Settings, s: &Session) -> f64 {
-    // 専用環境のゲームは Windows のセッション音量（iso_vol）で下げるので、ページは 1.0（二重に下げない）
-    if s.audio_root.is_some() {
-        return 1.0;
-    }
-    // アプリ内部モード：全体音量 × ゲーム別音量 × 自動補正（OS の音量ミキサーには触れない）
-    let master = if settings.master_volume_internal { settings.volume as f64 / 100.0 } else { 1.0 };
-    master * (s.volume as f64) / 100.0 * features::normalizer::shared_gain(s.sid, settings.v08.audio_normalizer_enabled) as f64 * duck_gain(settings, s.sid)
-}
-
-/// 専用環境のゲームの Windows セッション音量：全体音量 × ゲーム別音量 × 自動補正
-///（全体音量を OS 側で当てるモードでも、専用環境はまとめて当てる処理から外しているのでここで掛ける）
-fn iso_vol(settings: &config::Settings, s: &Session) -> f32 {
-    let master = settings.volume as f64 / 100.0;
-    (master * (s.volume as f64) / 100.0 * features::normalizer::shared_gain(s.sid, settings.v08.audio_normalizer_enabled) as f64 * duck_gain(settings, s.sid)) as f32
-}
-
-/// 自分と WebView2 のプロセスのうち、専用環境でないもの（全体音量をまとめて当てる相手）。
-/// 専用環境のゲームはゲーム別の音量を Windows 側で持つので、全体音量でまとめて上書きしない
-fn non_iso_tree_pids() -> Vec<u32> {
-    let iso = audio_identity::isolated_pids();
-    mem::process_tree_pids().into_iter().filter(|p| !iso.contains(p)).collect()
-}
-
-fn sync_iso_volumes(sessions: &[Session], settings: &config::Settings) {
-    for s in sessions {
-        if let Some(root) = s.audio_root {
-            // F4（全体の消音）も Windows 側の消音に出す（sndvol で消音の表示になる）
-            audio_identity::set_root_volume(root, iso_vol(settings, s), s.muted || settings.muted);
-        }
-    }
-}
-
-/// 操作の対象のゲーム：分離ウィンドウが前面ならその窓の前面タブ、単体表示ならそのゲーム、全体管理ビューなら選んでいるタイル
-fn focus_target(vm: ViewMode, fsid: Option<usize>, sess: &[Session]) -> Option<usize> {
-    if let Some(d) = window_detach::foreground_active_sid().filter(|id| sess.iter().any(|s| s.sid == *id)) {
-        return Some(d);
-    }
-    match vm {
-        ViewMode::Single(id) => Some(id),
-        ViewMode::MultiView => fsid.filter(|id| sess.iter().any(|s| s.sid == *id)).or_else(|| sess.first().map(|s| s.sid)),
-        ViewMode::Launcher => None,
-    }
-}
-
-// ---- v1.3.0 専ブラ機能のつなぎ ----
-
-/// サイドパネルの中身（表示中のゲーム・タイマー・デイリー・スタミナ・周回・通信）
-fn panel_json(sessions: &[Session], vm: ViewMode, fsid: Option<usize>, timers: &timer::TimerStore, kit: &sidekit::KitData, settings: &config::Settings) -> Value {
-    let cur = focus_target(vm, fsid, sessions).and_then(|id| sessions.iter().find(|s| s.sid == id));
-    json!({
-        "timers": timers.to_json(timer::now_unix_i64()),
-        "kit": kit.panel_value(&sidekit::local_now()),
-        "cur": cur.and_then(|s| s.entry.as_ref()).map(|e| json!({ "key": e.key(), "name": e.name })).unwrap_or(Value::Null),
-        "net": watch::net_snapshot(),
-        "quiet": sidekit::quiet(),
-        "dnd_manual": settings.kit.dnd_manual,
-        "pre_notify": settings.kit.pre_notify,
-        "tour": settings.kit.tour,
-    })
-}
-
-fn push_panel(sessions: &[Session], vm: ViewMode, fsid: Option<usize>, timers: &timer::TimerStore, kit: &sidekit::KitData, settings: &config::Settings) {
-    if native_host::side_panel_visible() {
-        native_host::side_panel_update(panel_json(sessions, vm, fsid, timers, kit, settings));
-    }
-}
-
-/// #9：そのゲームの窓（分離していればその窓）を点滅させ、全体管理ビューのタイルを 3 秒赤くする
-fn alert_flash(sessions: &[Session], sid: Option<usize>) {
-    let hwnd = sid
-        .and_then(|id| sessions.iter().find(|s| s.sid == id))
-        .and_then(|s| s.detached_win)
-        .and_then(window_detach::info)
-        .map(|i| i.hwnd)
-        .unwrap_or_else(native_host::main_hwnd);
-    native_host::flash_window(hwnd);
-    if let Some(id) = sid {
-        sidekit::flash(id);
-    }
-}
-
-/// #27：同期フォルダへ写す（裏で）。終わったら件数を知らせる
-fn run_mirror(dir: &std::path::Path, mirror_dir: &str, proxy: &EventLoopProxy<UserEvent>) {
-    let (a, b, px) = (dir.to_path_buf(), std::path::PathBuf::from(mirror_dir), proxy.clone());
-    bg_worker::run(move || {
-        let n = sidekit::mirror(&a, &b);
-        let _ = px.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "mirror_done", "n": n }).to_string() });
-    });
-}
-
-/// #10：縦横比の固定（単体表示のメインと、分離ウィンドウ）
-fn apply_aspect(window: &Window, sessions: &[Session], settings: &config::Settings, vm: ViewMode, is_fullscreen: bool) {
-    let lock = settings.kit.aspect_lock;
-    let bar = |dpi: f64| native_host::bar_px(bar_height(settings.show_keybar), dpi);
-    let main = match vm {
-        ViewMode::Single(sid) if lock && !is_fullscreen && !window.is_maximized() => sessions
-            .iter()
-            .find(|s| s.sid == sid && s.detached_win.is_none() && s.on_game_host)
-            .map(|s| (s.cur_w, s.cur_h, bar(window.scale_factor()))),
-        _ => None,
-    };
-    aspect::set(window.hwnd(), main);
-    for w in window_detach::snapshot() {
-        let r = if lock && !w.fullscreen { sessions.iter().find(|s| s.sid == w.active && s.on_game_host).map(|s| (s.cur_w, s.cur_h, bar(w.dpi))) } else { None };
-        aspect::set(w.hwnd, r);
-    }
-}
-
-/// #29：コマンドパレットの中身
-fn palette_commands(games: &[config::GameEntry], sessions: &[Session]) -> Vec<Value> {
-    let mut v: Vec<Value> = Vec::new();
-    for s in sessions {
-        v.push(json!({ "label": format!("🎮 {} に切り替え", s.label()), "msg": { "t": "launcher_switch_session", "sid": s.sid } }));
-    }
-    for g in games {
-        if !sessions.iter().any(|s| s.key() == g.key()) {
-            v.push(json!({ "label": format!("▶ {} を起動", g.name), "msg": { "t": "launcher_play", "id": g.id, "host": g.host, "new_window": false, "in_window": true } }));
-        }
-    }
-    let fixed: [(&str, &str, &str, Value); 24] = [
-        ("📋 サイドパネルを開く／閉じる", "kit_set", "panel_toggle", json!(true)),
-        ("🖥️ 全体管理ビュー（Ctrl+M）", "mv_toggle", "", Value::Null),
-        ("🔊 音量ミキサー", "open_mixer", "", Value::Null),
-        ("🔒 誤爆防止ロック（表示中のゲーム・Ctrl+Shift+X）", "input_lock", "", Value::Null),
-        ("✂ 範囲を切り抜いて拡大表示（もう一度でやめる）", "crop_toggle", "", Value::Null),
-        ("⚙ 設定（F9）", "key", "vk", json!(0x78)),
-        ("🏠 ランチャー（F7）", "key", "vk", json!(0x76)),
-        ("🔄 読み直す（F5）", "key", "vk", json!(0x74)),
-        ("🔇 消音／解除（F4）", "key", "vk", json!(0x73)),
-        ("📸 撮影（F10）", "key", "vk", json!(0x79)),
-        ("⛶ 全画面（F11）", "key", "vk", json!(0x7A)),
-        ("🔕 通知のおやすみ／解除", "kit_set", "dnd_toggle", json!(true)),
-        ("🔁 周回 ＋1（Ctrl+Shift+L）", "lap_hotkey", "", Value::Null),
-        ("📐 縦横比の固定／解除", "kit_set", "aspect_toggle", json!(true)),
-        ("🪟 窓を小さく（50%）", "scale", "value", json!("0.5")),
-        ("🪟 窓を 75%", "scale", "value", json!("0.75")),
-        ("🪟 窓を等倍（100%）", "scale", "value", json!("1")),
-        ("↙ 分離ウィンドウを全部戻す（Ctrl+Shift+M）", "redock_all", "", Value::Null),
-        ("◫ 分離ウィンドウを左右に並べる", "detach_arrange", "layout", json!("h")),
-        ("⊟ 分離ウィンドウを上下に並べる", "detach_arrange", "layout", json!("v")),
-        ("⊞ 分離ウィンドウを 4 分割で並べる", "detach_arrange", "layout", json!("4")),
-        ("🔖 しおりを打つ（Ctrl+Shift+J・録画とリプレイ用）", "mark", "", Value::Null),
-        ("🧹 メモリを解放", "mem_purge", "", Value::Null),
-        ("☁ 同期フォルダへ今すぐ写す", "mirror_now", "", Value::Null),
-    ];
-    for (label, t, k, val) in fixed {
-        let mut msg = json!({ "t": t });
-        if !k.is_empty() {
-            msg[k] = val;
-        }
-        v.push(json!({ "label": label, "msg": msg }));
-    }
-    v
-}
-
-/// 分離ウィンドウの中のゲームを配置する（前面タブは全面、他のタブは裏で動かし続けるか休ませる）
-fn layout_detached_windows(sessions: &[Session], settings: &config::Settings) {
-    for w in window_detach::snapshot() {
-        let phys = w.inner;
-        if phys.width == 0 || phys.height == 0 {
-            continue;
-        }
-        let rect = rect_size(phys.width, phys.height);
-        for sid in &w.tabs {
-            let Some(s) = sessions.iter().find(|s| s.sid == *sid) else { continue };
-            if *sid == w.active && !w.minimized {
-                memory_opt::on_session_shown(s, phys);
-                s.host.show_active(phys.width, phys.height);
-                let _ = s.webview.set_bounds(rect);
-                let _ = s.webview.set_visible(true);
-                if let Some(c) = s.core.as_ref() {
-                    set_webview_memory_low(c, false);
-                }
-            } else {
-                hide_or_keep_behind(s, phys, rect, settings.bg_low_memory);
-            }
-        }
-        let name = sessions.iter().find(|s| s.sid == w.active).map(|s| s.label()).unwrap_or_default();
-        let extra = if w.tabs.len() >= 2 { format!("（タブ {} 件）", w.tabs.len()) } else { String::new() };
-        window_detach::set_title(w.id, &format!("{name}{extra} - ブラゲランチャー 分離ウィンドウ"));
-    }
-}
-
-fn tabs_compact(settings: &config::Settings, n: usize) -> bool {
-    n <= 1 && !settings.window_detach.show_tab_bar_single
-}
-
-/// 分離ウィンドウの前面タブへ、拡大率・キーバー（タブ）などの表示設定を送る
-#[allow(clippy::too_many_arguments)]
-fn sync_detached_views(
-    sessions: &[Session],
-    settings: &config::Settings,
-    rec: &recorder::RecorderUiState,
-    rec_min_fps: u32,
-    color_json: &Value,
-    clip_rec_on: bool,
-    menu_open: bool,
-    help_open: bool,
-) {
-    let bh = bar_height(settings.show_keybar);
-    native_host::prune_detached(&window_detach::snapshot().iter().map(|w| w.hwnd).collect::<Vec<_>>());
-    for w in window_detach::snapshot() {
-        let Some(s) = sessions.iter().find(|s| s.sid == w.active) else { continue };
-        let entry = s.entry.as_ref();
-        let is_dmm = entry.map(|g| g.is_dmm()).unwrap_or(true);
-        let dpi = w.dpi.max(0.5);
-        let f = if is_dmm && s.on_game_host && s.game_only {
-            runtime_opt::raster_factor(entry.map(|g| &g.runtime_opt), settings.effective_force_dpi_1x(entry), 1)
-        } else {
-            1.0
-        };
-        let ratio = s.sync_rasterization(f, dpi).max(0.25);
-        let lw = w.inner.width as f64 / dpi;
-        let lh = w.inner.height as f64 / dpi;
-        let gw = s.cur_w.max(320) as f64;
-        let gh = s.cur_h.max(240) as f64;
-        let eff_int = settings.effective_integer_scale(entry);
-        let z = if is_dmm && s.on_game_host && s.game_only { fit_zoom_area(lw, (lh - bh).max(160.0), eff_int, gw, gh) } else { 1.0 };
-        let (cfg_gw, cfg_gh) = match entry {
-            Some(g) if g.width >= 320 && g.height >= 240 => (g.width, g.height),
-            _ => (0, 0),
-        };
-        let rec_here = rec.target_sid == Some(s.sid);
-        let base_fps = settings.effective_session_fps_with_recording(entry, false, true, if rec_here { rec_min_fps } else { 0 });
-        let tabs: Vec<Value> = w
-            .tabs
-            .iter()
-            .filter_map(|sid| sessions.iter().find(|x| x.sid == *sid))
-            .map(|x| json!({ "sid": x.sid, "name": x.label() }))
-            .collect();
-        let payload = json!({
-            "hide_outer_dom": settings.hide_outer_dom,
-            "no_clip_path": settings.no_clip_path,
-            "strip_outer_iframes": settings.strip_outer_iframes,
-            "keep_bg_active": settings.effective_keep_bg_active(entry),
-            "gpu_vram_offload": settings.gpu_vram_offload,
-            "fps_limit": page_fps(settings, Some(s), base_fps, rec.target_sid, rec.is_recording || rec.replay_active),
-            "session_vol": page_vol(settings, s),
-            "css_filter": settings.effective_css_filter(entry),
-            "bar_color": settings.bar_color,
-            "gpu_capture": false,
-            "fps_report": settings.freeze_guard.draw_hang_detect_enabled,
-            "multi_view": false,
-            "mv_fullscreen": false,
-            "zoom": 1.0 / ratio,
-            "scale": z * ratio,
-            "scale_x": z * ratio,
-            "scale_y": z * ratio,
-            "bar_h": bh,
-            "game_w": cfg_gw,
-            "game_h": cfg_gh,
-            "offset_x": s.cur_ox,
-            "offset_y": s.cur_oy,
-            "external_game": !is_dmm,
-            "ext_id": entry.map(|g| g.id.as_str()).unwrap_or(""),
-            "ext_host": entry.map(|g| g.host.as_str()).unwrap_or(""),
-            "unregistered_game": s.unregistered_game,
-            "disabled_fkeys": settings.disabled_fkeys,
-            "color": color_json,
-            "bar_state": {
-                "show_keybar": settings.show_keybar,
-                "help": help_open,
-                "full_dmm": s.on_game_host && !s.game_only,
-                "pin": settings.always_on_top,
-                "muted": settings.muted || features::idle::start_muted(),
-                "quality": settings.effective_quality_modified(entry),
-                "launcher": false,
-                "multi_view": false,
-                "mv_fullscreen": false,
-                "clip_rec": clip_rec_on,
-                "rec_active": rec.is_recording && rec_here,
-                "rec_elapsed": rec.elapsed_secs,
-                "rec_limit": rec.limit_secs,
-                "rec_codec": rec.codec_badge,
-                "rec_fps": rec.fps,
-                "replay_active": rec.replay_active && rec_here,
-                "replay_paused": rec.replay_paused,
-                "replay_secs": rec.replay_buffered_secs,
-                "replay_mb": rec.replay_memory_mb,
-                "replay_target_secs": settings.recording.replay_buffer.effective_secs(),
-                "running_count": tabs.len(),
-                "sessions": tabs,
-                "active_sid": s.sid,
-                "menu": menu_open,
-                "fullscreen": w.fullscreen,
-                "pip": w.pip.is_some(),
-                "gpu_follow": settings.gpu_follow_detached,
-                "pip_opacity": w.pip.map(|p| p.opacity).unwrap_or(100),
-                "pip_through": w.pip.map(|p| p.click_through).unwrap_or(false),
-                "detached": true,
-                "detached_compact": tabs_compact(settings, w.tabs.len()),
-            },
-        })
-        .to_string();
-        if let Ok(pv) = serde_json::from_str::<Value>(&payload) {
-            native_host::detached_bar(w.hwnd, s.sid, &pv["bar_state"], settings.disabled_fkeys, native_host::bar_px(bh, dpi));
-        }
-        let mut last = s.last_applied_perf.borrow_mut();
-        if *last != payload {
-            let _ = s.webview.evaluate_script(&format!("window.__apPerf && window.__apPerf({payload})"));
-            *last = payload;
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn layout_views(
-    window: &Window,
-    launcher_host: &Option<winutil::ChildHost>,
-    launcher_wv: &Option<native_host::LauncherUi>,
-    sessions: &[Session],
-    settings: &config::Settings,
-    vm: ViewMode,
-    spotlight: Option<usize>,
-    menu_open: bool,
-    help_open: bool,
-    is_fullscreen: bool,
-) {
-    let phys = window.inner_size();
-    let rect = full_bounds(window);
-    let dpi = window.scale_factor().max(0.5);
-    // 分離ウィンドウのゲームはその窓の中で配置する（layout_detached_windows）
-
-    match vm {
-        ViewMode::Launcher => {
-            for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
-                hide_or_keep_behind(s, phys, rect, settings.bg_low_memory);
-            }
-            if let Some(lh) = launcher_host.as_ref() {
-                lh.show_active(phys.width, phys.height);
-            }
-            if let Some(lwv) = launcher_wv.as_ref() {
-                let _ = lwv.set_bounds(rect);
-                let _ = lwv.set_visible(true);
-                let _ = lwv.focus();
-            }
-            session::GAME_ONLY.store(true, Ordering::Relaxed);
-        }
-        ViewMode::Single(sid) => {
-            if let Some(lh) = launcher_host.as_ref() {
-                lh.park_hidden(phys.width, phys.height);
-            }
-            if let Some(lwv) = launcher_wv.as_ref() {
-                let _ = lwv.set_visible(false);
-            }
-            for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
-                if s.sid != sid {
-                    hide_or_keep_behind(s, phys, rect, settings.bg_low_memory);
-                }
-            }
-            if let Some(s) = sessions.iter().find(|s| s.sid == sid && s.detached_win.is_none()) {
-                memory_opt::on_session_shown(s, phys);
-                s.host.show_active(phys.width, phys.height);
-                let _ = s.webview.set_bounds(rect);
-                let _ = s.webview.set_visible(true);
-                let _ = s.webview.focus();
-                if let Some(c) = s.core.as_ref() {
-                    set_webview_memory_low(c, false);
-                }
-                session::GAME_ONLY.store(s.game_only, Ordering::Relaxed);
-            }
-        }
-        ViewMode::MultiView => {
-            let overlay_modal = false;
-            let _ = (menu_open, help_open);
-            if overlay_modal || sessions.is_empty() {
-                for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
-                    hide_or_keep_behind(s, phys, rect, settings.bg_low_memory);
-                }
-                if let Some(lh) = launcher_host.as_ref() {
-                    lh.show_active(phys.width, phys.height);
-                }
-                if let Some(lwv) = launcher_wv.as_ref() {
-                    let _ = lwv.set_bounds(rect);
-                    let _ = lwv.set_visible(true);
-                }
-            } else {
-                if let Some(lh) = launcher_host.as_ref() {
-                    lh.set_rect(0, 0, phys.width, phys.height, false);
-                }
-                if let Some(lwv) = launcher_wv.as_ref() {
-                    let _ = lwv.set_bounds(rect);
-                    let _ = lwv.set_visible(true);
-                }
-                let tiles = compute_tiles(window, sessions, settings, spotlight, is_fullscreen);
-                for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
-                    if let Some(t) = tiles.iter().find(|t| t.sid == s.sid) {
-                        memory_opt::on_session_shown(s, phys);
-                        let px = (t.x as f64 * dpi).round() as i32;
-                        let py = (t.game_y() as f64 * dpi).round() as i32;
-                        let pw = ((t.w as f64) * dpi).round().max(64.0) as u32;
-                        let ph = ((t.game_h() as f64) * dpi).round().max(64.0) as u32;
-                        s.host.set_rect(px, py, pw, ph, true);
-                        let _ = s.webview.set_bounds(rect_size(pw, ph));
-                        let _ = s.webview.set_visible(true);
-                        if let Some(c) = s.core.as_ref() {
-                            set_webview_memory_low(c, false);
-                        }
-                    }
-                }
-            }
-            session::GAME_ONLY.store(true, Ordering::Relaxed);
-        }
-    }
-    native_host::layout_main();
-}
-
-/// 音量ミキサーの中身（全体・ゲーム別・自動補正）
-fn mixer_json(sessions: &[Session], settings: &config::Settings) -> Value {
-    let norm = settings.v08.audio_normalizer_enabled;
-    json!({
-        "volume": settings.volume,
-        "muted": settings.muted,
-        "mute_inactive_games": settings.mute_inactive_games,
-        "tile_watch": settings.tile_watch,
-        "normalizer": norm,
-        "games": sessions.iter().map(|s| json!({
-            "sid": s.sid,
-            "name": s.label(),
-            "volume": s.volume,
-            "muted": s.muted,
-            "gain": features::normalizer::shared_gain(s.sid, norm),
-        })).collect::<Vec<_>>(),
-    })
-}
-
-fn close_modals(
-    _launcher_wv: &Option<native_host::LauncherUi>,
-    sessions: &[Session],
-    vm: ViewMode,
-    menu_open: &mut bool,
-    help_open: &mut bool,
-) {
-    if *menu_open || *help_open {
-        let prev_wv = match vm {
-            ViewMode::Single(id) => sessions.iter().find(|s| s.sid == id).map(|s| &s.webview),
-            ViewMode::Launcher | ViewMode::MultiView => None,
-        };
-        if let Some(_wv) = prev_wv {
-            { native_host::help(false); native_host::menu(&json!({ "open": false })); };
-        }
-        *menu_open = false;
-        *help_open = false;
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn switch_view(
-    window: &Window,
-    launcher_host: &Option<winutil::ChildHost>,
-    launcher_wv: &Option<native_host::LauncherUi>,
-    sessions: &[Session],
-    settings: &config::Settings,
-    view_mode: &mut ViewMode,
-    focused_sid: &mut Option<usize>,
-    last_single_sid: &mut Option<usize>,
-    spotlight_sid: Option<usize>,
-    menu_open: &mut bool,
-    help_open: &mut bool,
-    is_fullscreen: bool,
-    next_mode: ViewMode,
-) {
-    close_modals(launcher_wv, sessions, *view_mode, menu_open, help_open);
-    *view_mode = next_mode;
-    if let ViewMode::Single(id) = next_mode {
-        *last_single_sid = Some(id);
-        *focused_sid = Some(id);
-    } else if next_mode == ViewMode::MultiView
-        && focused_sid.map(|id| !sessions.iter().any(|s| s.sid == id)).unwrap_or(true) {
-            *focused_sid = sessions.first().map(|s| s.sid);
-        }
-    layout_views(
-        window,
-        launcher_host,
-        launcher_wv,
-        sessions,
-        settings,
-        *view_mode,
-        spotlight_sid,
-        *menu_open,
-        *help_open,
-        is_fullscreen,
-    );
-    if *view_mode == ViewMode::Launcher && window_detach::foreground_win().is_none() {
-        native_host::loading_hud_hide();
-    }
-}
-
-fn aggregate_load_progress<'a>(iter: impl Iterator<Item = &'a watch::LoadProgress>) -> Option<watch::LoadProgress> {
-    let mut active_any = false;
-    let mut sum_done = 0u32;
-    let mut sum_total = 0u32;
-    let mut sum_active = 0u32;
-    let mut max_longest = 0u32;
-    let mut min_idle_active = u32::MAX;
-    let mut sum_loaded_kb = 0u32;
-    let mut sum_expected_kb = 0u32;
-    let mut max_seq = 0u32;
-    let mut any = false;
-    for p in iter {
-        any = true;
-        sum_done = sum_done.saturating_add(p.done);
-        sum_total = sum_total.saturating_add(p.total);
-        sum_active = sum_active.saturating_add(p.active);
-        max_longest = max_longest.max(p.longest_secs);
-        sum_loaded_kb = sum_loaded_kb.saturating_add(p.loaded_kb);
-        sum_expected_kb = sum_expected_kb.saturating_add(p.expected_kb);
-        max_seq = max_seq.wrapping_add(p.seq);
-        if p.active > 0 {
-            active_any = true;
-            min_idle_active = min_idle_active.min(p.idle_secs);
-        }
-    }
-    if !any {
-        return None;
-    }
-    Some(watch::LoadProgress {
-        done: sum_done,
-        total: sum_total.max(sum_done),
-        active: sum_active,
-        longest_secs: max_longest,
-        idle_secs: if active_any { min_idle_active } else { 0 },
-        loaded_kb: sum_loaded_kb,
-        expected_kb: sum_expected_kb,
-        finished_ms: if active_any { 0 } else { 1 },
-        seq: max_seq,
-    })
-}
-
-fn refresh_loading_hud(
-    main_hwnd: isize,
-    view_mode: ViewMode,
-    sessions: &[Session],
-    loads: &HashMap<usize, watch::LoadProgress>,
-    settings: &config::Settings,
-    hidden: bool,
-) {
-    if hidden || !settings.show_loading_gauge {
-        native_host::loading_hud_hide();
-        return;
-    }
-    if let Some(dw) = window_detach::foreground_win().and_then(window_detach::info) {
-        if dw.visible && !dw.minimized {
-            native_host::loading_hud(dw.hwnd, loads.get(&dw.active).copied());
-            return;
-        }
-    }
-    match view_mode {
-        ViewMode::Launcher => native_host::loading_hud_hide(),
-        ViewMode::Single(sid) => native_host::loading_hud(main_hwnd, loads.get(&sid).copied()),
-        ViewMode::MultiView => {
-            let agg = aggregate_load_progress(
-                sessions
-                    .iter()
-                    .filter(|s| !window_detach::is_shown(s.sid))
-                    .filter_map(|s| loads.get(&s.sid)),
-            );
-            native_host::loading_hud(main_hwnd, agg);
-        }
-    }
-}
-
 fn main() -> wry::Result<()> {
     let opt = options();
     let dir = app_dir();
@@ -1340,6 +247,7 @@ fn main() -> wry::Result<()> {
     // v1.5.0（F-11）初回起動：settings.json がまだ無い
     let first_run = !dir.join("settings.json").exists();
     let mut settings = config::Settings::load(&dir);
+    i18n::apply_setting(&settings.lang);
     let mut first_run_msg: Option<String> = None;
     let mut cli_applied = false;
     features::idle::set_start_muted(opt.mute);
@@ -1817,6 +725,7 @@ fn main() -> wry::Result<()> {
     let mut boss_hidden = false;
     let mut play_stats = features::playstats::PlayStats::load(&dir);
     let mut stats_mem_tick: u32 = 0;
+    let mut break_timer = features::BreakTimer::default();
     let mut yield_state = features::fs_yield::YieldState::default();
     let mut gpu_runtime_paused = false;
     // 割り当て画面のあいだだけ超解像を止めた（閉じたら戻す）
@@ -1857,6 +766,7 @@ fn main() -> wry::Result<()> {
     let mut cold_state = features::cold_reload::ColdReloadState::default();
     let mut cold_queue: Vec<usize> = Vec::new();
     let mut alert_color: HashMap<(usize, usize), features::alerts::ColorWatch> = HashMap::new();
+    let mut alert_image: HashMap<(usize, usize), features::alerts::ImageWatch> = HashMap::new();
     let mut still_watch: HashMap<usize, features::still::StillWatch> = HashMap::new();
     let mut alert_audio: HashMap<(usize, usize), features::alerts::AudioWatch> = HashMap::new();
     let mut hud_stats: HashMap<usize, features::hud::TileStat> = HashMap::new();
@@ -2030,7 +940,7 @@ fn main() -> wry::Result<()> {
         let title = parts.join(" | ");
         let mut prev = last_title.borrow_mut();
         if *prev != title {
-            window.set_title(&title);
+            window.set_title(&i18n::tr(&title));
             *prev = title;
         }
     };
@@ -2911,6 +1821,7 @@ fn main() -> wry::Result<()> {
             "launch_new_window": settings.launch_new_window,
             "auto_restore_last_session": settings.auto_restore_last_session,
             "minimize_to_tray": settings.minimize_to_tray,
+            "lang": settings.lang,
             "tray_always": settings.tray_always,
             "shot_to_clipboard": settings.shot_to_clipboard,
             "shot_by_game": settings.shot_by_game,
@@ -2949,7 +1860,7 @@ fn main() -> wry::Result<()> {
             "storage_rot": settings.storage_rot.to_value(),
             "media_total_mb": features::storage_rot::total_media_mb(&dir_for_menu, &settings.recording.resolve_output_dirs(&dir_for_menu).0),
             "notify": settings.notify.to_value(),
-            "defender_cmd": "Add-MpPreference -ExclusionPath '%LOCALAPPDATA%\\PlayCockpit\\WebView2'",
+            "defender_cmd": "Add-MpPreference -ExclusionPath '%LOCALAPPDATA%\\BrowserGameLauncher\\WebView2'",
         });
         native_host::menu(&payload);
     };
@@ -3591,20 +2502,51 @@ fn main() -> wry::Result<()> {
                         let now = app_started.elapsed().as_secs();
                         let fired = alert_color.entry((sid, rule)).or_default().feed(rgb, r.threshold, now, r.cooldown_sec);
                         if fired {
+                            let _ = watch_tx.send(WatchCmd::Write("alert_rgb", json!({ "sid": sid, "rule": rule, "rgb": rgb })));
+                            let _ = proxy.send_event(UserEvent::Feature(features::FeatureEvent::AlertFire { sid, rule, kind: "color" }));
+                        }
+                    }
+                    features::FeatureEvent::AlertImage { sid, rule, grid } => {
+                        let Some(r) = settings.v08.alerts.get(rule).cloned() else { return };
+                        if r.reference.is_empty() {
+                            // 最初の 1 枚を見本にする
+                            if let Some(m) = settings.v08.alerts.get_mut(rule) {
+                                m.reference = grid;
+                            }
+                            settings.save(&dir);
+                            native_host::toast("🖼 今の見た目を覚えました。いったん変わって、またこの見た目になったら知らせます", None, 6000, false);
+                            return;
+                        }
+                        let now = app_started.elapsed().as_secs();
+                        let diff = features::alerts::grid_diff(&r.reference, &grid);
+                        if alert_image.entry((sid, rule)).or_default().feed(diff, r.threshold, now, r.cooldown_sec) {
+                            let _ = proxy.send_event(UserEvent::Feature(features::FeatureEvent::AlertFire { sid, rule, kind: "image" }));
+                        }
+                    }
+                    features::FeatureEvent::AlertFire { sid, rule, kind } => {
+                        let Some(r) = settings.v08.alerts.get(rule).cloned() else { return };
+                        {
                             let game = sessions.iter().find(|s| s.sid == sid).map(|s| s.label()).unwrap_or_default();
-                            let label = if r.label.is_empty() { "画面が変わりました".to_string() } else { r.label.clone() };
+                            let label = if !r.label.is_empty() {
+                                r.label.clone()
+                            } else if kind == "image" {
+                                "見本と同じ見た目になりました".to_string()
+                            } else {
+                                "画面が変わりました".to_string()
+                            };
                             let text = format!("【{game}】{label}");
                             tray.notify("ブラゲランチャー", &text);
                             notify_event(&settings, "alert", &text, None, 8000);
                             notice = Some((format!("🔔 {text}"), Instant::now() + Duration::from_secs(8)));
                             alert_flash(&sessions, Some(sid));
+                            alert_replay(&mut recorder, &settings, sessions.iter().find(|s| s.sid == sid));
                             if view_mode == ViewMode::MultiView {
                                 push_launcher(
                                     &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
                                     focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
                                 );
                             }
-                            let _ = watch_tx.send(WatchCmd::Write("alert", json!({ "sid": sid, "rule": rule, "kind": "color", "rgb": rgb })));
+                            let _ = watch_tx.send(WatchCmd::Write("alert", json!({ "sid": sid, "rule": rule, "kind": kind })));
                             refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
                         }
                     }
@@ -3934,20 +2876,42 @@ fn main() -> wry::Result<()> {
                         {
                             let rec_now = recorder.ui_state();
                             let recording = rec_now.is_recording || rec_now.replay_active || recorder::solo_count() > 0;
-                            let want = settings.v08.idle.yield_fullscreen
-                                && !recording
+                            // 画面ロック中も同じように譲る（ロックはすぐ・消音もする）
+                            let locked = settings.v08.idle.lock_saver && freeze_guard::wake::locked();
+                            // 改善案：PC 版ゲームの窓が前面の間も譲る（消音もする）
+                            let pc_front = settings.v08.idle.pc_front_saver && !pc_running.is_empty() && {
+                                let fg_pid = winutil::foreground_pid();
+                                fg_pid != 0 && pc_running.values().any(|r| r.pid == fg_pid)
+                            };
+                            let want = !recording
                                 && !sessions.is_empty()
                                 && !boss_hidden
-                                && features::fs_yield::other_app_fullscreen(main_hwnd);
+                                && (locked || pc_front || (settings.v08.idle.yield_fullscreen && features::fs_yield::other_app_fullscreen(main_hwnd)));
                             if let Some(on) = yield_state.update(want) {
-                                features::idle::set_yield(on, settings.v08.idle.yield_mute);
-                                let _ = watch_tx.send(WatchCmd::Write("fs_yield", json!({ "on": on })));
+                                features::idle::set_yield(on, settings.v08.idle.yield_mute || locked || pc_front);
+                                let _ = watch_tx.send(WatchCmd::Write("fs_yield", json!({ "on": on, "locked": locked, "pc_front": pc_front })));
                                 apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                 sync_display(
                                     &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                                     &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
                                 );
                             }
+                        }
+                        // 改善案：電源が変わったら FPS を送り直す
+                        if let Some(bat) = features::idle::poll_battery() {
+                            if settings.v08.idle.battery_saver && !sessions.is_empty() {
+                                native_host::toast(
+                                    if bat { "バッテリー駆動になったので、ゲームの FPS を 30 までにしました（F9 で変えられます）" } else { "電源につながったので、FPS を元に戻しました" },
+                                    None,
+                                    5000,
+                                    false,
+                                );
+                            }
+                            let _ = watch_tx.send(WatchCmd::Write("battery", json!({ "on": bat })));
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
                         }
                         if let Some(on) = idle_state.update(idle_s, &settings.v08.idle) {
                             features::idle::set_active(on);
@@ -4019,9 +2983,13 @@ fn main() -> wry::Result<()> {
                                         continue;
                                     }
                                     let Some(c) = s.core.as_ref() else { continue };
-                                    if r.kind == "color" {
+                                    if r.kind == "color" || r.kind == "image" {
                                         if feature_tick.is_multiple_of(2) && s.on_game_host && s.game_only {
-                                            features::alerts::probe_color(c, s.sid, i, r.rect, proxy.clone());
+                                            if r.kind == "image" {
+                                                features::alerts::probe_image(c, s.sid, i, r.rect, proxy.clone());
+                                            } else {
+                                                features::alerts::probe_color(c, s.sid, i, r.rect, proxy.clone());
+                                            }
                                         }
                                     } else if let Some(playing) = features::alerts::is_playing_audio(c) {
                                         if alert_audio.entry((s.sid, i)).or_default().feed(playing, now_secs, r.cooldown_sec) {
@@ -4031,6 +2999,7 @@ fn main() -> wry::Result<()> {
                                             notify_event(&settings, "alert", &text, None, 8000);
                                             notice = Some((format!("🔔 {text}"), Instant::now() + Duration::from_secs(8)));
                                             let _ = watch_tx.send(WatchCmd::Write("alert", json!({ "sid": s.sid, "rule": i, "kind": "audio" })));
+                                            alert_replay(&mut recorder, &settings, Some(s));
                                         }
                                     }
                                 }
@@ -4081,6 +3050,60 @@ fn main() -> wry::Result<()> {
                     stats_mem_tick = stats_mem_tick.wrapping_add(1);
                     if stats_mem_tick.is_multiple_of(30) {
                         play_stats.save_if_dirty(&dir);
+                        // 改善案：月曜の週のまとめ・毎日のゲームの開き忘れ（1 分ごとに見る）
+                        if settings.v08.weekly_summary {
+                            let now_names: std::collections::BTreeMap<String, String> = games
+                                .iter()
+                                .map(|g| (g.key(), g.name.clone()))
+                                .chain(pc_store.games.iter().map(|g| (format!("pc:{}", g.id), format!("{}（PC版）", g.name))))
+                                .collect();
+                            if let Some(t) = play_stats.weekly_due(&local_date, &now_names) {
+                                notify_event(&settings, "timer", &t, None, 12000);
+                            }
+                        }
+                        if settings.v08.daily_check {
+                            let daily: Vec<(String, bool)> = games
+                                .iter()
+                                .filter(|g| features::is_daily_tag(&g.tags))
+                                .map(|g| (g.name.clone(), g.play_today_date == local_date && g.play_secs_today > 0))
+                                .chain(
+                                    pc_store.games.iter().filter(|g| features::is_daily_tag(&g.tags)).map(|g| (g.name.clone(), g.play_today_date == local_date && g.play_secs_today > 0)),
+                                )
+                                .collect();
+                            let before = settings.v08.daily_check_last.clone();
+                            let due = features::daily_check_due(&mut settings.v08, &local_date, local_h, local_m, &daily);
+                            if settings.v08.daily_check_last != before {
+                                settings.save(&dir);
+                            }
+                            if let Some(names) = due {
+                                notify_event(&settings, "timer", &format!("【今日まだ開いていないゲーム】{}", names.join("、")), None, 12000);
+                            }
+                        }
+                    }
+                    // トレイのメニューに並べるゲーム（お気に入り → 最近遊んだ順）
+                    if stats_mem_tick.is_multiple_of(5) {
+                        // 改善案：PC 版ゲームも並べる（ホストを "pc" にして見分ける）
+                        let mut list: Vec<(bool, i64, (String, String, String))> = games
+                            .iter()
+                            .filter(|g| g.favorite || g.last_played > 0)
+                            .map(|g| (g.favorite, g.last_played, (g.name.clone(), g.id.clone(), g.host.clone())))
+                            .chain(
+                                pc_store
+                                    .games
+                                    .iter()
+                                    .filter(|g| g.favorite || g.last_played_unix > 0)
+                                    .map(|g| (g.favorite, g.last_played_unix, (format!("{}（PC版）", g.name), g.id.clone(), "pc".to_string()))),
+                            )
+                            .collect();
+                        list.ssort_by_key(|x| (!x.0, std::cmp::Reverse(x.1)));
+                        winutil::set_tray_games(list.into_iter().map(|x| x.2).collect());
+                    }
+                    // 改善案：続けて遊んだら休憩を知らせる（ブラウザ版か PC 版のどれかを開いている間を数える）
+                    let playing_any = sessions.iter().any(|s| s.on_game_host) || !pc_running.is_empty();
+                    if break_timer.tick(playing_any, 2, settings.v08.break_remind_min) {
+                        let m = settings.v08.break_remind_min;
+                        let t = if m >= 60 && m.is_multiple_of(60) { format!("{} 時間", m / 60) } else { format!("{m} 分") };
+                        notify_event(&settings, "timer", &format!("【休憩のおすすめ】{t}続けて遊んでいます。目と手を少し休めませんか"), None, 10000);
                     }
                     // プレイ時間トラッキング（2秒ごとに起動中の各ゲームに加算し、60秒ごと・終了時に保存）
                     for s in &sessions {
@@ -4284,6 +3307,8 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                             g.add_play_secs(2, &local_date, now_u_pc);
+                            // 改善案：PC 版ゲームも統計（日別・時間帯・週の上位）に数える
+                            play_stats.add_secs(&format!("pc:{}", g.id), &g.name, &local_date, local_h, 2);
                             pc_dirty = true;
                         }
                     }
@@ -4470,6 +3495,16 @@ fn main() -> wry::Result<()> {
                     refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
                 }
                 UserEvent::Tray(act) => match act {
+                    winutil::TrayAction::Play(i) => {
+                        // 窓を出してから、ランチャーの「遊ぶ」と同じ道で起動する
+                        if let Some((id, _)) = winutil::tray_game(i).filter(|(_, h)| h == "pc") {
+                            // PC 版は窓を出さずにそのまま起動する
+                            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "pc_launch", "id": id }).to_string() });
+                        } else if let Some((id, host)) = winutil::tray_game(i) {
+                            let _ = proxy.send_event(UserEvent::Tray(winutil::TrayAction::Show));
+                            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "launcher_play", "id": id, "host": host }).to_string() });
+                        }
+                    }
                     winutil::TrayAction::Mixer => {
                         native_host::mixer_at_cursor(mixer_json(&sessions, &settings));
                     }
@@ -5622,8 +4657,33 @@ fn main() -> wry::Result<()> {
                             let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "launcher_ready" }).to_string() });
                         }
                         Some("launcher_ready") => {
+                            let help_acts = || vec![("❓ 使い方（F1）".to_string(), json!({ "t": "key", "vk": 0x70 })), ("⚙ 設定（F9）".to_string(), json!({ "t": "key", "vk": 0x78 }))];
                             if let Some(m) = first_run_msg.take() {
-                                native_host::toast(&m, None, 10000, false);
+                                // 改善案：初回の案内（はじめの 3 歩）
+                                let guide = format!(
+                                    "ようこそ。はじめの 3 歩：\n1. DMM のゲームのページで、上に出る「＋ マイゲームに追加」を押す\n2. マイゲームの「遊ぶ」で開く（F1 で使い方）\n3. F9 で画質・通知などを設定（上の検索欄で探せます）\n{m}"
+                                );
+                                native_host::toast_multi(&guide, help_acts(), 30000, false);
+                            }
+                            // 改善案：更新したら最初の 1 回だけ変更点を出す（初回起動は案内だけ）
+                            {
+                                let seen_p = dir.join("seen_version.txt");
+                                let cur = env!("CARGO_PKG_VERSION");
+                                let seen = std::fs::read_to_string(&seen_p).unwrap_or_default();
+                                if seen.trim() != cur && !opt.child {
+                                    let _ = std::fs::write(&seen_p, cur);
+                                    if !first_run {
+                                        let items = codec::whats_new(cur);
+                                        let mut t = format!("ブラゲランチャー を v{cur} に更新しました");
+                                        if !items.is_empty() {
+                                            t.push_str("。主な変更：");
+                                            for i in &items {
+                                                t.push_str(&format!("\n・{i}"));
+                                            }
+                                        }
+                                        native_host::toast_multi(&t, help_acts(), 30000, false);
+                                    }
+                                }
                             }
                             // v1.5.0（D-02）起動オプション：最初の 1 回だけ
                             if !cli_applied {
@@ -6838,6 +5898,7 @@ fn main() -> wry::Result<()> {
                                 "privacy" => "privacy",
                                 "ocr" => "ocr",
                                 "alert" => "alert",
+                                "alert_image" => "alert_image",
                                 "crop" => "crop",
                                 _ => return,
                             };
@@ -6886,6 +5947,17 @@ fn main() -> wry::Result<()> {
                                         settings.v08.alerts.push(r);
                                         settings.save(&dir);
                                         notice = Some(("🔔 画面の変化アラートを追加しました（今の色を基準にします）".into(), Instant::now() + Duration::from_secs(5)));
+                                    }
+                                }
+                                "alert_image" => {
+                                    let Some(g) = arr4("game") else { return };
+                                    if let Some(r) = features::alerts::AlertRule::from_json(&json!({
+                                        "kind": "image", "game_key": key, "rect": [g[0], g[1], g[2], g[3]],
+                                        "label": format!("見本と同じ見た目（{}）", s.label()),
+                                    })) {
+                                        settings.v08.alerts.push(r);
+                                        settings.save(&dir);
+                                        notice = Some(("🖼 見た目のアラートを追加しました（今の見た目を見本にします）".into(), Instant::now() + Duration::from_secs(5)));
                                     }
                                 }
                                 "crop" => {
@@ -7531,7 +6603,11 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         Some("stats_open") => {
-                            let now_names: std::collections::BTreeMap<String, String> = games.iter().map(|g| (g.key(), g.name.clone())).collect();
+                            let now_names: std::collections::BTreeMap<String, String> = games
+                                .iter()
+                                .map(|g| (g.key(), g.name.clone()))
+                                .chain(pc_store.games.iter().map(|g| (format!("pc:{}", g.id), format!("{}（PC版）", g.name))))
+                                .collect();
                             native_host::launcher_stats(play_stats.view(&watch::now_local().0, &now_names));
                         }
                         Some("open_url") => {
@@ -8458,6 +7534,39 @@ fn main() -> wry::Result<()> {
                             features::padmap::set_active(&settings.padmap);
                             settings.save(&dir);
                         }
+                        Some("pad_export") => {
+                            let msg = if settings.padmap.games.is_empty() {
+                                Some(("書き出すキーの割り当てがありません".to_string(), true))
+                            } else if let Some(p) = winutil::save_file_dialog("key_mapping.json", "キーの割り当て (JSON)", "*.json") {
+                                match std::fs::write(&p, settings.padmap.export_text()) {
+                                    Ok(_) => Some((format!("キーの割り当てを書き出しました：{}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()), false)),
+                                    Err(e) => Some((format!("書き出せませんでした：{e}"), true)),
+                                }
+                            } else {
+                                None
+                            };
+                            if let Some((m, warn)) = msg {
+                                native_host::toast(&m, None, 5000, warn);
+                            }
+                        }
+                        Some("pad_import") => {
+                            let msg = match winutil::pick_file_dialog("キーの割り当て (JSON)", "*.json").map(std::fs::read_to_string) {
+                                Some(Ok(text)) if text.len() <= 1024 * 1024 => match settings.padmap.import_text(&text) {
+                                    Ok(n) => {
+                                        features::padmap::set_active(&settings.padmap);
+                                        settings.save(&dir);
+                                        Some((format!("{n} 本のゲームのキー割り当てを読み込みました"), false))
+                                    }
+                                    Err(e) => Some((e, true)),
+                                },
+                                Some(Ok(_)) => Some(("ファイルが大きすぎます".into(), true)),
+                                Some(Err(e)) => Some((format!("読めませんでした：{e}"), true)),
+                                None => None,
+                            };
+                            if let Some((m, warn)) = msg {
+                                native_host::toast(&m, None, 5000, warn);
+                            }
+                        }
                         Some("pad_editor_open") => {
                             let Some(sess) = focus_target(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|s| s.sid == id)) else {
                                 notice = Some(("先にゲーム画面を表示してください".into(), Instant::now() + Duration::from_secs(4)));
@@ -9133,6 +8242,16 @@ fn main() -> wry::Result<()> {
                             }
                             if let Some(b) = v["launch_new_window"].as_bool() { settings.launch_new_window = b; }
                             if let Some(b) = v["minimize_to_tray"].as_bool() { settings.minimize_to_tray = b; }
+                            if let Some(x) = v["lang"].as_str() {
+                                settings.lang = x.to_string();
+                                i18n::apply_setting(x);
+                                native_host::toast(
+                                    &i18n::tr("表示の言語を切り替えました。ゲームの中の表示は、ゲームを読み直すと切り替わります"),
+                                    None,
+                                    6000,
+                                    false,
+                                );
+                            }
                             if let Some(b) = v["tray_always"].as_bool() {
                                 settings.tray_always = b;
                                 tray.set_always(b);

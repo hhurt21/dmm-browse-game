@@ -2,7 +2,6 @@
 
 use std::any::Any;
 
-use serde_json::json;
 
 use super::layout::{Grid, Rect};
 use super::theme;

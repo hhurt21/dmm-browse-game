@@ -1,6 +1,8 @@
 //! Web ページまたは公式詳細ページからタイトルとアイコン（og:image / favicon 等）をネイティブ WinHTTP で取得する。
 //! 外部 HTTP クレート不要・未認証で取得できる公開メタデータのみを対象とする。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::ffi::c_void;
 use std::path::Path;
 
@@ -520,7 +522,7 @@ pub fn fetch_pc_game_titles(targets: &[(String, String)]) -> Vec<(String, String
                     cands.push(extra);
                 }
             }
-            cands.sort_by_key(|s| -pc_slug_score(id, s));
+            cands.ssort_by_key(|s| -pc_slug_score(id, s));
             for slug in cands.iter().take(12).filter(|s| pc_slug_score(id, s) > 0) {
                 let url = format!("https://{host}/detail/{slug}");
                 let Some(b) = http_get_bytes(&url, Some("Cookie: age_check_done=1\r\n"), MAX_HTML_BYTES) else { continue };

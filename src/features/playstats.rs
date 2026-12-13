@@ -1,10 +1,12 @@
 //! v1.5.0（C-04）プレイ時間とメモリの統計：日別・ゲーム別のプレイ時間（直近 60 日）、時間帯（0〜23 時）の合計、
 //! ゲーム別のメモリ（平均・最大）。playstats.json に保存する（書き込みは bg_worker）
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 #[derive(Default)]
 pub struct PlayStats {
@@ -14,6 +16,8 @@ pub struct PlayStats {
     names: BTreeMap<String, String>,
     /// ゲームキー → (最大 MB, 合計 MB, 回数)
     mem: BTreeMap<String, (u64, u64, u64)>,
+    /// 改善案：週のまとめを出した月曜の日付（同じ週に 2 回出さない）
+    weekly_last: String,
     dirty: bool,
 }
 
@@ -37,6 +41,7 @@ impl PlayStats {
         if let Some(o) = v["names"].as_object() {
             s.names = o.iter().filter_map(|(k, x)| Some((k.clone(), x.as_str()?.to_string()))).collect();
         }
+        s.weekly_last = v["weekly_last"].as_str().unwrap_or("").to_string();
         if let Some(o) = v["mem"].as_object() {
             for (k, x) in o {
                 s.mem.insert(k.clone(), (x["peak"].as_u64().unwrap_or(0), x["sum"].as_u64().unwrap_or(0), x["n"].as_u64().unwrap_or(0)));
@@ -55,6 +60,7 @@ impl PlayStats {
             "hours": self.hours.to_vec(),
             "names": self.names,
             "mem": self.mem.iter().map(|(k, (p, s, n))| (k.clone(), json!({ "peak": p, "sum": s, "n": n }))).collect::<serde_json::Map<String, Value>>(),
+            "weekly_last": self.weekly_last,
         });
         if let Ok(t) = serde_json::to_string(&v) {
             crate::bg_worker::write(dir.join("playstats.json"), t.into_bytes());
@@ -92,6 +98,53 @@ impl PlayStats {
         self.dirty = true;
     }
 
+    /// 改善案：月曜なら先週（7 日前〜昨日）のまとめを返す。1 週に 1 回だけ（出したら覚える）。
+    /// 先週ひとつも遊んでいなければ何も出さない
+    pub fn weekly_due(&mut self, today: &str, now_names: &BTreeMap<String, String>) -> Option<String> {
+        if weekday(today) != Some(1) || self.weekly_last == today {
+            return None;
+        }
+        self.weekly_last = today.to_string();
+        self.dirty = true;
+        self.week_text(today, now_names)
+    }
+
+    fn week_sum(&self, today: &str, from: i64, to: i64) -> BTreeMap<String, u64> {
+        let mut m: BTreeMap<String, u64> = BTreeMap::new();
+        for back in from..=to {
+            if let Some(d) = shift_date(today, -back) {
+                for (k, s) in self.days.get(&d).into_iter().flatten() {
+                    *m.entry(k.clone()).or_default() += s;
+                }
+            }
+        }
+        m
+    }
+
+    fn week_text(&self, today: &str, now_names: &BTreeMap<String, String>) -> Option<String> {
+        let last = self.week_sum(today, 1, 7);
+        let total: u64 = last.values().sum();
+        if total < 60 {
+            return None;
+        }
+        let before: u64 = self.week_sum(today, 8, 14).values().sum();
+        let mut list: Vec<(String, u64)> = last.into_iter().filter(|x| x.1 > 0).collect();
+        list.ssort_by_key(|x| std::cmp::Reverse(x.1));
+        let name = |k: &str| now_names.get(k).filter(|n| !n.trim().is_empty()).cloned().unwrap_or_else(|| self.name(k));
+        let mut t = format!("【先週のプレイ時間】合計 {}", hm(total));
+        if before > 0 {
+            let (sign, d) = if total >= before { ("＋", total - before) } else { ("−", before - total) };
+            t.push_str(&format!("（前の週より {sign}{}）", hm(d)));
+        }
+        for (i, (k, s)) in list.iter().take(3).enumerate() {
+            t.push_str(&format!("\n{}. {} {}", i + 1, name(k), hm(*s)));
+        }
+        if list.len() > 3 {
+            t.push_str(&format!("\nほか {} 本", list.len() - 3));
+        }
+        Some(t)
+    }
+
     fn name(&self, k: &str) -> String {
         self.names.get(k).cloned().unwrap_or_else(|| k.to_string())
     }
@@ -108,7 +161,7 @@ impl PlayStats {
             }
         }
         let mut week_v: Vec<(String, u64)> = week.into_iter().filter(|x| x.1 > 0).collect();
-        week_v.sort_by_key(|x| std::cmp::Reverse(x.1));
+        week_v.ssort_by_key(|x| std::cmp::Reverse(x.1));
         let days: Vec<Value> = recent(14)
             .into_iter()
             .map(|d| {
@@ -118,7 +171,7 @@ impl PlayStats {
             .collect();
         let name = |k: &str| now_names.get(k).filter(|n| !n.trim().is_empty()).cloned().unwrap_or_else(|| self.name(k));
         let mut mem: Vec<(String, u64, u64)> = self.mem.iter().filter(|(_, v)| v.2 > 0).map(|(k, (p, s, n))| (k.clone(), *p, s / n)).collect();
-        mem.sort_by_key(|x| std::cmp::Reverse(x.2));
+        mem.ssort_by_key(|x| std::cmp::Reverse(x.2));
         json!({
             "week": week_v.iter().take(10).map(|(k, s)| json!({ "name": name(k), "secs": s })).collect::<Vec<_>>(),
             "days": days,
@@ -126,6 +179,28 @@ impl PlayStats {
             "mem": mem.iter().take(10).map(|(k, p, a)| json!({ "name": name(k), "peak": p, "avg": a })).collect::<Vec<_>>(),
         })
     }
+}
+
+/// 秒 → 「3時間5分」「12分」
+pub fn hm(secs: u64) -> String {
+    let m = secs / 60;
+    if m >= 60 {
+        format!("{}時間{}分", m / 60, m % 60)
+    } else {
+        format!("{m}分")
+    }
+}
+
+/// "YYYY-MM-DD" の曜日（0 = 日曜、1 = 月曜 … 6 = 土曜）
+pub fn weekday(ymd: &str) -> Option<u32> {
+    let mut it = ymd.split('-').map(|x| x.parse::<i64>().ok());
+    let (y, m, d) = (it.next()??, it.next()??, it.next()??);
+    if !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return None;
+    }
+    const T: [i64; 12] = [0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4];
+    let y = if m < 3 { y - 1 } else { y };
+    Some((y + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + T[(m - 1) as usize] + d).rem_euclid(7) as u32)
 }
 
 /// "YYYY-MM-DD" を n 日ずらす（グレゴリオ暦）
@@ -158,6 +233,26 @@ fn shift_date(ymd: &str, n: i64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weekly_summary_on_monday_once() {
+        assert_eq!(weekday("2026-12-14"), Some(1));
+        assert_eq!(weekday("2026-12-12"), Some(6));
+        assert_eq!(weekday("2024-02-29"), Some(4));
+        let mut s = PlayStats::default();
+        s.add_secs("a", "ゲームA", "2026-12-08", 21, 3600);
+        s.add_secs("b", "ゲームB", "2026-12-13", 21, 600);
+        s.add_secs("a", "ゲームA", "2026-12-01", 21, 1200);
+        let names = BTreeMap::new();
+        assert!(s.weekly_due("2026-12-13", &names).is_none(), "日曜は出さない");
+        let t = s.weekly_due("2026-12-14", &names).unwrap();
+        assert!(t.contains("合計 1時間10分"), "{t}");
+        assert!(t.contains("＋50分"), "{t}");
+        assert!(t.contains("1. ゲームA 1時間0分"), "{t}");
+        assert!(s.weekly_due("2026-12-14", &names).is_none(), "同じ日に 2 回出さない");
+        let mut e = PlayStats::default();
+        assert!(e.weekly_due("2026-12-14", &names).is_none(), "遊んでいなければ出さない");
+    }
 
     #[test]
     fn sums_week_days_hours_and_memory() {

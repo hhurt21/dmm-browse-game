@@ -6,7 +6,7 @@
 //!
 //! ゲームの DOM・通信には一切触れない。
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tao::event_loop::EventLoopProxy;
 use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
 use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2;
@@ -27,6 +27,71 @@ pub struct AlertRule {
     pub label: String,
     pub enabled: bool,
     pub cooldown_sec: u64,
+    /// 改善案：image のときの見本（GRID×GRID×RGB。空なら最初に撮った見た目を覚える）
+    pub reference: Vec<u8>,
+}
+
+/// 改善案：見た目の見張りで比べる細かさ（16×16 の平均色）
+pub const GRID: usize = 16;
+
+/// 撮った画像を GRID×GRID の平均色にする
+pub fn grid_of(w: u32, h: u32, rgb: &[u8]) -> Vec<u8> {
+    let (w, h) = (w as usize, h as usize);
+    let mut out = vec![0u8; GRID * GRID * 3];
+    if w == 0 || h == 0 || rgb.len() < w * h * 3 {
+        return out;
+    }
+    for gy in 0..GRID {
+        for gx in 0..GRID {
+            let (x0, x1) = (gx * w / GRID, ((gx + 1) * w / GRID).max(gx * w / GRID + 1).min(w));
+            let (y0, y1) = (gy * h / GRID, ((gy + 1) * h / GRID).max(gy * h / GRID + 1).min(h));
+            let mut s = [0u64; 3];
+            let mut n = 0u64;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * w + x) * 3;
+                    s[0] += rgb[i] as u64;
+                    s[1] += rgb[i + 1] as u64;
+                    s[2] += rgb[i + 2] as u64;
+                    n += 1;
+                }
+            }
+            let o = (gy * GRID + gx) * 3;
+            for c in 0..3 {
+                out[o + c] = (s[c] / n.max(1)) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// 2 つの見た目の違い（0 = 同じ 〜 1 = まったく違う）
+pub fn grid_diff(a: &[u8], b: &[u8]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 1.0;
+    }
+    let s: u64 = a.iter().zip(b).map(|(x, y)| (*x as i32 - *y as i32).unsigned_abs() as u64).sum();
+    s as f32 / (a.len() as f32 * 255.0)
+}
+
+/// 見た目：見本と同じになった瞬間だけ知らせる（最初の 1 回は今の状態を覚えるだけ）
+#[derive(Debug, Default, Clone)]
+pub struct ImageWatch {
+    pub matched: Option<bool>,
+    pub last_fire_secs: Option<u64>,
+}
+
+impl ImageWatch {
+    pub fn feed(&mut self, diff: f32, threshold: f32, now_secs: u64, cooldown: u64) -> bool {
+        let m = diff <= threshold;
+        let prev = self.matched.replace(m);
+        let cool = self.last_fire_secs.map(|t| now_secs.saturating_sub(t) >= cooldown).unwrap_or(true);
+        if prev == Some(false) && m && cool {
+            self.last_fire_secs = Some(now_secs);
+            return true;
+        }
+        false
+    }
 }
 
 impl AlertRule {
@@ -34,6 +99,7 @@ impl AlertRule {
         let kind = match v["kind"].as_str()? {
             "color" => "color",
             "audio" => "audio",
+            "image" => "image",
             _ => return None,
         }
         .to_string();
@@ -46,12 +112,13 @@ impl AlertRule {
         };
         Some(AlertRule {
             game_key: if game_key.is_empty() { "*".into() } else { game_key },
-            kind,
             rect,
-            threshold: v["threshold"].as_f64().map(|n| n as f32).unwrap_or(0.18).clamp(0.03, 0.9),
+            threshold: v["threshold"].as_f64().map(|n| n as f32).unwrap_or(if kind == "image" { 0.08 } else { 0.18 }).clamp(0.02, 0.9),
             label: v["label"].as_str().unwrap_or("").chars().take(60).collect(),
             enabled: v["enabled"].as_bool().unwrap_or(true),
             cooldown_sec: v["cooldown_sec"].as_u64().unwrap_or(60).clamp(10, 3600),
+            reference: v["ref"].as_str().and_then(crate::codec::base64_decode).filter(|b| b.len() == GRID * GRID * 3).unwrap_or_default(),
+            kind,
         })
     }
 
@@ -59,6 +126,7 @@ impl AlertRule {
         json!({
             "game_key": self.game_key, "kind": self.kind, "rect": self.rect, "threshold": self.threshold,
             "label": self.label, "enabled": self.enabled, "cooldown_sec": self.cooldown_sec,
+            "ref": if self.reference.is_empty() { Value::Null } else { json!(crate::codec::base64_encode(&self.reference)) },
         })
     }
 
@@ -143,6 +211,15 @@ pub fn is_playing_audio(core: &ICoreWebView2) -> Option<bool> {
 
 /// ゲーム画面（[data-ap-game] の表示位置）の中の指定範囲を縮小して撮り、平均色を別スレッドで求める
 pub fn probe_color(core: &ICoreWebView2, sid: usize, rule: usize, rect: [f32; 4], proxy: EventLoopProxy<UserEvent>) {
+    probe_region(core, sid, rule, rect, proxy, false);
+}
+
+/// 改善案：見た目の見張り。範囲を GRID×GRID の平均色にして返す
+pub fn probe_image(core: &ICoreWebView2, sid: usize, rule: usize, rect: [f32; 4], proxy: EventLoopProxy<UserEvent>) {
+    probe_region(core, sid, rule, rect, proxy, true);
+}
+
+fn probe_region(core: &ICoreWebView2, sid: usize, rule: usize, rect: [f32; 4], proxy: EventLoopProxy<UserEvent>, as_grid: bool) {
     let expr = r#"(()=>{const g=document.querySelector('[data-ap-game]');if(!g)return null;const r=g.getBoundingClientRect();return JSON.stringify([r.left,r.top,r.width,r.height]);})()"#;
     let core2 = core.clone();
     let px = proxy.clone();
@@ -176,7 +253,10 @@ pub fn probe_color(core: &ICoreWebView2, sid: usize, rule: usize, rect: [f32; 4]
                         .ok()
                         .and_then(|v| crate::codec::base64_decode(v["data"].as_str()?))
                         .and_then(|png| crate::codec::decode_png_rgb(&png));
-                    if let Some((w, h, px_rgb)) = rgb {
+                    if let Some((w, h, px_rgb)) = rgb.as_ref().filter(|_| as_grid) {
+                        let grid = grid_of(*w, *h, px_rgb);
+                        let _ = px2.send_event(UserEvent::Feature(super::FeatureEvent::AlertImage { sid, rule, grid }));
+                    } else if let Some((w, h, px_rgb)) = rgb {
                         let n = (w * h).max(1) as f32;
                         let mut s = [0f32; 3];
                         for p in px_rgb.as_chunks::<3>().0 {
@@ -258,6 +338,27 @@ fn winhttp_post_json(url: &str, body: &str) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_watch_fires_when_look_returns() {
+        let red: Vec<u8> = (0..32 * 32).flat_map(|_| [200u8, 20, 20]).collect();
+        let blue: Vec<u8> = (0..32 * 32).flat_map(|_| [20u8, 20, 200]).collect();
+        let gr = grid_of(32, 32, &red);
+        let gb = grid_of(32, 32, &blue);
+        assert_eq!(gr.len(), GRID * GRID * 3);
+        assert!(grid_diff(&gr, &gr) < 0.001);
+        assert!(grid_diff(&gr, &gb) > 0.3);
+        let mut w = ImageWatch::default();
+        assert!(!w.feed(grid_diff(&gr, &gr), 0.08, 0, 60), "最初は覚えるだけ");
+        assert!(!w.feed(grid_diff(&gr, &gb), 0.08, 10, 60));
+        assert!(w.feed(grid_diff(&gr, &gr), 0.08, 20, 60), "見本の見た目に戻ったら知らせる");
+        assert!(!w.feed(grid_diff(&gr, &gr), 0.08, 30, 60), "同じ見た目のままは 1 回だけ");
+        let r = AlertRule::from_json(&json!({ "kind": "image", "rect": [0, 0, 0.5, 0.5] })).unwrap();
+        assert!((r.threshold - 0.08).abs() < 1e-6);
+        let mut r2 = r.clone();
+        r2.reference = gr.clone();
+        assert_eq!(AlertRule::from_json(&r2.to_value()).unwrap().reference, gr);
+    }
 
     #[test]
     fn webhook_only_discord() {

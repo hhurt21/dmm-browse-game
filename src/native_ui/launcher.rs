@@ -2,10 +2,12 @@
 //! マイゲーム（公式アイコン・並べ替え・起動グループ・ワークスペース）／ゲームを検索して追加（内蔵カタログ・URL 登録）／
 //! ギャラリー（無劣化の切り出し・Discord 向け圧縮・スクショ結合）。全体管理ビュー中は multiview_bar が上部バーとタイル見出しを描く。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::any::Any;
 use std::collections::HashSet;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::layout::{Grid, HStack, Rect};
 use super::theme;
@@ -476,10 +478,10 @@ impl Launcher {
             .collect();
         let favk = |g: &Value| g["favorite"].as_bool() == Some(true);
         match sort.as_str() {
-            "recent" => list.sort_by(|a, b| b["last_played"].as_i64().cmp(&a["last_played"].as_i64()).then(favk(b).cmp(&favk(a)))),
-            "playtime" => list.sort_by(|a, b| b["play_secs_total"].as_u64().cmp(&a["play_secs_total"].as_u64()).then(favk(b).cmp(&favk(a)))),
-            "name" => list.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str())),
-            _ => list.sort_by_key(|g| !favk(g)),
+            "recent" => list.ssort_by(|a, b| b["last_played"].as_i64().cmp(&a["last_played"].as_i64()).then(favk(b).cmp(&favk(a)))),
+            "playtime" => list.ssort_by(|a, b| b["play_secs_total"].as_u64().cmp(&a["play_secs_total"].as_u64()).then(favk(b).cmp(&favk(a)))),
+            "name" => list.ssort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str())),
+            _ => list.ssort_by_key(|g| !favk(g)),
         }
         if games.is_empty() {
             return self.onboarding(ui, x, y, w);
@@ -1360,6 +1362,8 @@ impl Launcher {
             let (gt_s, gt_bg) = match gt {
                 "ACL" => ("FANZA R18", theme::hex(0x4D2240)),
                 "GCL" => ("DMM 一般", theme::hex(0x1F3B63)),
+                "STEAM" => ("Steam", theme::hex(0x1B2F4A)),
+                "EPIC" => ("Epic Games", theme::hex(0x2E2E2E)),
                 _ => ("手動 .exe", theme::hex(0x1E4A4A)),
             };
             badges.push((gt_s.into(), gt_bg, theme::TEXT));

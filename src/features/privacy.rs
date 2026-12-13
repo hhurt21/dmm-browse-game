@@ -6,7 +6,7 @@
 
 use std::sync::Mutex;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub const MAX_MASKS_PER_GAME: usize = 8;
 

@@ -1,0 +1,2004 @@
+# 日本語	英語（英語が空の行は日本語のまま出る）。tools/i18n_extract.py で足す。{} は数字などの差し込み口
+#@ app_layout.rs
+（タブ {} 件）	({} tabs)
+{}{} - ブラゲランチャー 分離ウィンドウ	{}{} - BrowserGame Launcher detached window
+#@ app_notify.rs
+🎮 {} に切り替え	🎮 Switch to {}
+▶ {} を起動	▶ Launch {}
+📋 サイドパネルを開く／閉じる	📋 Open/close side panel
+🖥️ 全体管理ビュー（Ctrl+M）	🖥️ Overview (Ctrl+M)
+🔊 音量ミキサー	🔊 Volume mixer
+🔒 誤爆防止ロック（表示中のゲーム・Ctrl+Shift+X）	🔒 Misclick lock (current game, Ctrl+Shift+X)
+✂ 範囲を切り抜いて拡大表示（もう一度でやめる）	✂ Crop and zoom an area (again to stop)
+⚙ 設定（F9）	⚙ Settings (F9)
+🏠 ランチャー（F7）	🏠 Launcher (F7)
+🔄 読み直す（F5）	🔄 Reload (F5)
+🔇 消音／解除（F4）	🔇 Mute / unmute (F4)
+📸 撮影（F10）	📸 Screenshot (F10)
+⛶ 全画面（F11）	⛶ Full screen (F11)
+🔕 通知のおやすみ／解除	🔕 Do not disturb on/off
+🔁 周回 ＋1（Ctrl+Shift+L）	🔁 Run count +1 (Ctrl+Shift+L)
+📐 縦横比の固定／解除	📐 Lock / unlock aspect ratio
+🪟 窓を小さく（50%）	🪟 Window small (50%)
+🪟 窓を 75%	🪟 Window 75%
+🪟 窓を等倍（100%）	🪟 Window actual size (100%)
+↙ 分離ウィンドウを全部戻す（Ctrl+Shift+M）	↙ Return all detached windows (Ctrl+Shift+M)
+◫ 分離ウィンドウを左右に並べる	◫ Tile detached windows side by side
+⊟ 分離ウィンドウを上下に並べる	⊟ Stack detached windows top and bottom
+⊞ 分離ウィンドウを 4 分割で並べる	⊞ Tile detached windows in 4
+🔖 しおりを打つ（Ctrl+Shift+J・録画とリプレイ用）	🔖 Add a bookmark (Ctrl+Shift+J, for recordings and replays)
+🧹 メモリを解放	🧹 Free memory
+☁ 同期フォルダへ今すぐ写す	☁ Copy to sync folder now
+#@ audio_identity.rs
+{}（ブラゲランチャー）	{} (BrowserGame Launcher)
+#@ config.rs
+WQHD基準	WQHD base
+4K基準	4K base
+FHD基準	FHD base
+自動	Auto
+JSON として読めませんでした	Could not read as JSON
+使えるゲームが入っていませんでした（id・name・host が必要です）	No usable games found (id, name and host are required)
+読み込み中	Loading
+ロード中	Loading
+無題	Untitled
+｜	
+ - オンラインゲーム	
+ - 公式	
+ - ブラウザゲーム	
+ - 基本無料	
+公式サイト	
+公式ページ	
+オフィシャルサイト	
+～	
+【公式	
+X(旧Twitter)	
+キャラ・ストーリー	
+おすすめ	Recommended
+超軽量	Very light
+省メモリ	Memory saving
+カスタム	Custom
+アイギス	
+新作	New
+アイギス（上書き）	
+千年戦争アイギス R	
+艦これ	
+日課, 育成	
+5-4周回	
+演習更新	
+日課セット	
+周回	
+読み込み中…	Loading…
+千年戦争アイギス	
+【公式ゲーム】オトギフロンティア R｜キャラ・ストーリー・X(旧Twitter)	
+オトギフロンティア R	
+【公式ゲーム】邪神戦記ルルイエ少女隊 X 〜クトゥルフ神話TD〜｜キャラ・ストーリー・X(旧Twitter)	
+邪神戦記ルルイエ少女隊 X	
+艦隊これくしょん -艦これ-	
+#@ discord.rs
+ランチャー待機中	Waiting in launcher
+接続待機中	Waiting to connect
+オフ	Off
+プレイ中	Playing
+Discord Application ID を入力してください	Enter the Discord Application ID
+Discord に表示中	Shown on Discord
+Discord 未起動（起動すると自動で表示します）	Discord is not running (shows automatically when it starts)
+Discord 再接続待ち	Waiting to reconnect to Discord
+艦隊これくしょん	
+#@ features/alerts.rs
+最初は覚えるだけ	Learns first only
+見本の見た目に戻ったら知らせる	Notify when it looks like the sample again
+同じ見た目のままは 1 回だけ	Only once while it looks the same
+最初は基準を覚えるだけ	Learns the baseline first only
+変わったままなら 1 回だけ	Only once while it stays changed
+クールダウン中	Cooling down
+起動時に鳴っていても通知しない	Does not notify if already playing at start
+クールダウン	Cooldown
+周回完了	Run complete
+#@ features/arg_presets.rs
+起動方式が「直接 .exe 起動」のときにゲームへ渡します（公式スキームでは DMM GAME PLAYER が起動するので渡りません）。効くかどうかはゲーム次第で、対応していない引数はふつう無視されます。外部ランチャー連携では、引数テンプレートに {} を入れるとここの内容が入ります。	Passed to the game when the launch method is "Run .exe directly" (with the official scheme, DMM GAME PLAYER starts the game, so they are not passed). Whether they work depends on the game; unsupported arguments are usually ignored. With an external launcher, put {} in the argument template to insert this.
+ウィンドウで起動	Launch in a window
+全画面ではなく、ウィンドウで起動します。	Launches in a window instead of full screen.
+全画面で起動	Launch in full screen
+全画面で起動します。	Launches in full screen.
+全画面（排他モード）	Full screen (exclusive)
+画面を独り占めする全画面。遅延が減ることがある代わりに、Alt+Tab での切り替えが遅くなります。Unity 2019.3 以降。	Full screen that takes over the display. May reduce latency, but Alt+Tab switching gets slower. Unity 2019.3 or later.
+全画面（ボーダーレス）	Full screen (borderless)
+枠のないウィンドウを画面いっぱいに広げる全画面。ほかの窓へすぐ切り替えられます。Unity 2019.3 以降。	A borderless window stretched over the whole screen. You can switch to other windows quickly. Unity 2019.3 or later.
+枠なしウィンドウ	Borderless window
+タイトルバーと枠を消したウィンドウで起動します。	Launches in a window without the title bar and frame.
+解像度 1280×720	Resolution 1280×720
+起動時の画面の大きさを 1280×720 にします。軽くしたいときに。	Sets the screen size at launch to 1280×720. Use it to make the game lighter.
+解像度 1600×900	Resolution 1600×900
+起動時の画面の大きさを 1600×900 にします。	Sets the screen size at launch to 1600×900.
+解像度 1920×1080	Resolution 1920×1080
+起動時の画面の大きさを 1920×1080（フル HD）にします。	Sets the screen size at launch to 1920×1080 (Full HD).
+解像度 2560×1440	Resolution 2560×1440
+起動時の画面の大きさを 2560×1440 にします。	Sets the screen size at launch to 2560×1440.
+解像度 3840×2160	Resolution 3840×2160
+起動時の画面の大きさを 3840×2160（4K）にします。重くなります。	Sets the screen size at launch to 3840×2160 (4K). This is heavier.
+2 枚目のモニターに出す	Show on the 2nd monitor
+2 枚目のモニターでゲームを起動します。	Launches the game on the 2nd monitor.
+3 枚目のモニターに出す	Show on the 3rd monitor
+3 枚目のモニターでゲームを起動します。	Launches the game on the 3rd monitor.
+描画を DirectX 11 に	Render with DirectX 11
+描画の仕組みを DirectX 11 にします。画面が乱れる・落ちるときに試します。	Switches rendering to DirectX 11. Try this when the screen glitches or the game crashes.
+描画を DirectX 12 に	Render with DirectX 12
+描画の仕組みを DirectX 12 にします。新しめの PC で軽くなることがあります。	Switches rendering to DirectX 12. May be lighter on newer PCs.
+描画を Vulkan に	Render with Vulkan
+描画の仕組みを Vulkan にします。ゲームが対応しているときだけ効きます。	Switches rendering to Vulkan. Works only if the game supports it.
+描画を OpenGL に	Render with OpenGL
+描画の仕組みを OpenGL にします。ほかで落ちるときの最後の手段です。	Switches rendering to OpenGL. A last resort when other options crash.
+DirectX 11（1 スレッド）	DirectX 11 (single thread)
+DirectX 11 を 1 つのスレッドだけで動かします。古い PC や、起動直後に落ちるときに試します。	Runs DirectX 11 on a single thread. Try it on old PCs or when the game crashes right after launch.
+ログを書かない	Do not write logs
+ゲームの記録ファイル（ログ）を書きません。書き込みが少し減りますが、不具合の原因は調べにくくなります。	The game does not write its log file. Slightly fewer writes, but problems become harder to investigate.
+二重起動しない	Prevent double launch
+すでに起動しているときは、2 つ目を起動しません。	Does not start a second copy when one is already running.
+起動時の画面の大きさを 1280×720 にします。	Sets the screen size at launch to 1280×720.
+起動時の画面の大きさを 1920×1080 にします。	Sets the screen size at launch to 1920×1080.
+起動ロゴを飛ばす	Skip the startup logo
+起動時のロゴ画面を出しません。	Does not show the logo screen at launch.
+描画の仕組みを DirectX 12 にします。	Switches rendering to DirectX 12.
+CPU のコアを全部使う	Use all CPU cores
+CPU のコアをすべて使います。読み込みが速くなることがあります。	Uses all CPU cores. Loading may get faster.
+音を出さない	No sound
+ゲームの音を出しません。	The game plays no sound.
+Unity 製のゲーム	Unity games
+Unreal Engine 製のゲーム	Unreal Engine games
+製品 ID だけ渡す	Pass only the product ID
+製品 ID（例：gakumas）だけを渡します。最初からこの形です。	Passes only the product ID (e.g. gakumas). This is the default.
+種別と製品 ID を渡す	Pass the type and product ID
+種別（ACL＝一般・GCL＝R18）と製品 ID を、この順に渡します。	Passes the type (ACL = general, GCL = R18) and the product ID, in this order.
+ゲームの exe と起動引数を渡す	Pass the game exe and launch arguments
+ゲームの実行ファイルの場所と「起動引数」の内容を渡します。間にはさまってゲームを起動するタイプのツール（ラッパー）向けです。	Passes the game's executable path and the "Launch arguments" content. For tools (wrappers) that sit in between and start the game.
+公式の起動 URL を開く	Open the official launch URL
+公式の起動 URL を渡します。ランチャーに explorer.exe を使うと、公式スキーム起動と同じ動きになります（外部コマンド連携設定で選ぶと、ランチャーも explorer.exe にします）。	Passes the official launch URL. Using explorer.exe as the launcher behaves the same as the official scheme launch (choosing this in the external command settings also sets the launcher to explorer.exe).
+PowerShell のスクリプトに渡す	Pass to a PowerShell script
+自分で書いた PowerShell スクリプトに製品 ID と exe の場所を渡します。C:\\scripts\\launch.ps1 は自分のスクリプトの場所に書き換えてください。ランチャーは powershell.exe です（外部コマンド連携設定で選ぶと一緒に入ります）。	Passes the product ID and exe path to your own PowerShell script. Replace C:\\scripts\\launch.ps1 with the path of your script. The launcher is powershell.exe (choosing this in the external command settings also fills it in).
+バッチファイルに渡す	Pass to a batch file
+自分で書いたバッチファイル（.bat）に製品 ID と exe の場所を渡します。C:\\scripts\\launch.bat は自分のファイルの場所に書き換えてください（場所に空白を入れないでください）。ランチャーは cmd.exe です（外部コマンド連携設定で選ぶと一緒に入ります）。	Passes the product ID and exe path to your own batch file (.bat). Replace C:\\scripts\\launch.bat with the path of your file (do not use spaces in the path). The launcher is cmd.exe (choosing this in the external command settings also fills it in).
+製品 ID	Product ID
+製品 ID（例：gakumas）が入ります。	Inserts the product ID (e.g. gakumas).
+種別	Type
+種別（ACL＝一般・GCL＝R18）が入ります。	Inserts the type (ACL = general, GCL = R18).
+ゲームの exe の場所	Game exe path
+ゲームの実行ファイルの場所が入ります。空白があっても 1 つの引数として渡ります。	Inserts the game's executable path. Passed as one argument even if it contains spaces.
+インストール先のフォルダ	Install folder
+ゲームのインストール先フォルダが入ります。	Inserts the game's install folder.
+起動引数の内容	Launch arguments
+ゲームごとの「起動引数」欄の内容がそのまま入ります。	Inserts the per-game "Launch arguments" field as is.
+「外部ランチャー連携」で起動するときに、外部コマンド連携設定のランチャー（.exe）へ渡す引数です。{} などの変数は、起動するときにそのゲームの値へ置き換わります。	Arguments passed to the launcher (.exe) in the external command settings when launching with "External launcher". Variables such as {} are replaced with that game's values at launch.
+まるごと入れ替える	Replace all
+変数を足す	Add a variable
+#@ features/bench.rs
+アイギス,50.0,40,40,925,2	
+#@ features/cold_reload.rs
+2 時間を過ぎたら見送る	Skip after 2 hours
+#@ features/gallery.rs
+ffmpeg を起動できませんでした: {}	Could not start ffmpeg: {}
+ffmpeg が失敗しました: {}	ffmpeg failed: {}
+保存できませんでした: {}	Could not save: {}
+2 枚以上選んでください	Select 2 or more
+読めませんでした: {}	Could not read: {}
+PNG として読めませんでした	Could not read as PNG
+画像が大きすぎてつなげられません	The images are too large to join
+PNG を作れませんでした	Could not create the PNG
+録画 1.mp4	Recording 1.mp4
+#@ features/game_pack.rs
+推奨設定パックではありませんでした	This is not a recommended settings pack
+ゲームの ID がありません	The game has no ID
+DMM / FANZA のゲームではありませんでした	This is not a DMM / FANZA game
+秘密のメモ	Secret memo
+放置	Idle
+#@ features/hotkeys.rs
+ボスキー（即時消音＋トレイ退避・復帰・全体有効）	Boss key (instant mute + hide to tray / restore, global)
+クリック透過 ON / OFF（全体有効）	Click-through ON / OFF (global)
+キャッシュ無視で強制再読込	Force reload ignoring cache
+GIF クリップ録画の開始 / 停止	Start / stop GIF clip recording
+MP4 動画録画の開始 / 停止	Start / stop MP4 video recording
+リプレイバッファ即保存	Save replay buffer now
+リプレイバッファ待機 ON / OFF	Replay buffer standby ON / OFF
+全体管理ビュー（Multi-View）切替	Toggle Overview (Multi-View)
+分離ウィンドウをすべて全体管理ビューへ戻す	Return all detached windows to the Overview
+コマンドパレットを開く	Open the command palette
+周回カウント ＋1	Run count +1
+誤爆防止ロック ON / OFF	Misclick lock ON / OFF
+録画・リプレイ中のしおり	Bookmark during recording / replay
+無効	Disabled
+#@ features/hud.rs
+💤休止	💤Idle
+⚡高速	⚡Fast
+自プロセスは読める	Can read its own process
+#@ features/idle.rs
+触ったらすぐ戻る	Returns as soon as you touch it
+既定 OFF では入らない	Not entered when off (default)
+録画中は落とさない	Not lowered while recording
+音が鳴っている（動画など）は落とさない	Not lowered while sound is playing (videos etc.)
+#@ features/mod.rs
+毎日	Daily
+毎日開く	Open daily
+0 分はしない	0 minutes means off
+短い休みは数え直さない	Short breaks do not reset the count
+5 分休んだら数え直す	Resets after a 5-minute break
+育成, 毎日	Training, daily
+毎日ログボ	Daily login bonus
+時刻の前は出さない	Not shown before the time
+同じ日に 2 回出さない	Not shown twice on the same day
+全部開いた日も覚える	Also remembers days when everything was opened
+#@ features/normalizer.rs
+急に下げない	Does not lower suddenly
+4 倍うるさいゲームは約 1/4 へ: {}	A game 4× too loud goes to about 1/4: {}
+小さいゲームは上げない	Quiet games are not raised
+無音は平均に入れない	Silence is not counted in the average
+#@ features/notify_cfg.rs
+タイマー・予定	Timers and schedules
+スタミナ満タン	Stamina full
+画面・音のアラート	Screen and sound alerts
+通信止まり・メモリ警告	Connection stalls and memory warnings
+静止の見張り	Freeze watch
+#@ features/ocr.rs
+範囲が小さすぎます	The area is too small
+OCR に失敗しました（日本語 OCR が入っていない可能性があります）: {}	OCR failed (Japanese OCR may not be installed): {}
+画面を撮れませんでした	Could not capture the screen
+撮影結果を読めませんでした	Could not read the capture
+周 回 完 了	
+石 300 個	
+石300個	
+🌐 翻訳	🌐 Translate
+ブレイブ  スキル\n強化	
+#@ features/padmap.rs
+A ボタン	A button
+B ボタン	B button
+X ボタン	X button
+Y ボタン	Y button
+LB（左上のボタン）	LB (upper left button)
+RB（右上のボタン）	RB (upper right button)
+BACK / ビュー	BACK / View
+START / メニュー	START / Menu
+左スティック押し込み	Left stick press
+右スティック押し込み	Right stick press
+十字キー 上	D-pad up
+十字キー 下	D-pad down
+十字キー 左	D-pad left
+十字キー 右	D-pad right
+LT（左トリガー）	LT (left trigger)
+RT（右トリガー）	RT (right trigger)
+キーの割り当てのファイルではありません	This is not a key mapping file
+読み込める割り当てがありませんでした	No mappings could be loaded
+スペース	Space
+テンキー{}	Numpad {}
+キー {}	Key {}
+他のゲームは残す	Keeps other games
+settings.json の形も読める	Also reads the settings.json format
+ばらつきが少ない: {}	Low variation: {}
+キー A	Key A
+#@ features/pc_games.rs
+直接 .exe 起動	Run .exe directly
+外部ランチャー連携	External launcher
+公式スキーム	Official scheme
+productId が不正なため公式スキームで起動できません	Cannot launch with the official scheme because the productId is invalid
+手動追加ゲームは公式スキーム起動に対応していません（直接 .exe 起動を選んでください）	Manually added games do not support the official scheme (choose "Run .exe directly")
+起動に失敗しました（ShellExecute コード {}）	Launch failed (ShellExecute code {})
+「{}」を公式スキームで起動しました	Launched "{}" with the official scheme
+実行ファイルが見つかりません：{}	Executable not found: {}
+起動引数に制御文字が含まれているため起動できません	Cannot launch because the launch arguments contain control characters
+起動に失敗しました：{}	Launch failed: {}
+「{}」を直接起動しました	Launched "{}" directly
+外部ランチャーの実行ファイルが設定されていないか見つかりません（「⚙ 外部ランチャー設定」で指定してください）	The external launcher executable is not set or not found (set it in "⚙ External launcher settings")
+外部ランチャーの起動に失敗しました：{}	Could not start the external launcher: {}
+「{}」を外部ランチャー経由で起動しました	Launched "{}" via the external launcher
+未対応の起動方式です	Unsupported launch method
+学マス（メイン）	
+ティンクルスターナイツX	
+{} が {} 秒で起動	{} started in {} s
+{} が 45 秒以内に起動しなかった	{} did not start within 45 s
+お気に入りアイギス	
+日課PC	
+#@ features/perf_diag.rs
+重い	Heavy
+注意	Caution
+快適	Smooth
+重い原因 3 色診断\n・青 通信（{}）：{} ms\n・橙 GPU（{}）：{} ms（{} fps）\n・紫 メモリ（{}）：{} MB{}	What makes it heavy (3 colors)\n・Blue network ({}): {} ms\n・Orange GPU ({}): {} ms ({} fps)\n・Purple memory ({}): {} MB{}
+（復帰中）	(recovering)
+#@ features/playstats.rs
+【先週のプレイ時間】合計 {}	[Last week's play time] Total {}
+＋	
+（前の週より {}{}）	({}{} vs. the previous week)
+\nほか {} 本	\n{} more
+{}分	{} min
+ゲームA	
+ゲームB	
+日曜は出さない	Not shown on Sunday
+合計 1時間10分	
+＋50分	
+1. ゲームA 1時間0分	
+遊んでいなければ出さない	Not shown if you did not play
+新しい名前	New name
+#@ features/qpreset.rs
+画質プリセットが入っていませんでした	No quality presets found
+ 2D くっきり 	
+空	Empty
+2D くっきり	2D sharp
+#@ features/shader_dl.rs
+ArtCNN（いちばん高画質・重い）	ArtCNN (highest quality, heavy)
+ArtCNN のモデル：CC BY-NC 4.0（非営利のみ）。アーキテクチャ：MIT。Magpie への移植：GPL-3.0	ArtCNN model: CC BY-NC 4.0 (non-commercial only). Architecture: MIT. Magpie port: GPL-3.0
+Anime4K v4 Upscale S（軽い）	Anime4K v4 Upscale S (light)
+Anime4K：MIT。Magpie への移植：GPL-3.0	Anime4K: MIT. Magpie port: GPL-3.0
+Anime4K v4 Upscale＋ノイズ除去 S	Anime4K v4 Upscale + denoise S
+FSRCNNX（写真寄り）	FSRCNNX (photo-oriented)
+FSRCNNX：GPL-3.0。Magpie への移植：GPL-3.0	FSRCNNX: GPL-3.0. Magpie port: GPL-3.0
+Anime4K Restore M（線の補修・前処理）	Anime4K Restore M (line repair, pre-pass)
+Deband（グラデーションの縞を消す・前処理）	Deband (removes banding in gradients, pre-pass)
+Magpie：GPL-3.0	Magpie: GPL-3.0
+SSimDownscaler（きれいに縮める）	SSimDownscaler (clean downscaling)
+SSimDownscaler：LGPL-3.0。Magpie への移植：GPL-3.0	SSimDownscaler: LGPL-3.0. Magpie port: GPL-3.0
+本体（2 倍）	Main (2×)
+取得できませんでした（ネットワークを確認してください）	Could not download (check your network)
+SHA-256 を計算できませんでした	Could not compute SHA-256
+取得したシェーダーの SHA-256 ハッシュが一致しませんでした（取得を中止しました）	The downloaded shader's SHA-256 hash did not match (download canceled)
+文字として読めませんでした	Could not read as text
+このアプリで使える形ではありませんでした：{}	Not in a format this app can use: {}
+#@ features/stores.rs
+Steam の番号が読めないため起動できません	Cannot launch because the Steam ID could not be read
+Epic の名前が読めないため起動できません	Cannot launch because the Epic name could not be read
+入れかけは除く	Excludes partial installs
+DLC は除く	Excludes DLC
+#@ features/workspace.rs
+周回用	For farming
+攻略用	For strategy
+#@ freeze_guard.rs
+知らせたあとは生きている合図が来るまで再通知しない	After notifying, does not notify again until a sign of life arrives
+既定 OFF	Off by default
+一番古いものから	Oldest first
+操作中は読み直さない	Does not reload while you are using it
+録画中は読み直さない	Does not reload while recording
+#@ icon_fetch.rs
+学園アイドルマスター	
+<meta property="og:title" content="【公式ゲーム】千年戦争アイギス R｜キャラ・ストーリー・X(旧Twitter)"/>"ExternalSite:aigisr_exe/game_player":{} src="https://media.games.dmm.co.jp/freegame/client/tskx/200.gif"	
+関連作品のサムネイルだけでは一致にしない	Thumbnails of related titles alone do not count as a match
+<title>読み込み中…</title>	
+\n            <meta content="千年戦争アイギス R - FANZA GAMES" property="og:title">\n            <title>Now Loading</title>\n        	
+#@ js/core.js
+＋ マイゲームに追加	+ Add to My games
+🎮 「{}」をランチャーに登録しますか？	🎮 Add "{}" to the launcher?
+＋ マイゲームに追加（アイコン自動取得）	+ Add to My games (icon fetched automatically)
+✓ 追加しました	✓ Added
+🎮 「{}」をランチャーに追加	🎮 Add "{}" to the launcher
+隠したい範囲（名前・ID・石の数など）をドラッグで囲んでください	Drag to enclose the area to hide (name, ID, gem count, etc.)
+読み取りたい文字の範囲をドラッグで囲んでください	Drag to enclose the text you want to read
+変化を見張る範囲（周回完了の表示など）をドラッグで囲んでください	Drag to enclose the area to watch for changes (e.g. the run-complete display)
+見本にする範囲（今の見た目を覚えます）をドラッグで囲んでください	Drag to enclose the sample area (the current look is remembered)
+拡大して見たい範囲（戦闘画面だけ・ステータス欄だけなど）をドラッグで囲んでください	Drag to enclose the area to zoom (only the battle screen, only the status panel, etc.)
+範囲を選んでください	Select an area
+（Esc で取り消し）	(Esc to cancel)
+#@ js/padmap.js
+範囲のどこかをランダムに押す（横 {}〜{}・縦 {}〜{}）	Click a random spot in the area (x {}–{}, y {}–{})
+決まった場所を押す（横 {}・縦 {}）	Click a fixed spot (x {}, y {})
+「{}」に割り当てました	Assigned to "{}"
+やめました	Canceled
+そのキーは使えません（F1〜F12・Esc・Ctrl・Shift・Alt・Windows キーはアプリの操作に使います）	That key cannot be used (F1–F12, Esc, Ctrl, Shift, Alt and the Windows key are used by the app)
+範囲が小さすぎます。押したままなぞって四角を作ってください	The area is too small. Hold and drag to draw a rectangle
+コントローラー・キーの割り当て	Controller and key mapping
+{}（このゲームだけに使います）	{} (used only for this game)
+コントローラー：つながっています	Controller: connected
+コントローラー：見つかりません（キーボードの割り当ては使えます）	Controller: not found (keyboard mappings still work)
+割り当てを使う：{}	Use mappings: {}
+スティックでカーソル操作：{}	Move the cursor with the stick: {}
+左スティック＝カーソル移動・A＝左クリック・B＝右クリック・右スティック＝スクロール（A・B に割り当てがあるときは割り当てを優先）	Left stick = move cursor, A = left click, B = right click, right stick = scroll (mappings on A/B take priority)
+アプリの操作	App actions
+範囲のどこかを押す動き	Click somewhere in an area
+決まった場所を押す動き	Click a fixed spot
+{}を割り当てます。使いたいキーか、コントローラーのボタンを押してください（やめるときは Esc）	Assigning {}. Press the key or controller button you want to use (Esc to cancel)
+やめる	Cancel
+「{}」で押す場所を、ゲーム画面でクリックしてください（やめるときは Esc）	Click the spot on the game screen that "{}" should press (Esc to cancel)
+ゲーム画面の位置が分かりません。ゲームだけを表示（F2）にしてからやり直してください	The game screen position is unknown. Switch to game only (F2) and try again
+「{}」で押す範囲を、ゲーム画面で押したままなぞって四角で囲んでください。押すたびにこの中のどこかをランダムに押します（やめるときは Esc）	Hold and drag on the game screen to draw the area that "{}" should press. Each press clicks a random spot inside it (Esc to cancel)
+「{}」で行うアプリの操作を選んでください	Choose the app action for "{}"
+＋ 決まった場所を押す	+ Click a fixed spot
+＋ 範囲のどこかをランダムに押す	+ Click a random spot in an area
+＋ アプリの操作（F1〜F11）	+ App action (F1–F11)
+まだ割り当てはありません。上のボタンから追加してください。	No mappings yet. Add one with the buttons above.
+「{}」の割り当てを消しました	Removed the mapping for "{}"
+削除	Delete
+この欄を右へ移す	Move this column right
+この欄を左へ移す	Move this column left
+閉じる（Esc）	Close (Esc)
+アプリの操作：	App action: 
+#@ main.rs
+PC に合わせて初期設定にしました：{}{}。F9 の「画質・表示・音声」でいつでも変えられます	Initial settings were chosen for your PC: {}{}. You can change them any time in F9 "Quality"
+（{}・VRAM {} GB）	({}, VRAM {} GB)
+ウィンドウを作れませんでした	Could not create the window
+AI超解像 (CNN x2)	AI upscaling (CNN ×2)
+文字・UIくっきり	Sharp text and UI
+ドット絵くっきり	Sharp pixel art
+標準	Standard
+【固まり？】通信 {} 件が {} 秒返ってきません → F5 で読直	[Frozen?] {} requests have not returned for {} s → reload with F5
+全体管理ビュー ({} 件起動中) - ブラゲランチャー [{}]	Overview ({} running) - BrowserGame Launcher [{}]
+ブラゲランチャー [起動中 {} 件] [{}]	BrowserGame Launcher [{} running] [{}]
+[消音]	[Muted]
+メモリ {} MB / VRAM {} MB / {} プロセス / CPU {}%	Memory {} MB / VRAM {} MB / {} processes / CPU {}%
+メモリ {} MB / {} プロセス / CPU {}%	Memory {} MB / {} processes / CPU {}%
+F1 キー一覧・F7 ランチャー・Ctrl+M 全体管理	F1 keys, F7 launcher, Ctrl+M overview
+すべてのゲーム	All games
+スクショを保存	Save screenshot
+メモリが {} MB に達したため自動メモリ解放を実行しました	Memory reached {} MB, so memory was freed automatically
+メモリが {} MB を超えたため安全に自動リフレッシュしました	Memory exceeded {} MB, so the page was safely refreshed automatically
+「{}」の通信が {} 秒返らなかったため自動で読み直しました	Requests for "{}" did not return for {} s, so it was reloaded automatically
+↺ リプレイを保存しました（直前 {} 秒 / {} / {} MB）	↺ Replay saved (last {} s / {} / {} MB)
+🎬 録画を保存しました（{} / {}秒 / {} MB）	🎬 Recording saved ({} / {} s / {} MB)
+📂 フォルダを開く	📂 Open folder
+描画プロセス終了	Renderer process ended
+描画プロセス応答なし	Renderer process not responding
+GPUプロセス終了	GPU process ended
+ブラウザ本体終了	Browser process ended
+ANGLE「{}」で起動できなかったため標準（d3d11）に戻しました。いったん停止してから起動し直してください	Could not start with ANGLE "{}", so it was switched back to the default (d3d11). Stop it once and start it again
+ゲーム	Game
+ランチャー	Launcher
+⚠️「{}」で{}が発生したため自動復旧しました（累計 {} 回）	⚠️ {1} occurred in "{0}" and it was recovered automatically ({2} times in total)
+⚠️「{}」で{}が発生しました。止まったままなら F5 で読み直してください（累計 {} 回）	⚠️ {1} occurred in "{0}". If it stays stuck, reload with F5 ({2} times in total)
+📂 ログを開く	📂 Open log
+{}{} ・ RAM {} MB ・ {} - ブラゲランチャー 分離ウィンドウ	{}{} ・ RAM {} MB ・ {} - BrowserGame Launcher detached window
+🖼 今の見た目を覚えました。いったん変わって、またこの見た目になったら知らせます	🖼 The current look has been remembered. You will be notified when it changes and then looks like this again
+見本と同じ見た目になりました	It looks like the sample again
+画面が変わりました	The screen changed
+切り出し	Clip
+Discord 向け圧縮	Compress for Discord
+スクショの結合	Join screenshots
+処理	Processing
+{}が終わりました：{}	{} finished: {}
+{}に失敗しました：{}	{} failed: {}
+📝 {} 文字を読み取り、クリップボードへ入れました	📝 Read {} characters and copied them to the clipboard
+📝 {} 文字を読み取りました（クリップボードへは入れられませんでした）	📝 Read {} characters (could not copy them to the clipboard)
+📝 文字が見つかりませんでした	📝 No text found
+ベンチマーク完了：{}	Benchmark complete: {}
+ベンチマークの保存に失敗しました：{}	Could not save the benchmark: {}
+「{}」が {} 秒以上反応しなかったため読み直しました	"{}" did not respond for {} s or more, so it was reloaded
+「{}」が {} 秒以上反応していません。止まったままなら F5 で読み直してください	"{}" has not responded for {} s or more. If it stays stuck, reload with F5
+全部の読み直しが終わりました	All reloads finished
+GPU が重いので外部シェーダーを半精度（FP16）に切り替えました	The GPU is busy, so external shaders were switched to half precision (FP16)
+夜のプロファイル：ナイトモード・音量 30%・裏の FPS 15 にしました	Night profile: night mode, volume 30%, background FPS 15
+夜のプロファイルを終えて、元の設定に戻しました	Night profile ended, settings restored
+バッテリー駆動になったので、ゲームの FPS を 30 までにしました（F9 で変えられます）	Running on battery, so game FPS is capped at 30 (change it in F9)
+電源につながったので、FPS を元に戻しました	Plugged in, so FPS is back to normal
+放置中のため、ゲームを順に読み直してメモリを戻します（{} 本）	Idle, so games are reloaded one by one to free memory ({} games)
+音が鳴りました	A sound played
+{}（PC版）	{} (PC)
+【今日まだ開いていないゲーム】{}	[Games not opened yet today] {}
+{} 時間	{} h
+{} 分	{} min
+【休憩のおすすめ】{}続けて遊んでいます。目と手を少し休めませんか	[Time for a break] You have been playing for {}. How about resting your eyes and hands for a bit?
+⏰ あと 1 分：{}	⏰ 1 minute left: {}
+⏰ タイマー通知：{}	⏰ Timer: {}
+ブラゲランチャー リマインダー	BrowserGame Launcher reminder
+🎮 ゲームへ移動	🎮 Go to the game
+全体管理ビュー ({}タイトル)	Overview ({} titles)
+PC版プレイ中	Playing a PC game
+メモリ解放完了：{} MB → {} MB（-{} MB）	Memory freed: {} MB → {} MB (-{} MB)
+メモリ解放を実行しました（現在 {} MB）	Memory freed (now {} MB)
+新しいバージョン {} が公開されています	A new version {} is available
+現在の v{} が最新です	v{} is the latest
+{}（設定値は保持され、この画面のみ元画質で継続します）	{} (settings are kept; only this screen continues at the original quality)
+🎬 GIFクリップ保存完了（{}フレーム）：{}	🎬 GIF clip saved ({} frames): {}
+📂 クリップフォルダ	📂 Clip folder
+PiP のクリック透過 ON（Ctrl+Shift+T で解除）	PiP click-through ON (Ctrl+Shift+T to turn off)
+PiP のクリック透過 OFF	PiP click-through OFF
+クリック透過 ON（Ctrl+Shift+T またはトレイで解除）	Click-through ON (turn off with Ctrl+Shift+T or the tray)
+クリック透過 OFF	Click-through OFF
+「{}」をキャッシュ無視で強制再読込しました	Force-reloaded "{}" ignoring the cache
+前のページへ戻りました	Went back to the previous page
+次のページへ進みました	Went forward to the next page
+録画フレームがありませんでした	There were no recorded frames
+GIFクリップを生成中（{}フレーム）…	Creating GIF clip ({} frames)…
+録画するゲームを先に起動してください	Start the game you want to record first
+⏺ GIFクリップ録画を開始しました（Ctrl+F10で停止・最大10秒）	⏺ GIF clip recording started (Ctrl+F10 to stop, up to 10 s)
+録画を停止して保存しています…	Stopping and saving the recording…
+● 動画録画を開始しました（{}）	● Video recording started ({})
+↺ リプレイバッファを停止しました	↺ Replay buffer stopped
+↺ リプレイバッファ待機を開始しました（直前{}秒）	↺ Replay buffer standby started (last {} s)
+リプレイ待機を開始するには先にゲームを起動してください	Start a game first to begin replay standby
+🔖 しおりを打ちました（ギャラリーの切り出しで前後 10 秒を選べます）	🔖 Bookmark added (you can pick 10 s around it when clipping in the gallery)
+🔖 しおりを打ちました（録画・リプレイ中の動画で使えます）	🔖 Bookmark added (usable in videos being recorded or replayed)
+🔁 {}：{} 周	🔁 {}: {} runs
+分離ウィンドウはありません	No detached windows
+常に手前に表示：ON	Always on top: ON
+常に手前に表示：OFF	Always on top: OFF
+元の画質（標準）に戻しました	Restored the original quality (standard)
+ランチャーを表示しました（このゲームは起動を維持しています）	Showing the launcher (the game keeps running)
+ゲームを起動したままランチャーへ戻りました（もう一度 F7 でゲームへ復帰）	Back to the launcher with the game still running (press F7 again to return to the game)
+ラグの印をログに記録しました	Logged a lag mark
+ベンチマーク中：慣らし {} 秒のあと記録します	Benchmarking: recording after a {} s warm-up
+❓ 使い方（F1）	❓ Help (F1)
+ようこそ。はじめの 3 歩：\n1. DMM のゲームのページで、上に出る「＋ マイゲームに追加」を押す\n2. マイゲームの「遊ぶ」で開く（F1 で使い方）\n3. F9 で画質・通知などを設定（上の検索欄で探せます）\n{}	Welcome. First 3 steps:\n1. On a DMM game page, press "+ Add to My games" at the top\n2. Open it with "Play" in My games (F1 for help)\n3. Set quality, notifications and more in F9 (search with the box at the top)\n{}
+ブラゲランチャー を v{} に更新しました	Updated BrowserGame Launcher to v{}
+。主な変更：	. Main changes:
+\n・{}	\n・{}
+ワークスペース「{}」が見つかりませんでした	Workspace "{}" was not found
+PCゲーム「{}」が見つかりません	PC game "{}" not found
+起動中だった {} 件のゲームをすべて停止しました	Stopped all {} running games
+全体が消音中です（F4 で解除）	Everything is muted (F4 to unmute)
+起動中 {} 件を 2 秒ずつずらして読み直します	Reloading {} running games 2 s apart
+気になるゲームを開くと上部に追加ボタンが出ます（F7 でランチャーへ戻ります）	Open a game you like and an add button appears at the top (F7 returns to the launcher)
+「{}」の別枠ウィンドウを前面に表示しました。	Brought the separate window for "{}" to the front.
+「{}」を別ウィンドウで起動しました。	Launched "{}" in a separate window.
+別ウィンドウの起動に失敗しました。	Could not open a separate window.
+★お気に入り登録されたゲームがありません。カードの ☆ を押してお気に入りに追加してください。	No ★ favorite games. Press ☆ on a card to add it to favorites.
+お気に入り {} 件を起動しました	Launched {} favorites
+起動グループ「{}」を保存しました	Saved launch group "{}"
+グループ「{}」を起動しました（新規 {} 件）	Launched group "{}" ({} new)
+プロファイル「{}」を別ウィンドウで起動しました	Launched profile "{}" in a separate window
+別プロファイルの起動に失敗しました	Could not launch the other profile
+個別録画を停止して保存しています…	Stopping and saving the individual recording…
+● 個別録画を開始しました（{}・同時 {} 本）	● Individual recording started ({}, {} at once)
+● タイル録画を開始しました（{}）	● Tile recording started ({})
+● 全画面録画を開始しました（もう一度押すと停止して保存）	● Full-window recording started (press again to stop and save)
+DMM 外枠キャッシュ＆ServiceWorker を即時消去しました（ログイン＆2GB資産は保持）	Cleared the DMM frame cache & ServiceWorker now (login and 2 GB of game data are kept)
+デスクトップにショートカットを作成しました（{}）	Created a desktop shortcut ({})
+ショートカット作成に失敗しました：{}	Could not create the shortcut: {}
+整理対象のファイルはありませんでした	No files to clean up
+メディアを整理しました（{} 件 / {} MB 削減）	Cleaned up media ({} files / {} MB freed)
+WAV 音声 (*.wav)	WAV audio (*.wav)
+切り抜き表示をやめました	Stopped the cropped view
+切り抜き表示は GPU 超解像が動いているときに使えます（キーバーの札が緑のとき）	The cropped view works while GPU upscaling is running (when the key bar badge is green)
+先にゲーム画面を表示してください	Show the game screen first
+このゲームのマスクは 8 個までです	Up to 8 masks per game
+範囲{}	Area {}
+🙈 プライバシーマスクを追加しました（スクショ・GIF・動画にだけモザイク）	🙈 Privacy mask added (mosaic only in screenshots, GIFs and videos)
+画面の変化（{}）	Screen change ({})
+🔔 画面の変化アラートを追加しました（今の色を基準にします）	🔔 Screen change alert added (the current color is the baseline)
+見本と同じ見た目（{}）	Same look as the sample ({})
+🖼 見た目のアラートを追加しました（今の見た目を見本にします）	🖼 Look alert added (the current look is the sample)
+✂ 選んだ範囲を拡大表示しています（もう一度「切り抜き」でやめます・超解像後の録画ならこの範囲が録られます）	✂ Zooming the selected area (press "Crop" again to stop; recordings after upscaling capture this area)
+📝 文字を読み取っています…	📝 Reading text…
+先にゲームを表示してください	Show a game first
+🔔 音のアラートを追加しました（無音 → 音が鳴ったら通知）	🔔 Sound alert added (notifies when silence turns into sound)
+💾 ワークスペース「{}」を保存しました	💾 Saved workspace "{}"
+前回のセッション	Previous session
+ワークスペース「{}」	Workspace "{}"
+🗂 {}を戻しました	🗂 Restored {}
+ffmpeg.exe が見つかりません（F9 → 🎬 録画 で場所を指定してください）	ffmpeg.exe not found (set its location in F9 → 🎬 Recording)
+処理しています…（終わると一覧に出ます）	Processing… (it appears in the list when done)
+専用メモリ {} MB・プロセス {}・CPU {}%・VRAM {}/{} MB	Dedicated memory {} MB, {} processes, CPU {}%, VRAM {}/{} MB
+（まだ測っていません）	(not measured yet)
+ブラゲランチャー 診断レポート\n版: {} / 作成: {}\n	BrowserGame Launcher diagnostic report\nVersion: {} / Created: {}\n
+画面: {}\n	Screen: {}\n
+単体表示	Single view
+全体管理ビュー	Overview
+起動中のゲーム: {} 本（プライバシー保護のためタイトル名は非出力）\n登録ゲーム: {} 件\n分離ウィンドウ: {} 枚\n	Running games: {} (titles omitted for privacy)\nRegistered games: {}\nDetached windows: {}\n
+使用量: {}\n描画プロセスの自動復旧: {} 回 {}\n	Usage: {}\nRenderer auto-recoveries: {} {}\n
+\n--- settings.json（ログイン・合言葉・Webhook などの項目は除いています）---\n	\n--- settings.json (login, passphrase, webhook and similar items removed) ---\n
+\n\n--- crash.log（末尾 20 行）---\n	\n\n--- crash.log (last 20 lines) ---\n
+\n\n--- 今日のログ {}（末尾 80 行・Cookie などを含む行は除いています）---\n	\n\n--- Today's log {} (last 80 lines, lines with cookies etc. removed) ---\n
+診断レポートを作りました：logs\\{}{}	Created a diagnostic report: logs\\{}{}
+（クリップボードにもコピー）	(also copied to the clipboard)
+診断レポートを保存できませんでした	Could not save the diagnostic report
+画質プリセット「{}」を保存しました	Saved quality preset "{}"
+名前を入れてください	Enter a name
+書き出す画質プリセットがありません	No quality presets to export
+画質プリセット (JSON)	Quality preset (JSON)
+画質プリセットを書き出しました：{}	Exported quality presets: {}
+書き出せませんでした：{}	Could not export: {}
+画質プリセットを {} 件読み込みました	Imported {} quality presets
+ファイルが大きすぎます	The file is too large
+読めませんでした：{}	Could not read: {}
+「{}」を Magpie の GitHub から取ってきて、シェーダーフォルダに置きます。\n\n{}\n\nライセンス：{}\n\n取得元：{}\n\nライセンスに同意して取得しますか？	Downloads "{}" from Magpie's GitHub and puts it in the shader folder.\n\n{}\n\nLicense: {}\n\nSource: {}\n\nAgree to the license and download?
+外部シェーダーの取得	Download external shader
+「{}」を取得しています…	Downloading "{}"…
+「{}」を取得しました。F9 の外部シェーダーの「{}」で選べます	Downloaded "{}". Choose it as "{}" under external shaders in F9
+⚠ 「{}」を取得できませんでした：{}	⚠ Could not download "{}": {}
+シェーダーのキャッシュを {} 件消しました（次に使うときコンパイルし直します）	Deleted {} shader cache files (they are recompiled on next use)
+カタログを内蔵のものに戻しました	Restored the built-in catalog
+カタログ (JSON)	Catalog (JSON)
+カタログに {} 件を読み込みました	Loaded {} entries into the catalog
+推奨設定パック (JSON)	Recommended settings pack (JSON)
+「{}」の推奨設定パックを書き出しました（メモ・プレイ時間などは入れていません）	Exported the recommended settings pack for "{}" (memos, play time, etc. are not included)
+「{}」に推奨設定パックを当てました（毎日のタイマー {} 件を追加）	Applied the recommended settings pack to "{}" (added {} daily timers)
+🔒「{}」のマウス操作をロックしました（Ctrl+Shift+X か 🔒 で解除）	🔒 Locked mouse input for "{}" (unlock with Ctrl+Shift+X or 🔒)
+🔓「{}」のロックを解除しました	🔓 Unlocked "{}"
+{} の戦果	{} results
+戦果カードを作れませんでした	Could not create the results card
+比較画像は超解像が動いているときに作れます（キーバーの札が緑のとき）	Comparison images can be made while upscaling is running (when the key bar badge is green)
+並べる分離ウィンドウがありません（PiP・全画面・最小化中の窓は動かしません）	No detached windows to arrange (PiP, full-screen and minimized windows are not moved)
+分離ウィンドウ {} 枚を並べました	Arranged {} detached windows
+ミニ PiP：下のバーをドラッグで移動・Ctrl+Shift+T でクリック透過	Mini PiP: drag the bar below to move, Ctrl+Shift+T for click-through
+録画中・リプレイ待機中のゲームは移せません（録画を止めると移せます）	Games that are recording or in replay standby cannot be moved (stop recording to move them)
+音量ミキサーで別の行に出すため、専用の環境で読み直しました	Reloaded in a dedicated environment so it shows as a separate row in the volume mixer
+専用の環境で起動できなかったので、そのまま分離しました	Could not start in a dedicated environment, so it was detached as is
+{} - ブラゲランチャー 分離ウィンドウ	{} - BrowserGame Launcher detached window
+「{}」を停止しました。	Stopped "{}".
+「{}」を再起動しました	Restarted "{}"
+再起動に失敗しました	Restart failed
+DMM / FANZA のURL・ID、または非 DMM の URL（https://...）を入力してください。	Enter a DMM / FANZA URL or ID, or a non-DMM URL (https://...).
+そのゲームはすでに一覧に登録されています。	That game is already in the list.
+「{}」をマイゲームに追加しました（タイトル・アイコンを自動取得中…）	Added "{}" to My games (fetching the title and icon…)
+タイトル・高画質アイコンを再取得しています…	Fetching the title and high-res icon again…
+全ゲームの公式高画質アイコンを再取得しています…	Fetching official high-res icons for all games again…
+「{}」をマイゲームに追加しました！（タイトル・公式アイコンも自動取得中）	Added "{}" to My games! (fetching the title and official icon too)
+「{}」はすでにマイゲームに登録済みです	"{}" is already in My games
+「{}」の個別設定を保存しました。	Saved the settings for "{}".
+一覧から削除しました（ゲームのデータは消えません）。	Removed from the list (the game's data is not deleted).
+「{}」をマイゲームに追加しました！	Added "{}" to My games!
+「{}」の古い画面キャッシュを自動リフレッシュしました	Auto-refreshed the old screen cache for "{}"
+書き出すキーの割り当てがありません	No key mappings to export
+キーの割り当て (JSON)	Key mapping (JSON)
+キーの割り当てを書き出しました：{}	Exported key mappings: {}
+{} 本のゲームのキー割り当てを読み込みました	Imported key mappings for {} games
+このゲームの画質・FPS設定を共通設定に戻しました	Reset this game's quality and FPS settings to the shared settings
+このゲームの解像度・余白を保存しました	Saved this game's resolution and margins
+購入画面のため DMM 全体表示に切り替えました（F2 で戻せます）	Switched to the full DMM view for the purchase screen (F2 to return)
+クリック透過を ON にしました（Ctrl+Shift+T またはトレイ右クリックで解除）	Click-through turned ON (turn off with Ctrl+Shift+T or right-click the tray)
+クリック透過を解除しました	Click-through turned off
+最適解像度（{}×{}・{}）に合わせました	Matched the optimal resolution ({}×{}, {})
+⏰ 「{}」をあと {} で知らせます	⏰ Will notify "{}" in {}
+🚶 デイリー巡回：次は「{}」	🚶 Daily rounds: next is "{}"
+🎉 ゲーム用のデイリーはすべて済みました	🎉 All game dailies are done
+先に同期フォルダを選んでください	Choose a sync folder first
+☁ 同期フォルダへ {} 件を写しました	☁ Copied {} items to the sync folder
+確認	Confirm
+画像 (png / jpg / webp / gif)	Images (png / jpg / webp / gif)
+⚠️ ファイルを読めませんでした	⚠️ Could not read the file
+設定・マイゲームのバックアップを保存しました：{}	Saved a backup of settings and My games: {}
+⚠️ バックアップを書き込めませんでした（保存先を確かめてください）	⚠️ Could not write the backup (check the save location)
+バックアップから設定・ゲーム一覧・グループを復元しました	Restored settings, game list and groups from the backup
+バックアップ JSON の形式が正しくありません	The backup JSON format is invalid
+次回起動時にゲームデータキャッシュ（IndexedDB / WebStorage / Cache）を消します。ログインはそのままです。	Game data caches (IndexedDB / WebStorage / Cache) will be cleared at next launch. Your login stays.
+🌐 DNS キャッシュをクリアしました	🌐 Cleared the DNS cache
+⚠️ DNS キャッシュをクリアできませんでした	⚠️ Could not clear the DNS cache
+保存済みログインを消去しました（F5 で読み直すと別アカウントでログインできます）	Cleared the saved login (reload with F5 to log in with another account)
+メモリ解放を実行中…（実行前 {} MB）	Freeing memory… (before: {} MB)
+メモリをリセットするため安全に読み直しました	Reloaded safely to reset memory
+Defender 除外コマンドをコピーしました	Copied the Defender exclusion command
+DMM PC ゲームを再検出しました（新規 {} 件 / 更新 {} 件）	Rescanned DMM PC games ({} new / {} updated)
+インストール先フォルダが見つかりません	Install folder not found
+デスクトップにショートカットを作成しました：{}	Created a desktop shortcut: {}
+ゲームウィンドウがまだ見つかりません	The game window has not been found yet
+「{}」の位置・サイズ（{}×{}）を記憶しました	Remembered the position and size ({1}×{2}) of "{0}"
+最小化中のため位置を取得できませんでした	Could not get the position because it is minimized
+終了要求（WM_CLOSE）を送信しました	Sent a close request (WM_CLOSE)
+対象ウィンドウが見つかりません（応答がない場合は「✕ 強制終了」を使用してください）	Target window not found (if it does not respond, use "✕ Force quit")
+PC ゲームプロセスを終了しました	Ended the PC game process
+録画対象のウィンドウがまだ見つかりません	The window to record has not been found yet
+● PC 版「{}」の録画を開始しました	● Started recording the PC game "{}"
+PC ゲームの GPU 超解像オーバーレイを OFF にしました	Turned off the GPU upscaling overlay for the PC game
+対象ゲームのウィンドウがまだ見つかりません	The game's window has not been found yet
+✨ PC ゲームへ GPU 超解像オーバーレイを適用しました	✨ Applied the GPU upscaling overlay to the PC game
+ゲームID は半角英数字・_・- のみ使えます	Game IDs can only use letters, digits, _ and -
+同じゲームID が既に登録されています	The same game ID is already registered
+PC ゲームを追加しました	Added the PC game
+「{}」の設定を保存しました	Saved the settings for "{}"
+PC ゲームを一覧から削除しました	Removed the PC game from the list
+グループ内に対象ゲームがありません	No games in the group
+📁 グループ「{}」（{} 本）を順次起動しています…	📁 Launching group "{}" ({} games) one by one…
+PC 起動グループを保存しました	Saved the PC launch group
+実行ファイル (*.exe)	Executable (*.exe)
+ランチャー実行ファイル (*.exe)	Launcher executable (*.exe)
+外部ランチャー連携設定を保存しました	Saved the external launcher settings
+表示の言語を切り替えました。ゲームの中の表示は、ゲームを読み直すと切り替わります	Display language changed. Text inside games changes when the game is reloaded
+#@ mem.rs
+自分より前に起動した他アプリの WebView2 は子孫にしない	
+#@ memory_opt/mod.rs
+表示中・録画中に省メモリ操作が出た: {}	
+既定 OFF のときは表示中タイルに EcoQoS を当てない	
+#@ native_host.rs
+通知	Notifications
+案内	Guide
+ブラゲランチャー 設定	BrowserGame Launcher settings
+キー一覧（F1）	Key list (F1)
+音量ミキサー	Volume mixer
+ゲーム個別設定	Game settings
+ありません	None
+できません	Not available
+サイドパネル	Side panel
+コマンド	Commands
+⚠️ メモリ増加中（{} MB / 上限 {} MB）	⚠️ Memory rising ({} MB / limit {} MB)
+🧹 メモリ解放	🧹 Free memory
+🔄 再読込 (F5)	🔄 Reload (F5)
+✓ メモリ解放完了：{} MB → {} MB（-{} MB）	✓ Memory freed: {} MB → {} MB (-{} MB)
+✓ メモリ解放を実行しました（現在 {} MB・ゲーム保持中のメモリは F5 再読込でリセット可）	✓ Memory freed (now {} MB; memory held by the game can be reset with F5)
+読込進捗	Loading progress
+#@ native_ui/help_overlay.rs
+キー一覧（この画面）	Key list (this screen)
+この操作ガイドを開閉します（Esc でも閉じられます）	Opens and closes this guide (Esc also closes it)
+ゲームだけ表示 ⇔ DMM 画面	Game only ⇔ DMM screen
+通常はゲームのみ表示。課金・購入画面では自動で切り替わります	Normally shows only the game. Switches automatically on billing and purchase screens
+常に手前に表示	Always on top
+他のウィンドウより常に手前に固定します（ON / OFF）	Keeps the window above all other windows (ON / OFF)
+ミュート（消音）	Mute
+ゲームの音だけをすぐ消します（Alt+F4 は通常どおりアプリ終了）	Instantly silences only the game (Alt+F4 quits the app as usual)
+読み直し（Shift+F5 で強制）	Reload (Shift+F5 to force)
+通信が固まったときや画面を読み直したいときに使います	Use it when the connection freezes or you want to reload the screen
+元の画質に戻す	Restore original quality
+GPU 超解像・シャープ・整数倍をまとめて OFF にします	Turns GPU upscaling, sharpening and integer scaling off at once
+ランチャー ⇔ 起動中のゲーム	Launcher ⇔ running game
+ゲームを起動したままランチャーへ戻ります	Returns to the launcher with the game still running
+ラグの印をログに記録	Log a lag mark
+重いと感じた瞬間のメモリ・通信状態をログに残します	Saves memory and network state at the moment it felt heavy
+設定	Settings
+画質・軽量化・ツール・録画の設定を開きます	Opens quality, lightweight, tool and recording settings
+スクショ（Shift: 録画 / Alt: リプレイ / Ctrl: GIF）	Screenshot (Shift: record / Alt: replay / Ctrl: GIF)
+ゲーム画面を PNG で保存します	Saves the game screen as PNG
+フルスクリーン	Full screen
+縦横比を保って画面いっぱいに表示します（F11 で戻す）	Fills the screen while keeping the aspect ratio (F11 to return)
+開発者ツール	Developer tools
+調査用の DevTools を開きます	Opens DevTools for investigation
+⌨️ ファンクションキー一覧（押しても実行できます）	⌨️ Function keys (you can also click them)
+Shift+F10 録画 / Alt+F10 リプレイ保存 / Ctrl+Shift+F10 リプレイ待機 / Ctrl+F10 GIF / Ctrl+M 全体管理 / Ctrl+Shift+M 分離を全部戻す / Ctrl+Tab 切替 / Alt+1〜9 番号 / Ctrl+Shift+B ボスキー	Shift+F10 record / Alt+F10 save replay / Ctrl+Shift+F10 replay standby / Ctrl+F10 GIF / Ctrl+M overview / Ctrl+Shift+M return all detached / Ctrl+Tab switch / Alt+1–9 by number / Ctrl+Shift+B boss key
+閉じる（F1）	Close (F1)
+#@ native_ui/keybar.rs
+キー一覧	Keys
+画面切替	View
+最前面	On top
+消音	Mute
+読直	Reload
+元画質	Orig. quality
+ラグ	Lag
+撮影	Shot
+全画面	Full
+開発	Dev
+F1: ファンクションキー一覧（ヘルプ） — この操作ガイドを開閉します（Esc でも閉じられます）	F1: Function keys (help) — opens and closes this guide (Esc also closes it)
+F2: ゲームだけ表示 ⇔ DMM画面 — 通常時はゲームのみ表示。課金・購入画面では自動で切り替わります	F2: Game only ⇔ DMM screen — normally only the game is shown; switches automatically on billing and purchase screens
+F3: 常に手前に表示（最前面固定） — 他のウィンドウより常に手前に固定します（ON / OFF）	F3: Always on top — keeps the window above all other windows (ON / OFF)
+F4: ミュート（消音） — ゲーム音だけを即ミュートします（Alt+F4 は通常どおりアプリ終了）	F4: Mute — instantly mutes only the game sound (Alt+F4 quits the app as usual)
+F5: ページを読み直す（Shift+F5 で強制再読込） — 通信が固まったときや画面を再読み込みしたいときに使います	F5: Reload the page (Shift+F5 forces a reload) — use it when the connection freezes or you want to reload the screen
+F6: 元の画質に戻す — GPU超解像・シャープフィルタ・整数倍をワンキーで全部 OFF にします	F6: Restore original quality — turns GPU upscaling, sharpening and integer scaling off with one key
+F7: ランチャー ⇔ 起動中ゲーム切替 — ゲームを起動したままランチャーへ戻ります（別枠起動時はランチャーを前面表示）	F7: Launcher ⇔ running game — returns to the launcher with the game still running (brings the launcher to the front for separate windows)
+F8: ラグの印をログに記録 — 重いと感じた瞬間のメモリ・通信状態をログファイルに残します	F8: Log a lag mark — saves memory and network state at the moment it felt heavy to the log file
+F9: 設定メニュー（画質・軽量化・ツール） — ゲーム別AI超解像・色調・タイマー・軽量化・診断を開きます	F9: Settings menu (quality, lightweight, tools) — opens per-game AI upscaling, color, timers, lightweight options and diagnostics
+F10: スクショ保存＋コピー — ゲーム画面を PNG 保存。動画録画は Shift+F10、リプレイ保存は Alt+F10、GIF は Ctrl+F10 です	F10: Save + copy screenshot — saves the game screen as PNG. Video recording is Shift+F10, save replay is Alt+F10, GIF is Ctrl+F10
+F11: フルスクリーン（枠なし全画面） — 縦横比を保って画面いっぱいに拡大表示します（F11 で解除）	F11: Full screen (borderless) — enlarges to fill the screen while keeping the aspect ratio (F11 to exit)
+F12: 開発者ツール — 調査・デバッグ用の DevTools を開きます	F12: Developer tools — opens DevTools for investigation and debugging
+▲ キーバー表示	▲ Show key bar
+ファンクションキーバーを再表示する	Show the function key bar again
+📌 戻す	📌 Restore
+ミニ PiP をやめて元の大きさ・位置に戻す	Stop mini PiP and return to the original size and position
+窓の不透明度	Window opacity
+透過中	Transparent
+透過	Opacity
+クリック透過は Ctrl+Shift+T で切り替えます（透過中はこのバーも押せません）	Toggle click-through with Ctrl+Shift+T (this bar cannot be clicked while it is on)
+ここをドラッグして窓を動かす	Drag here to move the window
+{} 消音中	{} muted
+{} ゲームへ	{} to game
+↙ マルチへ戻す	↙ Back to multi
+このゲームを全体管理ビューへ戻します（全部まとめては Ctrl+Shift+M）	Returns this game to the Overview (Ctrl+Shift+M for all at once)
+ミニ PiP：枠なし・最前面・半透明の小窓にして画面の右下へ（もう一度で戻す）	Mini PiP: a small borderless, always-on-top, semi-transparent window at the bottom right (again to return)
+🖥️ 全体	🖥️ Overview
+全体管理ビュー（起動中のゲームを並べて表示）⇔ 単体表示（Ctrl+M）	Overview (shows running games side by side) ⇔ single view (Ctrl+M)
+🔊 ミキサー	🔊 Mixer
+全体とゲームごとの音量・消音・音量差の自動補正	Overall and per-game volume, mute and automatic loudness matching
+📋 パネル	📋 Panel
+サイドパネル（タイマー・スタミナ・デイリー・周回・通信）。Ctrl+K でコマンドパレット	Side panel (timers, stamina, dailies, runs, network). Ctrl+K for the command palette
+GIF クリップ録画の開始／停止（Ctrl+F10）	Start / stop GIF clip recording (Ctrl+F10)
+いま表示しているゲームを MP4 で録画／停止（Shift+F10）。全体管理ビューではタイルの「● 録画」でゲームごとに同時録画できます	Record / stop the current game as MP4 (Shift+F10). In the Overview, "● Rec" on each tile records games at the same time
+■ 全画面	■ Full
+⏺ 全画面	⏺ Full
+全画面録画：窓の中身をまるごと 1 本の動画に（全体管理ビューなら全タイルごと）。もう一度押すと停止して保存	Full-window recording: the whole window in one video (all tiles in the Overview). Press again to stop and save
+リプレイ保存（Alt+F10）／待機していなければ待機 ON。右クリックで待機の ON / OFF（Ctrl+Shift+F10）	Save replay (Alt+F10) / turns standby on if not waiting. Right-click to toggle standby (Ctrl+Shift+F10)
+{}（クリックで切替・ドラッグで別の窓へ移す／窓の外で離すと分離）	{} (click to switch, drag to move to another window / release outside to detach)
+遅延原因インジケータ（青=通信 / 橙=GPU / 紫=メモリ）	Lag cause indicator (blue = network / orange = GPU / purple = memory)
+超解像: {}	Upscaling: {}
+超解像: 停止	Upscaling: stopped
+直近 {} 秒：今 {} fps・GPU {} ms／フレーム\nいちばん低い FPS {}・いちばん遅いフレーム {} ms	Last {} s: now {} fps, GPU {} ms/frame\nLowest FPS {}, slowest frame {} ms
+超解像: 分離ウィンドウでは使いません（F9 の「前面の分離ウィンドウにも GPU 超解像をかける」で使えます）	Upscaling: not used in detached windows (enable "Apply GPU upscaling to the front detached window" in F9)
+{}\nクリックで比較画像（Before/After）を shots フォルダに保存	{}\nClick to save a comparison image (Before/After) to the shots folder
+▼ 隠す	▼ Hide
+下のキーバーを非表示にする（右下のボタンでいつでも戻せます）	Hide the key bar below (bring it back any time with the button at the bottom right)
+#@ native_ui/launcher.rs
+-_:：・!！?？†*＊	
+1分未満	Under 1 min
+{}時間	{} h
+★ AI超解像	★ AI upscaling
+★ フィルタ	★ Filter
+★ 整数倍	★ Integer scale
+★ 個別画質(標準)	★ Own quality (standard)
+PCアプリ版＆ブラウザゲームを高速起動・録画・AI超解像・一括管理	Fast launch, recording, AI upscaling and management for PC and browser games
+👤 アカウント: {}	👤 Account: {}
+👤 標準アカウント	👤 Default account
+軽量化：{}	Lightweight: {}
+軽量化の設定（F9 →「軽量化・遷移」）	Lightweight settings (F9 → "Performance")
+共通画質：{}	Shared quality: {}
+全ゲーム共通の画質（F9 →「画質・表示・音声」）	Quality shared by all games (F9 → "Quality")
+アカウント別プロファイル切替・複垢同時起動（F9 →「ツール・タイマー」）	Switch per-account profiles and run multiple accounts (F9 → "Tools & timers")
+🖥️ 全体管理ビュー	🖥️ Overview
+起動中の複数ゲームを1つの画面に並べて監視・操作（Ctrl+M）	Watch and control several running games on one screen (Ctrl+M)
+🚀 お気に入り一括起動	🚀 Launch favorites
+★お気に入り登録したゲームをまとめて起動します	Launches all ★ favorite games at once
+⏮ 前回を再開 ({})	⏮ Resume last session ({})
+前回の終了時に開いていたゲーム・配置・音量をそのまま再開します	Resumes the games, layout and volume that were open when you last quit
+F1 キー一覧	F1 key list
+ファンクションキー一覧（F1）	Function keys (F1)
+F9 設定	F9 settings
+設定メニュー（F9）	Settings menu (F9)
+軽量化：	Lightweight:
+共通画質：	Shared quality:
+⏮ 前回を再開	⏮ Resume last session
+🖥️ PC版ゲーム（{}）	🖥️ PC games ({})
+🎮 ブラウザ（{}）	🎮 Browser ({})
+🔍 検索追加（{}）	🔍 Search & add ({})
+🎞 ギャラリー	🎞 Gallery
+📈 統計	📈 Stats
+⧉ 別枠（別ウィンドウ）で起動	⧉ Open in a separate window
+ONにするとゲーム起動時にランチャーを残したまま別ウィンドウで開きます（OFFのときは同じ窓の裏で動かしたまま F7 でランチャーと行き来できます）	When ON, games open in a separate window and the launcher stays (when OFF, the game keeps running behind the same window and F7 switches between it and the launcher)
+🟢 起動中のゲーム（起動状態を維持したままランチャー表示中・F7 で最後に遊んでいた画面へすぐ戻れます）	🟢 Running games (the launcher is shown while they keep running; F7 jumps back to the last screen you played)
+■ 停止	■ Stop
+このゲームを停止（終了）してメモリを解放します	Stops (quits) this game and frees its memory
+🔄 再起動	🔄 Restart
+このゲームを停止して最初から起動し直します	Stops this game and starts it again from the beginning
+このゲームのミュート切替	Toggle mute for this game
+▶ 画面へ戻る	▶ Back to screen
+このゲームの画面へ戻る	Return to this game's screen
+音量 ({}%)	Volume ({}%)
+（分離中）	(detached)
+前回のゲーム：{}	Last game: {}
+{}/game/{} ・ {} ・ {}{}	
+解像度: 自動	Resolution: auto
+共通画質	Shared quality
+ ・ 累計 {}	 ・ total {}
+▶ 起動中の画面へ戻る	▶ Back to the running screen
+⧉ 別枠ですぐ遊ぶ	⧉ Play now in a separate window
+▶ すぐ遊ぶ	▶ Play now
+登録済みゲーム	Registered games
+🔄 アイコン一括更新	🔄 Refresh all icons
+全ゲームの公式高画質アイコン（400×400等）を DMM / FANZA から再取得します	Fetches official high-res icons (400×400 etc.) for all games again from DMM / FANZA
+各カードの「⚙ 設定」から解像度・ゲーム専用画質・アイコンを変更可能（ゲーム中は F7 でここへ戻ります）	Change the resolution, per-game quality and icon with "⚙ Settings" on each card (press F7 in a game to come back here)
+マイゲームを絞り込み（名前・タグ・メモ・ID）	Filter My games (name, tag, memo, ID)
+手動 / お気に入り	Manual / favorites
+最近遊んだ順	Recently played
+プレイ時間順	Play time
+名前順	Name
+条件に合うマイゲームがありません。	No games match.
+直近 7 日のプレイ時間（ゲーム別）	Play time in the last 7 days (by game)
+まだ記録がありません（v1.5.0 から記録しています）。	No records yet (recorded since v1.5.0).
+直近 14 日（日別の合計）	Last 14 days (daily total)
+時間帯（何時に遊んでいるか）	Time of day (when you play)
+ゲーム別のメモリ（全体管理ビューの表示から・専用メモリ）	Memory per game (from the Overview, dedicated memory)
+{}　平均 {} MB・最大 {} MB	{}　avg {} MB, max {} MB
+はじめに：遊ぶゲームを追加しましょう（30 秒で始められます）	Getting started: add the games you play (takes 30 seconds)
+🔍 カタログから選ぶ	🔍 Pick from the catalog
+外部カタログ JSON（catalog.json）を取り込んで名前や略称で検索・追加できます。	Import an external catalog JSON (catalog.json) to search and add by name or abbreviation.
+カタログを開く	Open the catalog
+🌐 公式一覧から登録	🌐 Add from the official list
+DMM / FANZA の公式一覧でゲームを開くと、上に「＋ マイゲームに追加」が出ます。	Open a game from the DMM / FANZA official list and "+ Add to My games" appears at the top.
+公式一覧を開く	Open the official list
+🔗 URL を貼り付け	🔗 Paste a URL
+DMM / FANZA の URL・ID、または非 DMM の Web ゲーム URL（https://...）を追加します。	Add a DMM / FANZA URL or ID, or a non-DMM web game URL (https://...).
+URL を入力する	Enter a URL
+最初の画質（あとで F9 やゲームごとの設定で変えられます）	Initial quality (change it later in F9 or per-game settings)
+★ くっきり 2D（推奨・GPU を使う）	★ Sharp 2D (recommended, uses the GPU)
+文字・UI くっきり（軽い）	Sharp text and UI (light)
+ドット絵・整数倍	Pixel art, integer scale
+そのまま（いちばん軽い）	As is (lightest)
+お気に入り固定（一覧の先頭・お気に入り一括起動の対象）	Pin as favorite (top of the list, included in Launch favorites)
+● 起動中	● Running
+このゲームは起動中です	This game is running
+DMM 一般	DMM general
+外部 Web	External web
+DMM 以外の外部 Web ゲーム	External web game outside DMM
+ゲーム本来の解像度（⚙ 設定で変更）	The game's native resolution (change in ⚙ Settings)
+最適 {}×{}	Optimal {}×{}
+{}の最適ウィンドウ解像度（ゲーム中は F9 →「★ このゲームの最適解像度」で合わせられます）	Optimal window resolution for {} (match it in a game with F9 → "★ Optimal resolution for this game")
+このゲーム専用の画質設定	Quality settings for this game only
+このゲーム専用の FPS 上限	FPS limit for this game only
+💤省負荷	💤Power saving
+裏に回ったら止める（このゲームだけ常時動作 OFF）	Stops when in the background (always-on is OFF for this game only)
+⏱ 累計 {}{}	⏱ Total {}{}
+ / 今日 {}	 / today {}
+🔇 消音既定	🔇 Muted by default
+起動時はミュート（消音）で始まります	Starts muted at launch
+🔇 消音中	🔇 Muted
+🔊 音	🔊 Sound
+停止して起動し直す	Stop and start again
+裏で起動中のゲームを停止	Stop the game running in the background
+⧉ 別枠で遊ぶ	⧉ Play in a separate window
+▶ 同時起動	▶ Run alongside
+▶ 遊ぶ	▶ Play
+⧉ 別枠	⧉ Separate
+このゲームを独立した別ウィンドウで同時起動	Launch this game at the same time in its own window
+⚙ 設定	⚙ Settings
+このゲームの解像度・余白・専用画質・アイコン・タグ・メモ・描画方式	Resolution, margins, own quality, icon, tags, memo and rendering method for this game
+マイゲームから削除	Remove from My games
+「{}」をマイゲーム一覧から削除しますか？（DMM のゲームデータやログイン情報は消えません）	Remove "{}" from My games? (DMM game data and login information are not deleted)
+📁 起動グループ：	📁 Launch groups:
+▶ {}（{}）	▶ {} ({})
+編集	Edit
+好きな組み合わせを保存して 1 クリックで起動できます	Save any combination and launch it with one click
+＋ グループ作成	+ New group
+💾 起動中を保存	💾 Save running games
+🗂 ワークスペース（窓の配置）：	🗂 Workspaces (window layout):
+▶ {}（ゲーム {}・分離 {}）	▶ {} ({} games, {} detached)
+ワークスペースの削除	Delete workspace
+ワークスペース「{}」を削除しますか？	Delete workspace "{}"?
+配置の名前（例：周回用）	Layout name (e.g. farming)
+💾 今の配置を保存	💾 Save current layout
+配置1	Layout 1
+ゲーム名・ひらがな・略称・ID で検索（例: あいぎす / 艦これ / 城プロ）	Search by game name, hiragana, abbreviation or ID (e.g. あいぎす / 艦これ / 城プロ)
+すべて	All
+全ジャンル	All genres
+TD・戦略	TD & strategy
+育成・SLG	Training & SLG
+カタログに無い新作・マイナーゲームも、公式一覧から好きなゲームを開くと上部に「＋ マイゲームに追加」が出て 1 クリックで登録できます。	New or minor games not in the catalog can be added with one click: open the game from the official list and "+ Add to My games" appears at the top.
+🌐 DMM GAMES 公式一覧から探す	🌐 Browse the DMM GAMES official list
+🌐 FANZA GAMES 公式一覧から探す	🌐 Browse the FANZA GAMES official list
+📥 カタログ JSON を読み込む	📥 Load a catalog JSON
+↺ 内蔵のカタログに戻す	↺ Restore the built-in catalog
+📥 推奨設定パックで追加	📥 Add with a recommended settings pack
+検索結果（{} 件）	Search results ({})
+ゲームを起動すると公式アイコンも自動取得されます	The official icon is fetched automatically when you launch the game
+＋ 追加	+ Add
+内蔵カタログに見つかりませんでした。公式一覧または下の URL / ID 登録から追加できます。	Not found in the built-in catalog. Add it from the official list or with the URL / ID field below.
+URL / ゲーム ID を直接指定して追加（DMM・FANZA の URL / ID、または 非 DMM の https://... URL）	Add by URL / game ID (a DMM or FANZA URL / ID, or a non-DMM https://... URL)
+URL (https://...) または DMM ゲームID	URL (https://...) or DMM game ID
+表示名（空欄ならタイトルを自動取得）	Display name (title is fetched automatically if empty)
+🌐 外部 Web ゲーム（非 DMM）として追加	🌐 Add as an external web game (non-DMM)
+解像度: 自動検出	Resolution: auto-detect
+録画	Recordings
+リプレイ	Replays
+スクショ	Screenshots
+🧩 選んだスクショを縦につなぐ	🧩 Join the selected screenshots vertically
+🔄 読み直す	🔄 Reload
+つなぐスクショを 2 枚以上「つなぐ」にチェックしてください	Check "Join" on 2 or more screenshots
+つないでいます…	Joining…
+切り出し・圧縮には ffmpeg.exe が必要です（F9 → 🎬 録画 で場所を指定）	Clipping and compressing need ffmpeg.exe (set its location in F9 → 🎬 Recording)
+まだありません（F10 でスクショ、Shift+F10 で録画、Ctrl+F10 で GIF）	Nothing yet (F10 for a screenshot, Shift+F10 to record, Ctrl+F10 for a GIF)
+{} ・ {} ・ {}	
+開く	Open
+フォルダ	Folder
+✂ 切り出し	✂ Clip
+Discord 用に圧縮	Compress for Discord
+圧縮しています…（終わると一覧に出ます）	Compressing… (it appears in the list when done)
+✓ つなぐ	✓ Join
+つなぐ	Join
+★ 保護中	★ Protected
+☆ 保護	☆ Protect
+ファイルの削除	Delete file
+「{}」を削除しますか？（元に戻せません）	Delete "{}"? (cannot be undone)
+✂ 切り出し：{}	✂ Clip: {}
+長さを調べています…	Checking the length…
+開始 {} 秒 〜 終了 {} 秒（全体 {} 秒）	Start {} s – end {} s (total {} s)
+※ 無劣化のため、開始は少し前のキーフレームからになることがあります	* For lossless cutting, the start may move back to the previous keyframe
+この範囲を切り出す	Clip this range
+切り出しています…（終わると一覧に出ます）	Clipping… (it appears in the list when done)
+閉じる	Close
+🔄 自動検出（dmmgame.cnf）	🔄 Auto-detect (dmmgame.cnf)
+DMM Game Player のインストール済み PC ゲームを再スキャンします	Rescans PC games installed with DMM Game Player
+＋ PCゲーム手動追加	+ Add a PC game manually
+任意の PC ゲーム（.exe）を手動登録します	Register any PC game (.exe) manually
+⚙ 外部コマンド連携設定	⚙ External command settings
+任意の外部起動ツール・ラッパーの実行ファイルと引数テンプレートを設定します	Set the executable and argument template of any external launch tool or wrapper
+検出：インストール済み {} / 全 {} 件 ・ 起動中 {} 件{}	Detected: {} installed / {} total, {} running{}
+ ・ 外部連携可	 ・ external launch available
+📁 PC起動グループ：	📁 PC launch groups:
+複数の PC ゲームを順送り起動するセットを保存できます	Save sets that launch several PC games one after another
+PC ゲームを絞り込み（名前・ID・タグ・メモ）	Filter PC games (name, ID, tag, memo)
+★ お気に入り	★ Favorites
+⏱ プレイ時間	⏱ Play time
+未インストールも表示	Show uninstalled too
+インストール済みの DMM PC 版ゲームが見つかりませんでした。\nDMM Game Player でゲームをインストールして「🔄 自動検出」を押すか、「＋ PCゲーム手動追加」から登録できます。	No installed DMM PC games were found.\nInstall games with DMM Game Player and press "🔄 Auto-detect", or register them with "+ Add a PC game manually".
+条件に一致する PC ゲームがありません（「未インストールも表示」または検索文字をご確認ください）。	No PC games match (check "Show uninstalled too" or the search text).
+未導入	Not installed
+手動 .exe	Manual .exe
+⚡優先度高	⚡High priority
+🛡管理者	🛡Admin
+⌨ 引数あり	⌨ Arguments
+🪟 前面	🪟 Front
+⏹ 録画停止	⏹ Stop recording
+🔴 録画	🔴 Record
+✨ 超解像中	✨ Upscaling
+✨ 超解像	✨ Upscale
+📐 位置保存	📐 Save position
+■ 終了	■ Quit
+✕ 強制終了	✕ Force quit
+PC ゲームの強制終了	Force quit PC game
+「{}」のプロセスを強制終了しますか？（未保存のデータは失われる場合があります。通常は「■ 終了」を先に試してください）	Force quit the "{}" process? (unsaved data may be lost; try "■ Quit" first)
+▶ 起動	▶ Launch
+⚙ 設定・引数	⚙ Settings & arguments
+📁 フォルダ	📁 Folder
+🔗 ショートカット	🔗 Shortcut
+＋ PC ゲームを手動追加	+ Add a PC game manually
+⚙ PC ゲーム設定：{}	⚙ PC game settings: {}
+ゲームID：	Game ID:
+半角英数字・_・-（例：my_pc_game）	Letters, digits, _ and - (e.g. my_pc_game)
+表示名：	Display name:
+タイトル名	Title
+実行(.exe)：	Executable (.exe):
+📂 参照	📂 Browse
+起動方式：	Launch method:
+公式スキーム (dmmgameplayer://)	Official scheme (dmmgameplayer://)
+起動引数：	Launch arguments:
+例：-popupwindow -screen-width 1920	e.g. -popupwindow -screen-width 1920
+📋 プリセット	📋 Presets
+起動引数	Launch arguments
+よく使う起動引数を説明つきの一覧から選んで足せます	Pick common launch arguments from a list with explanations
+外部連携引数：	External arguments:
+空欄時は共通テンプレートを使用（例：{}）	Uses the shared template when empty (e.g. {})
+外部連携引数	External arguments
+外部ランチャーへ渡す引数の形を、説明つきの一覧から選べます	Pick the argument format for the external launcher from a list with explanations
+🛡 管理者として起動	🛡 Run as administrator
+信頼できる実行ファイルのみ指定してください（UAC 昇格ダイアログが表示されます）	Only for executables you trust (a UAC prompt appears)
+⚡ 優先度ブースト	⚡ Priority boost
+他プロセスへ優先度変更を行うため、アンチチート搭載ゲームでは OFF にしてください	Changes the priority of other processes; turn it OFF for games with anti-cheat
+📐 ウィンドウ位置記憶	📐 Remember window position
+※ 管理者起動は信頼できるゲームのみ／優先度ブーストはアンチチート搭載ゲームでは OFF 推奨	* Run as administrator only for trusted games; turn priority boost OFF for games with anti-cheat
+タグ：	Tags:
+日課, 放置 など	daily, idle, etc.
+メモ：	Memo:
+イベント時刻・引数の控え等	Event times, notes on arguments, etc.
+🔗 ショートカット作成	🔗 Create shortcut
+PC ゲームを一覧から削除	Remove the PC game from the list
+「{}」を一覧から削除しますか？（ゲーム本体はアンインストールされません）	Remove "{}" from the list? (the game itself is not uninstalled)
+💾 設定を保存	💾 Save settings
+キャンセル	Cancel
+📁 PC起動グループを作成	📁 Create a PC launch group
+📁 PCグループ編集：{}	📁 Edit PC group: {}
+グループ名（例：毎日周回PC）	Group name (e.g. daily PC farming)
+1秒間隔	1 s apart
+2秒間隔	2 s apart
+3秒間隔	3 s apart
+5秒間隔	5 s apart
+💾 グループ保存	💾 Save group
+ランチャー(.exe)：	Launcher (.exe):
+引数テンプレート：	Argument template:
+引数テンプレート	Argument template
+引数の形を説明つきの一覧から選べます（必要ならランチャーも一緒に入ります）	Pick the argument format from a list with explanations (the launcher is filled in too if needed)
+利用可能な変数：{}（製品ID） / {}（ACL/GCL） / {} / {} / {}\nゲームごとの設定で「外部ランチャー連携」を選んだ場合にこのプログラムへ引数を渡して起動します。	Available variables: {} (product ID) / {} (ACL/GCL) / {} / {} / {}\nWhen "External launcher" is chosen in a game's settings, the game is launched through this program with these arguments.
+📋 {}のプリセット	📋 Presets for {}
+「入れ替える」で欄の中身をまるごと置き換えます。	"Replace" replaces the whole field.
+「＋ 足す」で今の内容の後ろに足します。同じ種類（解像度どうしなど）は入れ替わります。	"+ Add" appends to the current content. Items of the same kind (such as resolutions) are swapped.
+✓ 入っています	✓ Included
+入れ替える	Replace
+✓ 外す	✓ Remove
+＋ 足す	+ Add
+入る内容：	Inserts:
+（空）	(empty)
+ランチャー（.exe）も {} にします	Also set the launcher (.exe) to {}
+ランチャー（.exe）を {} にしてください（PC版ゲームのタブの「⚙ 外部コマンド連携設定」）	Set the launcher (.exe) to {} ("⚙ External command settings" on the PC games tab)
+空にする	Clear
+決定	OK
+📁 起動グループを作成	📁 Create a launch group
+📁 グループ編集：{}	📁 Edit group: {}
+グループ名（例: 日課セット）	Group name (e.g. daily set)
+自動格子	Auto grid
+2列	2 columns
+3列	3 columns
+主画面+一覧	Main + list
+✨ 新バージョン {} が公開されています（今 v{}）	✨ New version {} is available (now v{})
+⬇ 今すぐ更新	⬇ Update now
+ダウンロードページを開く	Open the download page
+あいぎす	
+城 プロ:RE	
+城ぷろre	
+1時間1分	
+2時間	
+#@ native_ui/layout.rs
+入らなければ折り返す	Wraps if it does not fit
+#@ native_ui/loading_hud.rs
+読込完了	Loaded
+{} / {} · {}秒	{} / {} · {} s
+通信停滞 · F5読直	Network stalled · F5 to reload
+応答待ち	Waiting for response
+読込中	Loading
+クリックで再表示・ドラッグで移動	Click to show again, drag to move
+ドラッグで移動・クリックで隠す	Drag to move, click to hide
+8秒	8 s
+通信停滞	Network stalled
+#@ native_ui/multiview_bar.rs
+このゲーム専用プロセス：実メモリ {} MB ／ 確保 {} MB（{} 個）	Processes for this game only: real memory {} MB / reserved {} MB ({} processes)
+休止	Paused
+RAM 合計 {} MB	RAM total {} MB
+ ・ VRAM {} / {} MB	 ・ VRAM {} / {} MB
+ ・ 分離 {} 窓	 ・ {} detached windows
+ ・ 録画ドロップ {}	 ・ recording drops {}
+ ・ 🍃 放置省電力中	 ・ 🍃 idle power saving
+🖥️ 全体管理ビュー（起動中 {} 件）	🖥️ Overview ({} running)
+▶ {} に戻す	▶ Back to {}
+保存したワークスペース（窓の配置）に戻す	Return to a saved workspace (window layout)
+今のゲームの並び・分離ウィンドウの位置を名前を付けて保存	Save the current game order and detached window positions under a name
+× 閉じる	× Close
+台数に合わせて自動で格子状に並べる	Arrange in a grid that fits the number of games
+2 列で並べる	Arrange in 2 columns
+3 列で並べる	Arrange in 3 columns
+⭐ 主画面+一覧	⭐ Main + list
+⭐ を付けたゲームを大きく、ほかを横に小さく並べる	Shows the ⭐ game large and the others small beside it
+🗂 配置…	🗂 Layout…
+保存したワークスペース（窓の配置）に戻す／今の配置を保存する	Return to a saved workspace (window layout) / save the current layout
+起動中のゲーム全体の実メモリ（RAM）と GPU メモリ（VRAM）の使用量	Real memory (RAM) and GPU memory (VRAM) used by all running games
+⚡ 常時動作: ON	⚡ Always on: ON
+💤 常時動作: OFF	💤 Always on: OFF
+🎞️ FPS: 無制限	🎞️ FPS: unlimited
+🪫 裏FPS: {}	🪫 Background FPS: {}
+🪫 裏FPS: 共通	🪫 Background FPS: shared
+🔊 選択のみ音声	🔊 Selected only
+🔊 全ミュート解除	🔊 Unmute all
+🔇 全消音	🔇 Mute all
+🔄 全再読込	🔄 Reload all
+📸 全撮影	📸 Shoot all
+■ 全画面録画 {}:{}	■ Full recording {}:{}
+🎬 全画面録画	🎬 Full recording
+■ 全停止	■ Stop all
+👁 静止の見張り	👁 Freeze watch
+🏠 ランチャーへ	🏠 To launcher
+ONにするとクリックしていない裏ゲームでもアニメーション・動画・進行が止まりません（負荷が高いときはOFFにできます）	When ON, animations, videos and progress keep running even in background games you have not clicked (turn OFF when the load is high)
+全ゲーム共通の FPS 上限を切り替えます（無制限 → 60fps → 30fps → 15fps）	Switches the FPS limit shared by all games (unlimited → 60fps → 30fps → 15fps)
+非選択タイルの省負荷 FPS 上限（30fps → 15fps → 共通）	Power-saving FPS limit for unselected tiles (30fps → 15fps → shared)
+選択中（クリックした）ゲームの音だけを鳴らし、他を自動消音します（F9 で「消さずに小さくする」にもできます）	Plays only the selected (clicked) game and mutes the others automatically (in F9 you can lower them instead of muting)
+すべてのゲームの音を消す／戻す	Mute / unmute all games
+起動中のすべてのゲームを 2 秒ずつずらして読み直す（録画中のゲームは飛ばす）	Reloads all running games 2 s apart (skips games that are recording)
+読み直さずにメモリを解放する（GC・画像キャッシュ掃除）	Frees memory without reloading (GC and image cache cleanup)
+起動中のすべてのゲームのスクショを撮る	Takes screenshots of all running games
+全画面録画：全体管理ビューを全タイル・見出しごと 1 本の動画に録画／停止して保存。ゲームごとに録るときはタイルの「● 録画」	Full recording: records the whole Overview, all tiles and headers, in one video / stop and save. To record each game separately, use "● Rec" on the tile
+起動中のすべてのゲームを一括終了します	Quits all running games at once
+画面が 30 秒ほぼ変わらないタイルを黄色の枠に、そのあと大きく変わったら赤い枠にします（6 秒ごとに縮小画像で確かめます）	Tiles whose screen barely changes for about 30 s get a yellow frame, then a red frame when they change a lot (checked every 6 s with a small image)
+ランチャー（マイゲーム一覧）へ戻る（ゲームは動いたまま）	Return to the launcher (My games) with the games still running
+起動中ゲームをすべて停止	Stop all running games
+現在起動中の {} 件のゲームをすべて終了してもよろしいですか？	Quit all {} running games?
+起動中のゲームはありません	No games are running
+お気に入りを一括起動するか、下のゲームを選んでください	Launch your favorites at once, or pick a game below
+🚀 お気に入りを一括起動	🚀 Launch favorites
+🏠 ランチャーに戻る	🏠 Back to the launcher
+このゲームを停止	Stop this game
+再読込 (F5)	Reload (F5)
+⬈ 分離	⬈ Detach
+このゲームを別ウィンドウへ分離（読み直しなし）。見出しを窓の外へドラッグしても分離できます	Detach this game into a separate window (no reload). You can also drag the header outside the window
+1画面に拡大表示（見出しのダブルクリックでも）	Enlarge to one screen (or double-click the header)
+主画面（スポットライト）に指定	Set as the main screen (spotlight)
+誤爆防止ロック：このゲームのマウス操作を止める（もう一度押すか Ctrl+Shift+X で解除）	Misclick lock: stops mouse input for this game (press again or Ctrl+Shift+X to unlock)
+■ 録画中	■ Recording
+● 録画	● Rec
+このゲームだけを録画（MP4）／停止。ほかのタイルと同時に何本でも録れます（ゲームごとに別ファイル）	Record / stop only this game (MP4). Record as many tiles at the same time as you like (a separate file per game)
+このゲームの音量 ({}%)	Volume for this game ({}%)
+このゲームの今の描画 FPS	Current rendering FPS of this game
+{}\n状態：⚡高速・🍃EcoQoS（効率モード）・💤休止	{}\nState: ⚡fast · 🍃EcoQoS (efficiency mode) · 💤paused
+ドラッグで並べ替え・窓の外へ出すと分離 / 中クリックまたは主画面以外のダブルクリックで主画面と入替	Drag to reorder, drop outside the window to detach / middle-click or double-click a non-main tile to swap it with the main screen
+#@ native_ui/palette.rs
+ゲーム名・操作を入力（Enter で実行・Esc で閉じる）	Type a game name or action (Enter to run, Esc to close)
+見つかりません	Not found
+▶ 千年戦争アイギス R を起動	
+アイギス 起動	
+F4 消音	
+何でも	Anything
+#@ native_ui/settings_f9.rs
+画質・表示・音声	Quality
+軽量化・遷移	Performance
+固まり対策	Freeze guard
+🎬 録画	🎬 Recording
+ツール・タイマー	Tools & timers
+分離・便利機能	Extras
+即時	Instant
+再起動	Restart
+次の起動から	From next launch
+{}：{}{}	{}: {}{}
+画質の保存先：{}{}	Quality saved to: {}{}
+★「{}」専用	★ "{}" only
+全ゲーム共通	Shared by all games
+（個別設定適用中）	(game settings applied)
+共通設定	Shared settings
+★ このゲーム専用	★ This game only
+共通に戻す	Back to shared
+適用中の画質：{}（いつでも F6 で元に戻せます）	Current quality: {} (F6 restores it any time)
+変更中	Changed
+元の画質（標準）	Original quality (standard)
+元の画質に戻す (F6)	Restore original quality (F6)
+稼働中	running
+画質プリセット（おすすめ 3 種）	Quality presets (3 recommended)
+★ くっきり 2D（推奨）	★ Sharp 2D (recommended)
+文字・UI くっきり（軽量）	Sharp text and UI (light)
+超解像はブラウザ側の拡大を止めた 1:1 の画面に 1 回だけ掛けます（二重拡大しない）。下で細かく変えられます。	Upscaling is applied once to the 1:1 screen with browser scaling turned off (no double scaling). Fine-tune it below.
+内蔵 GPU アップスケーラー（任意解像度 2×超解像・ゲーム非干渉）	Built-in GPU upscaler (2× upscaling at any resolution, does not touch the game)
+モード：	Mode:
+★AI超解像 (Anime4K CNN x2)	★AI upscaling (Anime4K CNN ×2)
+外部・前処理：	External pre-pass:
+使わない	Not used
+外部・本体（2 倍）：	External main (2×):
+内蔵（使わない）	Built-in (not used)
+外部・縮小：	External downscale:
+📂 シェーダーフォルダを開く	📂 Open shader folder
+🖼 比較画像を保存（Before/After）	🖼 Save comparison image (Before/After)
+🧹 キャッシュを消す	🧹 Clear cache
+✂ 範囲を切り抜いて拡大	✂ Crop and zoom an area
+外部シェーダーを半精度（FP16）で動かす（速くなることがある・画質はわずかに落ちる。切り替えるとコンパイルし直します）	Run external shaders in half precision (FP16) (may be faster, slightly lower quality; switching recompiles them)
+GPU が重いときだけ自動で FP16 にする（いま FP16 で動作中）	Switch to FP16 automatically only when the GPU is busy (running in FP16 now)
+GPU が重いときだけ自動で FP16 にする（1 フレーム 16 ms 超えが 6 秒続いたら）	Switch to FP16 automatically only when the GPU is busy (when frames take over 16 ms for 6 s)
+Magpie の GitHub から取ってくる（押すとライセンスを見せて確認します。取得済みは ✓）：	Download from Magpie's GitHub (shows the license for confirmation; ✓ = already downloaded):
+{}{}：{}	{}{}: {}
+Magpie の src/Effects にある .hlsl をこのフォルダに置くと選べます。前処理＝元の大きさのまま整える（Deband・Anime4K Restore など）、本体＝2 倍に拡大（ArtCNN 版 Ani4Kv2_ArtCNN・FSRCNNX など）、縮小＝画面の大きさへ縮める（SSimDownscaler など）。超解像のモードを「オフ」以外にすると使われます。	Put .hlsl files from Magpie's src/Effects in this folder to choose them. Pre-pass = cleans up at the original size (Deband, Anime4K Restore, etc.), main = 2× upscale (ArtCNN versions Ani4Kv2_ArtCNN, FSRCNNX, etc.), downscale = shrinks to the screen size (SSimDownscaler, etc.). Used when the upscaling mode is not "Off".
+バンディング除去（背景グラデーションの縞・JPEG のブロック感をならす。輪郭と文字はそのまま）	Debanding (smooths banding in background gradients and JPEG blockiness; edges and text stay as they are)
+シャープ強度（CAS）	Sharpness (CAS)
+FPS上限（★このゲーム専用）：	FPS limit (★ this game only):
+共通継承	Inherit shared
+無制限	Unlimited
+FPS上限（全ゲーム共通）：	FPS limit (all games):
+60fps (滑らか固定)	60fps (smooth, fixed)
+30fps (省電力)	30fps (power saving)
+15fps (放置向け)	15fps (for idling)
+全体管理ビュー非選択タイル上限：	Limit for unselected Overview tiles:
+共通と同じ	Same as shared
+30fps (おすすめ)	30fps (recommended)
+15fps (超省負荷)	15fps (very light)
+非アクティブ時はGPU描画を15fpsへ省電力抑制（裏で滑らかに動かすならOFF）	Limit GPU rendering to 15fps when inactive to save power (turn OFF to keep it smooth in the background)
+全体管理ビュー「主画面+一覧」の主画面に GPU 超解像を適用する	Apply GPU upscaling to the main screen of the Overview "Main + list"
+前面の分離ウィンドウにも GPU 超解像をかける（一度に 1 つの窓だけ・前面の窓に付いていく）	Also apply GPU upscaling to the front detached window (one window at a time, follows the front window)
+キーバーに超解像の FPS・GPU 時間のミニグラフを出す（直近 60 秒・赤はカクついた秒）	Show a mini graph of upscaling FPS and GPU time on the key bar (last 60 s; red = stuttering seconds)
+通信読み込み中に進捗ゲージ・件数（40 / 100 など）を左下に表示する（フリーズ見分け用）	Show a progress gauge and count (40 / 100 etc.) at the bottom left while loading (to tell it apart from a freeze)
+左右比較プレビュー（中央の青い境界線をドラッグして比較位置を移動）	Side-by-side comparison preview (drag the blue line in the middle to move the split)
+分離ウィンドウを画面の端・ほかの分離ウィンドウにくっつける（並べるのは Ctrl+K から）	Snap detached windows to screen edges and other detached windows (arrange them from Ctrl+K)
+Alt を長押ししている間、カーソルのまわりを 3 倍で見せる（ルーペ）	While Alt is held, show the area around the cursor at 3× (magnifier)
+「再起動」ラベルの項目を変更しました。アプリを閉じてもう一度起動すると反映されます。	You changed an item labeled "Restart". Close the app and start it again to apply it.
+マイ画質プリセット（今の画質に名前を付けて保存・JSON で共有）	My quality presets (save the current quality under a name, share as JSON)
+超解像・シャープ・フィルタ・色味・外部シェーダーの一式を保存して、ワンクリックで切り替えられます。	Save the set of upscaling, sharpening, filter, color and external shaders, and switch with one click.
+プリセットの名前（例: 2D 立ち絵くっきり）	Preset name (e.g. sharp 2D portraits)
+💾 今の画質を保存	💾 Save current quality
+📤 書き出し	📤 Export
+📥 読み込み	📥 Import
+色味・明るさ・ナイトモード（夜間プレイ／ブルーライト軽減）	Color, brightness and night mode (night play / blue light reduction)
+この PC は HDR で表示しています。ゲームが白っぽい・くすんで見えるときは下の「HDR 向けの補正」を下げてみてください（GPU 超解像が動いているときに効きます）。	This PC displays in HDR. If games look washed out or dull, try lowering "HDR correction" below (it works while GPU upscaling is running).
+HDR 補正・明るさ	HDR correction: brightness
+HDR 補正・ガンマ	HDR correction: gamma
+明るさ	Brightness
+コントラスト	Contrast
+彩度	Saturation
+暖色(ナイト)	Warmth (night)
+色味リセット	Reset color
+🎨 鮮やか（アプリ版風）	🎨 Vivid (app-like)
+表示比率・軽量フィルタ＆整数倍スケーリング（超軽量）	Aspect ratio, light filters & integer scaling (very light)
+表示比率：	Aspect ratio:
+★ 標準（縦横比維持・黒枠あり）	★ Standard (keep aspect ratio, black bars)
+引き伸ばし（黒枠なし）	Stretch (no black bars)
+フィルタ：	Filter:
+整数倍スケーリング（1x / 2x に揃える ※通常は OFF 推奨）	Integer scaling (snap to 1x / 2x; usually OFF is recommended)
+最適解像度・ウィンドウサイズ＆音声	Optimal resolution, window size & audio
+★ このゲームの最適解像度（{}×{}・{}）	★ Optimal resolution for this game ({}×{}, {})
+ゲーム起動・切替時に各ゲームの最適解像度へ自動調整する	Adjust to each game's optimal resolution automatically when launching or switching
+基準モニタ：	Base monitor:
+FHD (標準)	FHD (standard)
+小窓 50%	Small 50%
+100% (等倍)	100% (actual size)
+最大化	Maximize
+フルスクリーン (F11)	Full screen (F11)
+窓の縦横比をゲームに合わせて固定する（枠をドラッグしても黒い帯が出ない・単体表示と分離ウィンドウ）	Lock the window's aspect ratio to the game (no black bars when you drag the frame; single view and detached windows)
+🔇 ミュート中 (F4)	🔇 Muted (F4)
+🔊 音声ON (F4)	🔊 Sound ON (F4)
+音量	Volume
+全体音量はアプリの中だけで調整する（他のアプリ・WebView2 の音量に影響しない・おすすめ）	Adjust the overall volume inside the app only (does not affect other apps or WebView2 volume; recommended)
+裏に回ったら自動ミュート	Mute automatically when in the background
+選択中のゲームだけ音を鳴らす（裏のゲームは消音か、下の音量まで下げる）	Play sound only for the selected game (background games are muted or lowered to the volume below)
+常に手前に表示 (F3)	Always on top (F3)
+下部キーバーを表示	Show the key bar at the bottom
+裏のゲームの音量	Background game volume
+余白 黒	Margin black
+グリーンバック	Green screen
+ブルーバック	Blue screen
+暗い紺	Dark navy
+夜のプロファイル（いま夜の設定・ナイトモード／音量 30%／裏の FPS 15）	Night profile (night settings now: night mode / volume 30% / background FPS 15)
+夜のプロファイル（時間帯の間だけナイトモード・音量 30%・裏の FPS 15。出たら元に戻す）	Night profile (night mode, volume 30%, background FPS 15 only during the hours; restored afterwards)
+夜の始まり	Night starts
+ 時	 h
+夜の終わり	Night ends
+ウィンドウ透明度	Window opacity
+有効中は背後のアプリをそのまま操作できます（解除は Ctrl+Shift+T またはトレイ右クリック）	While enabled, you can use the apps behind it as is (turn off with Ctrl+Shift+T or right-click the tray)
+👻 クリック透過中（Ctrl+Shift+T で解除）	👻 Click-through on (Ctrl+Shift+T to turn off)
+👻 クリック透過（背後のアプリを操作）	👻 Click-through (use the app behind)
+現在のゲーム解像度・余白（{}：{}×{}）	Current game resolution and margins ({}: {}×{})
+自動検出	Auto-detect
+幅	Width
+高さ	Height
+左余白	Left margin
+上余白	Top margin
+このゲームに保存	Save for this game
+迷ったら「おすすめ（自動設定）」を押してください。項目は個別に ON/OFF できます。	If unsure, press "Recommended (auto)". Each item can be turned ON/OFF separately.
+おすすめ（自動設定）	Recommended (auto)
+超軽量（監視オフ）	Very light (no monitoring)
+省メモリ優先	Memory first
+DMM 外枠を完全非表示（display:none）＋監視タイマー停止	Hide the DMM frame completely (display:none) + stop the monitoring timer
+clip-path を外して黒枠カバー描画＋即時適用	Remove clip-path, draw a black cover + apply immediately
+外枠ページの不要な広告・計測サブ枠を隠す	Hide unneeded ads and tracking subframes on the frame page
+DMM 自社ドメイン配下の広告・計測通信も遮断する（任意・既定 OFF）	Also block ads and tracking on DMM's own domains (optional, OFF by default)
+ネットワークと音声をブラウザ本体から分離（推奨）	Separate network and audio from the browser process (recommended)
+タブごとにレンダラープロセスを分離（推奨）	Separate renderer processes per tab (recommended)
+通信監視(CDP)を切り、ネイティブ広告ブロックのみにする	Turn off network monitoring (CDP) and use only the native ad blocker
+スクリプトエラー監視（Runtime.enable）を有効にする（調査用）	Enable script error monitoring (Runtime.enable) (for investigation)
+固まり時の自動リロード：	Auto reload when frozen:
+オフ（手動 F5）	Off (manual F5)
+30 秒	30 s
+60 秒	60 s
+120 秒	120 s
+省メモリ＆マルチ起動の低負荷化	Memory saving & lighter multi-launch
+表示中のゲーム・Multi-View のタイル・録画中やリプレイ待機中のゲームには何もしません。今の状態：裏で省メモリ中 {} 本 ／ 完全一時停止中 {} 本	Does nothing to the shown game, Multi-View tiles, or games that are recording or in replay standby. Now: {} saving memory in the background / {} fully paused
+ゲーム画面を描画倍率 1.0 で描く（拡大率 125% 以上のとき RAM・VRAM を節約{}）	Render the game screen at scale 1.0 (saves RAM and VRAM at 125% scaling or more{})
+／今の拡大率 {}%	 / current scale {}%
+／今は 100% なので効果なし	 / no effect at 100% now
+裏へ回したゲームのメモリを 2 分後に Windows へ返す	Return memory of background games to Windows after 2 minutes
+裏へ回したゲームを効率モード（EcoQoS）で動かす	Run background games in efficiency mode (EcoQoS)
+上級者向け：全体管理ビューで選んでいない FPS 15 以下のタイルを効率モードにする	Advanced: put unselected Overview tiles at FPS 15 or less into efficiency mode
+予備のレンダラープロセスを常駐させない	Do not keep a spare renderer process
+JavaScript のメモリ上限（再起動）：	JavaScript memory limit (restart):
+指定しない	Not set
+1,536 MB（おすすめ）	1,536 MB (recommended)
+2 タイル以上のときのリプレイ待機 FPS：	Replay standby FPS with 2 or more tiles:
+30 fps まで（おすすめ）	Up to 30 fps (recommended)
+制限しない	No limit
+このゲーム（{}）だけの設定：	Settings for this game ({}) only:
+描画倍率 1.0：	Scale 1.0:
+共通設定に従う	Follow shared settings
+裏へ回して 30 秒たったら完全に一時停止する（裏で周回するゲームは OFF のまま）	Fully pause a game 30 s after it goes to the background (keep OFF for games that farm in the background)
+メモリリーク対策（GC・キャッシュ解放・上限監視）	Memory leak protection (GC, cache release, limit monitoring)
+計測中…	Measuring…
+RAM：{}{}	RAM: {}{}
+ ／ VRAM：{} MB	 / VRAM: {} MB
+🧹 今すぐメモリ解放（リロードなし）	🧹 Free memory now (no reload)
+🧹 解放中…	🧹 Freeing…
+定期メモリ解放：	Free memory regularly:
+5 分	5 min
+10 分（推奨）	10 min (recommended)
+15 分	15 min
+30 分	30 min
+RAM 上限しきい値：	RAM limit:
+4 GB（推奨）	4 GB (recommended)
+GPU / VRAM 優先オフロード（2D描画・動画デコードを VRAM へ任せる{}）	Offload to GPU / VRAM first (2D drawing and video decoding use VRAM{})
+裏へ回したゲームを低メモリ・休止モードにする（周回が止まる場合は OFF）	Put background games into low-memory sleep mode (turn OFF if farming stops)
+非アクティブ時も常時動作させる（重いときは OFF）	Keep running when inactive (turn OFF when heavy)
+上限超過＋メモリ解放後も下がらない場合は自動で読み直す（放置周回向け）	Reload automatically if memory stays over the limit even after freeing (for idle farming)
+ブラウザ高速化（v1.1・再起動で反映）	Browser speed-ups (v1.1, applied after restart)
+別の窓の裏に隠れてもゲームを止めない（Windows の隠蔽判定を切る）	Do not stop the game when it is hidden behind another window (turns off Windows occlusion detection)
+HTTP/3（QUIC）で画像・データを読む	Load images and data over HTTP/3 (QUIC)
+zero-copy（CPU→GPU のコピーを減らす。AMD で複数の動画が止まるときは OFF）	zero-copy (fewer CPU→GPU copies; turn OFF if several videos freeze on AMD)
+音声・動画キャッシュ（再起動）：	Audio and video cache (restart):
+1 GB（おすすめ）	1 GB (recommended)
+裏のゲームの CPU を抑える（v1.0）	Limit CPU for background games (v1.0)
+裏へ回したゲームの CPU 使用率に上限を付ける（表示に戻すとすぐ外します）	Cap the CPU usage of background games (removed as soon as the game is shown again)
+CPU 上限	CPU limit
+消音中のゲームは音声エンジンも止める（録画中のゲームは止めません）	Also stop the audio engine of muted games (games that are recording are not stopped)
+DNS over HTTPS（名前の問い合わせの暗号化）	DNS over HTTPS (encrypted name lookups)
+ゲームの画面（WebView2）は Windows の DNS の設定に従います。暗号化するときは Windows の「設定 → ネットワークとインターネット → (Wi-Fi / イーサネット) → DNS サーバーの割り当て」で「暗号化済みのみ (DNS over HTTPS)」を選んでください。アプリ側の指定は WebView2 が使わないため置いていません。	The game screen (WebView2) follows Windows DNS settings. To encrypt, choose "Encrypted only (DNS over HTTPS)" in Windows "Settings → Network & internet → (Wi-Fi / Ethernet) → DNS server assignment". There is no app setting because WebView2 does not use it.
+キャッシュ読み書きの引っかかり対策：Defender 除外（管理者 PowerShell）	Fix hitches in cache reads/writes: Defender exclusion (admin PowerShell)
+Defender 除外コマンドをコピー	Copy the Defender exclusion command
+ゲームが固まったときに自動で気づいて戻すための設定です。	Settings that notice when a game freezes and bring it back automatically.
+読み込みの進捗ゲージ（フリーズ見分け）	Loading progress gauge (to spot freezes)
+データの読み込み中に「40 / 100」のようなゲージと件数・停滞警告を画面左下に表示する	While data loads, show a gauge like "40 / 100", the count and a stall warning at the bottom left
+※ 現在「通信監視(CDP)を切る」が ON のため、読み込み進捗の件数は計測されません。	* "Turn off network monitoring (CDP)" is ON, so loading progress counts are not measured.
+描画プロセスが落ちたとき	When the renderer process crashes
+GPU・描画プロセスが落ちたら自動で読み直す（うまくいかなければ描画方式を切り替え）	Reload automatically when the GPU or renderer process crashes (switch the rendering method if that fails)
+画面が止まったまま（描画の固まり）	Screen stays frozen (rendering stuck)
+操作したのに画面も通信も動かないときに知らせる	Notify when neither the screen nor the network moves after you interact
+止まったとみなす時間	Time before it counts as stopped
+ 秒	 s
+知らせるだけでなく自動で読み直す（録画中は読み直しません）	Reload automatically instead of only notifying (not while recording)
+画面の復帰・定期的な読み直し	Screen recovery & periodic reload
+モニターの電源が戻った・ロック解除したら、ゲーム画面を描き直させる（黒画面対策）	Redraw the game screen when the monitor turns back on or the PC is unlocked (prevents black screens)
+予防の読み直し：	Preventive reload:
+しない	Off
+3 時間ごと	Every 3 hours
+4 時間ごと	Every 4 hours
+6 時間ごと	Every 6 hours
+放置している時間がこれ以上のときだけ：	Only when idle for at least:
+10 分	10 min
+20 分	20 min
+このゲーム（{}）の描画方式	Rendering method for this game ({})
+● 録画中 ({}:{}{} ・ {} {}fps)	● Recording ({}:{}{} ・ {} {}fps)
+ 無制限	 unlimited
+↺ リプレイ待機中 (蓄積 {}秒 / RAM {} MB)	↺ Replay standby (buffered {} s / RAM {} MB)
+待機オフ	Standby off
+状態：{}	State: {}
+■ 録画停止＆保存 (Shift+F10)	■ Stop & save recording (Shift+F10)
+● 動画録画開始 (Shift+F10)	● Start video recording (Shift+F10)
+↺ リプレイ待機 OFF	↺ Replay standby OFF
+↺ リプレイ待機 ON (Ctrl+Shift+F10)	↺ Replay standby ON (Ctrl+Shift+F10)
+💾 今すぐリプレイ保存 (Alt+F10)	💾 Save replay now (Alt+F10)
+■ 全画面録画を停止して保存	■ Stop and save full recording
+🎬 全画面録画（窓の中身をまるごと・全体管理ビューなら全タイルごと）	🎬 Full recording (the whole window; all tiles in the Overview)
+ゲームごとに録るときは、全体管理ビューのタイルの「● 録画」を押します。録画中でも別のタイルの「● 録画」で、ゲームごとの録画を同時に何本でも足せます（ゲームごとに別ファイル）。	To record each game separately, press "● Rec" on the Overview tile. Even while recording, "● Rec" on another tile adds more per-game recordings at the same time (a separate file per game).
+通常録画時間（MP4 音声付き）・リプレイバッファ	Recording length (MP4 with audio) & replay buffer
+15秒	15 s
+30秒	30 s
+45秒	45 s
+60秒	60 s
+録画時間：	Recording length:
+カスタム時間（61〜3600 秒）：	Custom length (61–3600 s):
+リプレイ（直前 N 秒）：	Replay (last N s):
+リプレイカスタム（10〜300 秒）：	Custom replay (10–300 s):
+RAM 上限ガード	RAM limit guard
+ゲーム起動時にリプレイバッファを自動開始する	Start the replay buffer automatically when a game launches
+ボスキー（Ctrl+Shift+B）時に RAM 上のバッファも即時クリアする	Also clear the buffer in RAM immediately on the boss key (Ctrl+Shift+B)
+フレームレート (FPS 30〜60)・動画コーデック (AV1 / H.264)	Frame rate (FPS 30–60) & video codec (AV1 / H.264)
+録画 FPS	Recording FPS
+録画／リプレイ中はゲーム側 FPS 上限を一時的に録画 FPS 以上へ自動引き上げ	While recording or in replay standby, raise the game's FPS limit to at least the recording FPS automatically
+動画コーデック：	Video codec:
+自動（AV1優先→H.264）	Auto (AV1 first → H.264)
+AV1（高圧縮）	AV1 (high compression)
+H.264（最高互換）	H.264 (best compatibility)
+🔍 エンコーダーを再検出	🔍 Detect encoders again
+HW AV1可 ({})	HW AV1 available ({})
+HW AV1非対応	HW AV1 not supported
+HW H.264可 ({})	HW H.264 available ({})
+ffmpeg検出 ({})	ffmpeg found ({})
+ffmpeg未導入	ffmpeg not installed
+AV1 エンコーダー未検出／初期化失敗時は H.264 へ安全に自動切替する	Fall back safely to H.264 when no AV1 encoder is found or it fails to start
+外部 ffmpeg.exe：	External ffmpeg.exe:
+空欄で自動検出	Auto-detect when empty
+ffmpeg.exe を選ぶ…	Choose ffmpeg.exe…
+画質・音声・保存先	Quality, audio & save location
+画質プリセット：	Quality preset:
+軽量	Light
+高画質	High quality
+カスタム Mbps	Custom Mbps
+カスタム映像ビットレート（kbps）：	Custom video bitrate (kbps):
+音声を録音する（WASAPI 対象プロセスループバック 48kHz AAC）	Record audio (WASAPI per-process loopback, 48kHz AAC)
+GPU 超解像 ON 時は超解像後の映像を録画する	Record the upscaled video when GPU upscaling is ON
+保存先：	Save to:
+保存先を変更…	Change location…
+録画を開く	Open recordings
+リプレイを開く	Open replays
+空き容量がこれ未満で自動停止（MB）：	Stop automatically when free space is below (MB):
+📋 サイドパネル・コマンドパレット・通知（v1.3.0）	📋 Side panel, command palette & notifications (v1.3.0)
+サイドパネル：タイマー（残り時間順）・スタミナ全回復・デイリー／ウィークリー・周回とメモ（CSV）・通信の遅れ。Ctrl+K で名前から何でも実行、Ctrl+Shift+L で周回 ＋1。	Side panel: timers (by time left), stamina full, dailies / weeklies, runs and memos (CSV), network delays. Ctrl+K runs anything by name, Ctrl+Shift+L adds +1 run.
+サイドパネルを閉じる	Close side panel
+📋 サイドパネルを開く	📋 Open side panel
+録画・リプレイ待機中は通知（トースト・通知音・窓の点滅）を出さない	Do not notify (toasts, sounds, window flashing) while recording or in replay standby
+通知のおやすみ（すべての通知を止める）	Do not disturb (stop all notifications)
+タイマーが終わる 1 分前にも知らせる	Also notify 1 minute before a timer ends
+☁ 同期フォルダへ設定とメモを写す（OneDrive・Google ドライブなど）	☁ Copy settings and memos to a sync folder (OneDrive, Google Drive, etc.)
+今の同期フォルダ：{}	Current sync folder: {}
+写すのは設定・ゲーム一覧・タイマー・ワークスペース・デイリー／周回の記録だけです。ログイン情報（cookies.dpapi）とログは写しません。変わったものを 1 分ごとに「PlayCockpit-backup」フォルダへ写します。	Only settings, the game list, timers, workspaces and daily/run records are copied. Login information (cookies.dpapi) and logs are not. Changes are copied to the "PlayCockpit-backup" folder every minute.
+📂 フォルダを選ぶ	📂 Choose folder
+今すぐ写す	Copy now
+⏰ タイマー＆自動メンテリロード（遠征・スタミナ・04:05更新対応）	⏰ Timers & automatic maintenance reload (expeditions, stamina, 04:05 reset)
+ラベル（例: 遠征帰還 / メンテ更新）	Label (e.g. expedition return / maintenance)
++15分	+15 min
++30分	+30 min
++1時間	+1 h
++3時間	+3 h
+指定なし（通知だけ）	None (notify only)
+対象：	Target:
+発火したら：	When it fires:
+通知のみ	Notify only
+対象ゲームを再読込	Reload the target game
+起動中すべて再読込	Reload all running games
+発火時に前面表示	Bring to front when it fires
+任意分数：	Minutes:
+セット	Set
+毎日時刻：	Daily at:
+毎日追加	Add daily
+🔄 毎日04:05全再読込	🔄 Reload all daily at 04:05
+毎日定期リロード	Daily reload
+登録中のタイマーはありません（遠征・スタミナ・日課更新・メンテ明け再読込に便利です）	No timers (handy for expeditions, stamina, daily resets and reloading after maintenance)
+毎日 {}:{}	Daily {}:{}
+あと {}	{} left
+完了	Done
+ 🔄対象再読込	 🔄 reload target
+ 🔄全再読込	 🔄 reload all
+{}（{}）{}{}{}	{} ({}){}{}{}
+ 前面化	 to front
+👥 マルチアカウント / プロファイル切替（複垢同時起動対応）	👥 Multi-account / profile switching (run multiple accounts at once)
+現在：{}（ログイン Cookie・キャッシュ完全分離で複数ウィンドウ同時起動可能）	Current: {} (login cookies and caches are fully separated, so several windows can run at once)
+標準プロファイル	Default profile
+プロファイル「{}」	Profile "{}"
+標準 (起動中)	Default (running)
+標準を別窓起動	Open default in a new window
+{} (起動中)	{} (running)
+{} を起動	Launch {}
+新規プロファイル名（半角英数・_- 例: sub1）	New profile name (letters, digits, _- e.g. sub1)
+＋ 新規プロファイルを起動	+ Launch new profile
+Discord ステータス表示（Rich Presence）	Discord status (Rich Presence)
+プレイ中のゲーム名を Discord へ表示する	Show the game you are playing on Discord
+Discord App ID：	Discord App ID:
+Developer Portal の数値ID	Numeric ID from the Developer Portal
+起動方法・録画(GIF)・トレイ・スクショ＆ホットキー設定	Launching, recording (GIF), tray, screenshots & hotkeys
+ゲーム起動時に別枠（別ウィンドウ）で開く（ランチャーはそのまま維持）	Open games in a separate window (the launcher stays)
+最小化したらタスクトレイに隠す（ボスキー: Ctrl+Shift+B で即全消音+収納）	Hide to the tray when minimized (boss key: Ctrl+Shift+B mutes everything and hides instantly)
+いつもタスクトレイにアイコンを出す（左クリックで音量ミキサー・ダブルクリックで窓を表示）	Always show the tray icon (left-click for the volume mixer, double-click to show the window)
+F10 スクショをクリップボードにも自動コピー	Also copy F10 screenshots to the clipboard automatically
+スクショをゲーム別・月別のフォルダに分ける（shots\\ゲームID\\年-月）	Sort screenshots into folders by game and month (shots\\gameID\\year-month)
+GPU 超解像 ON 時は超解像後の高画質画面を F10 で撮影する	Take the upscaled high-quality screen with F10 when GPU upscaling is ON
+無効化する F キー（チェックしたキーはゲーム側へそのまま通します）	F keys to disable (checked keys are passed to the game as is)
+⏹ GIF録画を停止 ({}f)	⏹ Stop GIF recording ({}f)
+⏺ GIFクリップ録画開始 (Ctrl+F10)	⏺ Start GIF clip recording (Ctrl+F10)
+クリップフォルダ	Clip folder
+スクショフォルダ	Screenshot folder
+ログフォルダ	Log folder
+トレイに隠す	Hide to tray
+🩺 診断レポートを作る	🩺 Create a diagnostic report
+版・画面の状態・超解像の状態・設定・直近のログを 1 つのテキストにまとめ、ログフォルダに保存してクリップボードにも写します。ログイン情報（Cookie など）は入れず、ユーザー名のフォルダは %USERPROFILE% に置き換えます。	Combines the version, screen state, upscaling state, settings and recent logs into one text, saves it in the log folder and copies it to the clipboard. Login information (cookies etc.) is not included, and folders with your user name are replaced with %USERPROFILE%.
+⚠️ 描画プロセス異常からの自動復旧：{} 回（最新：{}）	⚠️ Automatic recoveries from renderer process errors: {} (latest: {})
+設定バックアップ・DMM ログイン保持・キャッシュ・更新	Settings backup, DMM login, cache & updates
+DMM / FANZA ログイン：{}	DMM / FANZA login: {}
+保存済み（DPAPI暗号化・プロファイル別）	Saved (DPAPI encrypted, per profile)
+未保存	Not saved
+保存済みログインを消去	Clear saved login
+📤 設定・ゲーム一覧をJSON保存	📤 Save settings and game list as JSON
+📥 JSONから復元	📥 Restore from JSON
+ログインの消去	Clear login
+保存済みの DMM / FANZA ログインを消去しますか？	Clear the saved DMM / FANZA login?
+直近 {} 回の画面遷移：平均 {} 秒 / キャッシュ率 {}%	Last {} page transitions: average {} s / cache rate {}%
+本日の画面遷移ログはまだありません	No page transition log today yet
+ディスクキャッシュ：{} ／ {}	Disk cache: {} / {}
+ゲームデータ（IndexedDB / WebStorage）：{}（DMM のゲームは数 GB まで膨らむことがあります）	Game data (IndexedDB / WebStorage): {} (DMM games can grow to several GB)
+次回起動時にゲームデータキャッシュを消します（ログイン保持）。	Game data caches will be cleared at next launch (login kept).
+🧹 ゲームデータキャッシュ掃除（ログイン維持）	🧹 Clean game data caches (keep login)
+🌐 DNS キャッシュクリア	🌐 Clear DNS cache
+⚙ Windows のネットワーク設定	⚙ Windows network settings
+ゲームデータキャッシュの掃除	Clean game data caches
+次回起動時に IndexedDB / WebStorage / Cache を消します。ログインはそのままですが、ゲームの画面設定や一時データは最初の状態に戻り、素材を読み直すため初回は少し時間がかかります。よろしいですか？	IndexedDB / WebStorage / Cache will be cleared at next launch. Your login stays, but games' screen settings and temporary data go back to the initial state, and the first load takes a little longer to download assets again. Continue?
+DNS over HTTPS（DoH）は、ゲーム画面（WebView2）が Windows の DNS 設定に従うため、アプリからは選べません。Windows の「ネットワークとインターネット → DNS サーバーの割り当て」で設定してください。通信の相手ごとの遅れはサイドパネル（📋 パネル →「通信」）で見られます。	DNS over HTTPS (DoH) cannot be chosen in the app, because the game screen (WebView2) follows Windows DNS settings. Set it in Windows "Network & internet → DNS server assignment". Delays per server can be seen in the side panel (📋 Panel → "Network").
+次回起動時にキャッシュを削除します（ログイン保持）。	The cache will be deleted at next launch (login kept).
+play.games.dmm.* の SW・外枠キャッシュだけを即時消去（ゲーム資産2GBとログインCookieは保持）	Clear only the SW and frame caches of play.games.dmm.* now (2 GB of game assets and login cookies are kept)
+🧹 DMM外枠キャッシュのみ即消去	🧹 Clear only the DMM frame cache now
+次回起動時にキャッシュを削除	Delete the cache at next launch
+🔄 最新バージョンを確認	🔄 Check for the latest version
+起動時に更新確認	Check for updates at launch
+✨ 新バージョン {} が公開されています！	✨ A new version {} is available!
+🌐 GitHub Releases ページを開く	🌐 Open the GitHub Releases page
+※ セキュリティのため自動入れ替えは行いません。Releases ページから手動ダウンロードし、公開 SHA-256 ハッシュを照合してご利用ください。	* For security, the app does not replace itself automatically. Download it manually from the Releases page and verify the published SHA-256 hash.
+ライセンス・サードパーティ帰属	Licenses & third-party attribution
+ブラゲランチャー: MIT License (Copyright (c) 2026 hhurt21)\n内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。	BrowserGame Launcher: MIT License (Copyright (c) 2026 hhurt21)\nBuilt-in AI upscaling shader (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\nDownloaded shaders (optional): Magpie ports (GPL-3.0 / LGPL-3.0), ArtCNN model (CC BY-NC 4.0, non-commercial only)\nSee THIRD_PARTY_LICENSES.md in the repository for details.
+起動時に前回のゲーム・配置・音量を自動で再開する（ワンクリック再開もランチャーに表示）	Resume the last games, layout and volume automatically at launch (a one-click resume is also shown in the launcher)
+Multi-View の分離ウィンドウ（タブ）	Multi-View detached windows (tabs)
+タイルの見出しを窓の外へドラッグするか「⬈ 分離」で、読み直しなしに別ウィンドウへ移せます。別の分離ウィンドウの上で離すとタブとして合体、戻すときはキーバーの「↙ マルチへ戻す」（全部は Ctrl+Shift+M）。今の分離ウィンドウ：{} 窓	Drag a tile header outside the window or press "⬈ Detach" to move it into a separate window without reloading. Drop it on another detached window to merge as a tab; to return it, use "↙ Back to multi" on the key bar (Ctrl+Shift+M for all). Detached windows now: {}
+ドラッグ＆ドロップで分離できるようにする	Allow detaching by drag and drop
+ゲームごとに分離ウィンドウの位置と大きさを覚える	Remember the position and size of the detached window per game
+タブが 1 つのときもタブ（ゲームのチップ）を表示する	Show tabs (game chips) even when there is only one tab
+分離したゲームを音量ミキサーで別の行に出す（分離したときに 1 回読み直し・メモリ約 +0.5 GB）	Show detached games as separate rows in the volume mixer (reloads once when detached, about +0.5 GB memory)
+分離ウィンドウの「×」：	"×" on a detached window:
+全体管理ビューへ戻す（おすすめ）	Return to the Overview (recommended)
+ゲームを終了する	Quit the game
+分離ウィンドウのゲームをすべて全体管理ビューへ戻す（Ctrl+Shift+M）	Return all games in detached windows to the Overview (Ctrl+Shift+M)
+パフォーマンス表示・放置省電力・夜間の読み直し	Performance display, idle power saving & night reload
+全体管理ビューにゲームごとの実メモリと状態、合計 RAM / VRAM を表示する	Show real memory and state per game, and total RAM / VRAM in the Overview
+放置したら省電力にする（触るとすぐ戻ります。録画中・音が鳴っているゲームは除く）{}	Save power when idle (returns as soon as you touch it; excludes games that are recording or playing sound){}
+ — いま省電力中	 — saving power now
+放置とみなす時間：	Idle after:
+3 分	3 min
+5 分（おすすめ）	5 min (recommended)
+放置中の FPS 上限：	FPS limit while idle:
+放置中は効率モード（EcoQoS）も使う	Also use efficiency mode (EcoQoS) while idle
+ほかのアプリ（PC ゲーム・動画など）が全画面で前面にいる間は、省電力にして超解像も止める（録画中は除く）{}	While another app (PC game, video, etc.) is full screen in front, save power and stop upscaling (except while recording){}
+ — いま譲っています	 — yielding now
+そのときゲームの音も消す（戻ると鳴ります）	Also mute the game at that time (sound returns when you come back)
+Windows を画面ロックしたら、すぐに消音と省電力にする（ロックを解くと戻ります・録画中は除く）	Mute and save power right away when Windows is locked (restored when unlocked; except while recording)
+PC 版ゲームの窓が前面の間は、ブラウザ版のゲームを省電力と消音にする（録画中は除く）	While a PC game window is in front, put browser games into power saving and mute (except while recording)
+ノート PC がバッテリーで動いている間は、ゲームの FPS を 30 までにする（電源につなぐと戻ります）	While a laptop runs on battery, cap game FPS at 30 (restored when plugged in)
+週のまとめ・開き忘れの知らせ	Weekly summary & forgotten-game reminder
+月曜に、先週のプレイ時間（合計・上位 3 本・前の週との差）を知らせる	On Monday, show last week's play time (total, top 3, difference from the previous week)
+タグに「毎日」か「日課」を付けたゲームを、決めた時刻までに開いていなければ知らせる（1 日 1 回）	Notify if games tagged "毎日" or "日課" have not been opened by the set time (once a day)
+知らせる時刻（例 21:00）：	Notify at (e.g. 21:00):
+休憩の知らせ：	Break reminder:
+30 分ごと	Every 30 min
+1 時間ごと	Every hour
+1 時間半ごと	Every 1.5 hours
+2 時間ごと	Every 2 hours
+休憩の知らせは、ゲームを続けて開いている時間で数えます（5 分以上閉じていたら数え直し）。タグはゲームの編集（タグ・メモ）で付けられます。PC 版ゲームのタグも見ます。知らせ方は「種別ごとの配信設定」の「タイマー・予定」に従います。	The break reminder counts the time games stay open in a row (resets after being closed for 5 minutes or more). Tags are set when editing a game (tags & memo). Tags of PC games are checked too. How you are notified follows "Timers and schedules" in the per-type delivery settings.
+放置中だけ、決めた時刻（または RAM 上限超え）にゲームを順に読み直してメモリを戻す	Only while idle, reload games one by one at a set time (or when over the RAM limit) to free memory
+時刻（例 04:00）：	Time (e.g. 04:00):
+操作がない時間：	No input for:
+5 分以上	5 min or more
+10 分以上（おすすめ）	10 min or more (recommended)
+15 分以上	15 min or more
+30 分以上	30 min or more
+4 本同時の負荷を測る：play-cockpit.exe --benchmark=60（logs に CSV を保存して自動で閉じます）	Measure the load of 4 games at once: play-cockpit.exe --benchmark=60 (saves a CSV in logs and closes automatically)
+録画・スクショのプライバシーマスク	Privacy masks for recordings and screenshots
+名前・ID・石の数などの範囲を選ぶと、スクショ・GIF・動画にだけモザイクを掛けます（プレイ画面には出しません）。	Select areas such as names, IDs or gem counts to add a mosaic only in screenshots, GIFs and videos (not on the play screen).
+＋ このゲームで隠す範囲を選ぶ（ゲーム画面をドラッグ）	+ Select an area to hide in this game (drag on the game screen)
+ゲーム画面を表示しているときに追加できます。	Can be added while the game screen is shown.
+🙈 {}（左 {}% / 上 {}% / 幅 {}% / 高さ {}%）	🙈 {} (left {}% / top {}% / width {}% / height {}%)
+ほかのゲームのマスク：{} 個	Masks in other games: {}
+文字の読み取り（Windows 標準 OCR）	Text recognition (Windows built-in OCR)
+📝 画面の文字を読み取ってクリップボードへ（範囲をドラッグ）	📝 Read text on the screen into the clipboard (drag an area)
+使える言語：{}	Available languages: {}
+なし（Windows の設定 → 時刻と言語 → 言語 で日本語の「光学式文字認識」を追加）	None (add Japanese "Optical character recognition" in Windows Settings → Time & language → Language)
+・	
+画面・音の変化アラート	Screen & sound change alerts
+周回完了の表示・エラー画面・ボス出現などを、画面の色の変化や「無音 → 音が鳴った」で知らせます（Windows の通知と、設定すれば Discord）。「見本と同じ見た目」は、選んだ範囲の今の見た目を覚えて、いったん変わってからまた同じ見た目になったときに知らせます（例：周回が終わって「OK」ボタンが出た）。	Notifies you of run-complete displays, error screens, boss appearances and more by screen color changes or "silence → sound" (Windows notifications, and Discord if set). "Same look as the sample" remembers the current look of the selected area and notifies when it changes and then looks the same again (e.g. the "OK" button appears after a run).
+＋ 画面の変化を見張る範囲を選ぶ	+ Select an area to watch for changes
+＋ 見本と同じ見た目になったら知らせる（範囲を選ぶ）	+ Notify when it looks like the sample (select an area)
+＋ このゲームで音が鳴ったら知らせる	+ Notify when this game plays a sound
+＋ どのゲームでも音が鳴ったら知らせる	+ Notify when any game plays a sound
+まだありません。	None yet.
+{} ・ {}{}{}	
+🎨 画面の変化	🎨 Screen change
+🖼 見本と同じ見た目	🖼 Same look as sample
+🔊 音が鳴ったら	🔊 When a sound plays
+ ・ {}	
+（停止中）	(stopped)
+止める	Stop
+使う	Use
+Discord Webhook（任意）：	Discord webhook (optional):
+リプレイ待機中にアラートが出たら、その瞬間の直前を自動で保存する	When an alert fires in replay standby, save the moments just before it automatically
+音量差の自動補正（オートノーマライザー）	Automatic loudness matching (auto normalizer)
+ゲームごとの音の大きさを測り、うるさいゲームだけ少しずつ下げる（上げはしません）	Measures how loud each game is and gradually lowers only the loud ones (never raises)
+メディア自動整理（容量・日数ローテーション・お気に入り保護）	Automatic media cleanup (size and age rotation, favorites protected)
+スクショ・録画・リプレイ・失敗ダンプの上限を超えたら古い順に自動整理（★保護は除外）	When screenshots, recordings, replays and failure dumps exceed the limits, the oldest are removed automatically (★ protected files excluded)
+合計容量上限：	Total size limit:
+保持日数上限：	Keep for at most:
+7日	7 days
+14日	14 days
+30日	30 days
+90日	90 days
+現在の保存メディア合計：{} MB（ランチャー「ギャラリー」で ★ 保護 を付けたファイルは削除されません）	Total saved media now: {} MB (files marked ★ Protect in the launcher "Gallery" are never deleted)
+🧹 今すぐ整理	🧹 Clean up now
+通知音（.wav 差し替え）・種別ごとの配信設定	Notification sound (.wav replacement) & per-type delivery
+標準チャイム（設定なし）	Standard chime (not set)
+通知サウンド：{}	Notification sound: {}
+📁 WAV を選択	📁 Choose WAV
+標準に戻す	Back to standard
+▶ テスト再生	▶ Test play
+音	Sound
+画面	Screen
+夜Hookのみ	Night hook only
+コントローラー・キーの割り当て（ゲームごと）	Controller & key mapping (per game)
+キーやコントローラーのボタンに「決まった場所を押す」「範囲のどこかをランダムに押す」「アプリの操作（F1〜F12）」を割り当てます。スティックでカーソルも動かせます。	Assign "click a fixed spot", "click a random spot in an area" or "app action (F1–F12)" to keys and controller buttons. The stick can also move the cursor.
+割り当て画面を開く（いま表示中のゲームの上に出ます）	Open the mapping screen (shown over the current game)
+📤 書き出す	📤 Export
+📥 読み込む	📥 Import
+書き出したファイルは別の PC や別のアプリ（GameDeck／ブラゲランチャー／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。	Exported files can be imported on another PC or in another app (GameDeck / BrowserGame Launcher / Aigis Player). Importing replaces only the mappings of the games in the file.
+ホットキー設定（変更・衝突検知・無効化）	Hotkeys (change, conflict detection, disable)
+⌨ 「{}」に割り当てるキーを押してください（Esc でキャンセル）	⌨ Press the key to assign to "{}" (Esc to cancel)
+[全体]	[Global]
+[前面]	[Front]
+ ⚠衝突	 ⚠conflict
+待機	Waiting
+変更	Change
+戻す	Reset
+↺ ホットキーをすべて初期値に戻す	↺ Reset all hotkeys to defaults
+適用	Apply
+保存	Save
+裏へ回したら画面を 320×180 に縮めて GPU を休ませる（全体管理ビュー中はしません）	Shrink the screen to 320×180 in the background to rest the GPU (not in the Overview)
+このゲームだけ GPU プロセスを分ける（ほかのゲームの固まりを巻き込まない・メモリは少し増えます）	Give this game its own GPU process (a freeze in other games does not drag it down; uses a bit more memory)
+音量ミキサーにこのゲームだけ別の行で出す（GPU プロセスも分かれます・メモリ約 +0.5 GB）	Show only this game as a separate row in the volume mixer (also separates the GPU process; about +0.5 GB memory)
+描画方式（ANGLE）：	Rendering method (ANGLE):
+既定	Default
+D3D11（動画重ねなし）	D3D11 (no video overlay)
+WARP（CPU）	WARP (CPU)
+既定以外の描画方式は、このゲーム専用の GPU プロセスで次の起動から使います。	Non-default rendering methods are used from the next launch in this game's own GPU process.
+描画の細かさ：	Rendering detail:
+OS の倍率（既定）	OS scaling (default)
+省メモリ 1.0x	Memory saving 1.0x
+SSAA 1.5x（くっきり）	SSAA 1.5x (sharp)
+SSAA 2x（最高・重い）	SSAA 2x (best, heavy)
+SSAA は Unity WebGL・3D・Live2D のゲームを内部で高い解像度で描いてジャギーを減らします。全体管理ビューで 2 本以上並べたときと、VRAM が 80% を超えたときは自動で通常に戻します。	SSAA renders Unity WebGL, 3D and Live2D games at a higher internal resolution to reduce jaggies. It returns to normal automatically when 2 or more games are tiled in the Overview or VRAM goes over 80%.
+「{}」の検索結果（{} 件）	Results for "{}" ({})
+見つかりませんでした。別の言葉でも試してください（例：「録画」「通知」「音量」「メモリ」）。	Nothing found. Try other words (e.g. "録画" recording, "通知" notification, "音量" volume, "メモリ" memory).
+{} ＞ {}	{} > {}
+ブラゲランチャー 設定（F9 で閉じる）	BrowserGame Launcher settings (F9 to close)
+設定を探す（例：録画・通知・音量）	Search settings (e.g. 録画・通知・音量)
+⚙ {} の個別設定	⚙ Settings for {}
+🌐 登録 URL: {}	🌐 Registered URL: {}
+表示名・アイコン（高画質対応・タイトル取得）	Display name & icon (high-res, fetch title)
+表示名	Display name
+🔄 タイトル・アイコン取得	🔄 Fetch title & icon
+📁 画像ファイル	📁 Image file
+初期に戻す	Reset
+アイコン画像 URL（空欄で公式アイコン自動取得）	Icon image URL (official icon fetched automatically if empty)
+解像度・余白設定（このゲーム専用）	Resolution & margins (this game only)
+960×640 (アイギス)	
+1200×720 (艦これ)	
+幅 (0=自動)	Width (0 = auto)
+高さ (0=自動)	Height (0 = auto)
+16:9（全画面で黒枠なし）	16:9 (no black bars in full screen)
+縦横比維持	Keep aspect ratio
+{}（全画面は歪み防止のため左右黒枠）	{} (black bars on the sides in full screen to avoid distortion)
+★ 最適表示（{}）：{}×{} ／ {}	★ Optimal view ({}): {}×{} / {}
+画質設定（このゲーム専用に上書き可能）	Quality settings (can be overridden for this game)
+全ゲーム共通設定を使う（既定）	Use the settings shared by all games (default)
+★ このゲーム専用の画質設定を使う	★ Use quality settings for this game only
+GPU 超解像：	GPU upscaling:
+★AI超解像 (CNN x2)	★AI upscaling (CNN ×2)
+シャープ強度	Sharpness
+軽量フィルタ：	Light filter:
+整数倍スケーリング（1x / 2x に揃える）	Integer scaling (snap to 1x / 2x)
+タグ・メモ・個別動作＆ショートカット	Tags, memo, per-game behavior & shortcut
+タグ（例: 日課, イベント, 放置）	Tags (e.g. 日課, event, idle)
+メモ（例: 毎日4時に遠征回収）	Memo (e.g. collect expeditions at 4:00 every day)
+Wiki の検索 URL（{} が読み取った文字になります。例: https://wikiwiki.jp/○○/?cmd=search&word={}）	Wiki search URL ({} becomes the recognized text. e.g. https://wikiwiki.jp/○○/?cmd=search&word={})
+個別FPS上限：	Own FPS limit:
+非アクティブ動作：	When inactive:
+⚡ 常時動作 ON	⚡ Always on ON
+💤 省負荷 OFF	💤 Power saving OFF
+起動時はデフォルトでミュート（消音）にする	Start muted by default
+🔗 デスクトップにショートカット作成	🔗 Create desktop shortcut
+📤 推奨設定パックを書き出す	📤 Export recommended settings pack
+📥 パックを読み込む	📥 Import pack
+固まり対策・描画方式（v1.0）	Freeze protection & rendering method (v1.0)
+💾 この設定を保存	💾 Save these settings
+週のまとめ	Weekly summary
+ぜったいに無い言葉xyz	
+1時間02分	
+1分05秒	
+🌐 自動（Windows に合わせる）	🌐 Auto (match Windows)
+日本語	日本語
+#@ native_ui/side_panel.rs
+日	Sun
+月	Mon
+火	Tue
+水	Wed
+木	Thu
+金	Fri
+土	Sat
+明日 	Tomorrow
+動いているタイマーはありません	No timers running
+あと {}（{}）	{} left ({})
+名前（例: 遠征）	Name (e.g. expedition)
+分	min
+追加	Add
+15分	15 min
+30分	30 min
+1時間	1 h
+3時間	3 h
+終わる 1 分前にも知らせる	Also notify 1 minute before it ends
+イベントの終わり・メンテの時刻を入れておくと、近い順に並べて 24 時間前・1 時間前・その時刻に知らせます。	Enter event end and maintenance times; they are sorted by nearest and you are notified 24 hours before, 1 hour before and at the time.
+{}：{}	{}: {}
+{}　{}：{}	{}　{}: {}
+終わりました	Ended
+あと {}日{}時間（{}）	{} d {} h left ({})
+名前（例: 冬イベント）	Name (e.g. winter event)
+日時（例: 12/10 15:00）	Date and time (e.g. 12/10 15:00)
+表示中のゲームに紐づけます。年を省くと今年（過ぎていれば来年）、時刻を省くと 23:59 です。	Linked to the shown game. Without a year it means this year (next year if passed); without a time it means 23:59.
+ゲームを表示すると使えます	Available when a game is shown
+満タン（{} / {}）	Full ({} / {})
+今 {} / {}　全回復 {}（あと {}）	Now {} / {}　full at {} ({} left)
+⏰ 全回復をタイマーにする	⏰ Make a timer for full recovery
+今の値	Current
+上限	Max
+1 回復の分	Min per point
+この値で計算して覚える	Calculate and remember
+今の値を入れ直すたびに計算し直します。1 回復の分は「3」や「2:30」（2 分 30 秒）のように入れます。	Recalculated each time you enter the current value. Enter the minutes per point like "3" or "2:30" (2 min 30 s).
+今日のデイリー	Today's dailies
+今週のウィークリー	This week's weeklies
+{}（{} / {}）	{} ({} / {})
+［{}］{}	[{}] {}
+やることを足すと、リセット時刻に自動でチェックが外れます。	Add tasks and they are unchecked automatically at the reset time.
+🚶 デイリー巡回：ON（ゲーム用のやることが全部済んだら次のゲームへ）	🚶 Daily rounds: ON (moves to the next game when all its tasks are done)
+🚶 デイリー巡回：OFF	🚶 Daily rounds: OFF
+やること（例: 曜日クエスト）	Task (e.g. weekday quest)
+デイリー	Daily
+ウィークリー	Weekly
+0時更新	Resets at 0:00
+4時更新	Resets at 4:00
+5時更新	Resets at 5:00
+「{}」のやることにする（巡回に使う）	Make it a task for "{}" (used for rounds)
+{} 周	{} runs
+今日 {} 周	Today {} runs
+＋1 周	+1 run
+0 に戻す	Reset to 0
+Ctrl+Shift+L でも ＋1 できます（表示中のゲーム）。	Ctrl+Shift+L also adds +1 (for the shown game).
+ドロップメモ（例: SR 1 枚）	Drop memo (e.g. 1 SR)
+記録	Log
+📊 集計を閉じる	📊 Close summary
+📊 集計を見る	📊 Show summary
+🏆 戦果カード	🏆 Results card
+📂 CSV のフォルダ	📂 CSV folder
+まだ周回の記録がありません。	No run records yet.
+合計 {} 周・今日 {} 周　1 周 {}分{}秒・1 時間に約 {} 周	Total {} runs, today {} runs　{} min {} s per run, about {} runs per hour
+合計 {} 周・今日 {} 周（続けて回ると 1 周の時間が出ます）	Total {} runs, today {} runs (run continuously to see the time per run)
+ドロップ（メモの回数 ÷ 周回）	Drops (memo count ÷ runs)
+{}　{} 回・{}%{}	{}　{} times, {}%{}
+・1 時間に約 {} 個	, about {} per hour
+直近 7 日の周回	Runs in the last 7 days
+PC の処理が詰まっています（CPU）	The PC is overloaded (CPU)
+サーバーか回線が遅れています	The server or connection is slow
+まだ通信がありません	No network traffic yet
+問題なし	No problems
+このアプリの CPU {}%（PC 全体に対して）	This app's CPU {}% (of the whole PC)
+相手先	Host
+件数	Count
+平均	Average
+最大	Max
+{}（失敗 {}）	{} (failed {})
+ゲームの通信だけを、最大 10 分ぶん数えます（中身は読みません）。F9「軽量化・遷移」で通信の見張りを切っていると数えません。	Counts only the game's traffic, for up to 10 minutes (contents are not read). Not counted when network monitoring is turned off in F9 "Performance".
+ゲームを起動して選択すると、そのゲーム専用の攻略メモ・チェックリストを使えます。	Launch and select a game to use its own strategy memo and checklist.
+📝 {} の攻略メモ	📝 Strategy memo for {}
+「／」で改行（例: - [ ] 遠征回収／- [ ] 結晶任務）	"／" makes a new line (e.g. - [ ] collect expeditions／- [ ] crystal quest)
+💾 メモを保存	💾 Save memo
+＋ チェック行 ([ ])	+ Check line ([ ])
+{}／- [ ] 	
+ゲーム画面の右上に半透明で常駐表示（クリック透過）	Keep it shown semi-transparently at the top right of the game screen (click-through)
+ヒント：「- [ ] 目標」を入れると下にチェックボタンが出てワンクリックで完了にできます。	Tip: write "- [ ] goal" and a check button appears below so you can complete it with one click.
+🔕 通知おやすみ中	🔕 Do not disturb on
+📋 サイドパネル	📋 Side panel
+おやすみ解除	Turn off do not disturb
+通知をおやすみ	Do not disturb
+予定	Schedule
+スタミナ	Stamina
+通信	Network
+#@ native_ui/toast.rs
+（クリックで閉じる）	(click to close)
+⬈ ここで離すと別ウィンドウへ分離します（読み直しなし）	⬈ Release here to detach into a separate window (no reload)
+⧉ 離すとこの窓のタブとして合体します	⧉ Release to merge as a tab of this window
+↙ 離すと全体管理ビューへ戻します	↙ Release to return to the Overview
+#@ native_ui/volume_mixer.rs
+全体 {}%	Overall {}%
+🔊 音あり	🔊 Sound on
+選んでいるゲームの音だけ鳴らす	Play sound only for the selected game
+音量差を自動で補正（うるさいゲームだけ下げる）	Match loudness automatically (lower only loud games)
+（自動補正 {}%）	(auto {}%)
+🔇 消音	🔇 Mute
+#@ native_ui/widgets.rs
+（）()[]	
+#@ recorder/audio_wasapi.rs
+WASAPI 音声初期化タイムアウト	WASAPI audio initialization timed out
+#@ recorder/capability.rs
+AV1ハードウェア非対応のため外部 ffmpeg (SW AV1) で録画します	No AV1 hardware support, so recording with external ffmpeg (SW AV1)
+AV1エンコーダー未検出のためH.264で録画します	No AV1 encoder found, so recording with H.264
+AV1エンコーダーが見つかりません（HW AV1 非対応かつ ffmpeg.exe 未設定）	No AV1 encoder found (no HW AV1 and ffmpeg.exe not set)
+#@ recorder/color_convert.rs
+BGRA->NV12 変換パイプラインを初期化できませんでした	Could not initialize the BGRA->NV12 conversion pipeline
+NV12 プール未初期化	NV12 pool not initialized
+CS パス未初期化	CS pass not initialized
+#@ recorder/encoder_ffmpeg.rs
+ffmpeg 起動失敗: {}	ffmpeg failed to start: {}
+ffmpeg stdin を取得できませんでした	Could not get ffmpeg stdin
+ffmpeg 終了タイムアウト	ffmpeg exit timed out
+ffmpeg 終了コード {}: {}	ffmpeg exit code {}: {}
+ファイルリネーム失敗: {}	File rename failed: {}
+保存可能なリプレイセグメントがありません	No replay segments can be saved
+#@ recorder/encoder_mf.rs
+該当する Media Foundation エンコーダーが見つかりません	No matching Media Foundation encoder found
+NV12 バッファサイズ不足	NV12 buffer too small
+AAC エンコーダー MFT が見つかりません	AAC encoder MFT not found
+#@ recorder/mod.rs
+保存先ドライブの空き容量が不足しています（残り {} MB）	Not enough free space on the save drive ({} MB left)
+プロセス別録音非対応環境のためシステム音声で録音します	Per-process audio capture is not supported, so system audio is recorded
+音声キャプチャを開始できず無音で録画します: {}	Could not start audio capture, recording without sound: {}
+MF AV1 初期化失敗のため外部 ffmpeg へ切替: {}	MF AV1 initialization failed, switching to external ffmpeg: {}
+AV1 録画を初期化できないため H.264 へ自動切替します	Cannot initialize AV1 recording, switching to H.264 automatically
+エンコーダーバックエンドの初期化に失敗しました	Could not initialize the encoder backend
+プライバシーマスクを掛けられないため録画を止めました: {}	Recording stopped because the privacy mask could not be applied: {}
+録画保存エラー: {}	Recording save error: {}
+ffmpeg 録画保存エラー: {}	ffmpeg recording save error: {}
+リプレイバッファが起動していません	The replay buffer is not running
+リプレイバッファに保存可能な映像がまだ蓄積されていません	The replay buffer has no video to save yet
+リプレイ保存失敗: {}	Replay save failed: {}
+リプレイバッファのセグメントがまだ確定していません（2秒以上待機）	Replay buffer segments are not finalized yet (wait 2 s or more)
+ffmpeg リプレイ保存失敗: {}	ffmpeg replay save failed: {}
+録画開始エラー: {}	Recording start error: {}
+リプレイ待機中のため同一ゲームでのみ録画を同時起動できます（まずリプレイ停止してください）	During replay standby, recording can only run alongside for the same game (stop the replay first)
+録画を開始できませんでした: {}	Could not start recording: {}
+リプレイ開始エラー: {}	Replay start error: {}
+リプレイ待機を開始できませんでした: {}	Could not start replay standby: {}
+リプレイバッファが待機中ではありません（Ctrl+Shift+F10 で有効化）	The replay buffer is not in standby (enable it with Ctrl+Shift+F10)
+空き容量不足（残り {} MB）のため録画を安全停止します	Not enough free space ({} MB left), stopping the recording safely
+録画エンコードエラー: {}	Recording encode error: {}
+#@ runtime_opt.rs
+軽い PC 向け（文字・UI くっきり）	For light PCs (sharp text and UI)
+ふつうの PC 向け（Anime4K Pro）	For typical PCs (Anime4K Pro)
+GPU に余裕のある PC 向け（AI 超解像）	For PCs with GPU headroom (AI upscaling)
+#@ session.rs
+公式ゲーム一覧	Official game list
+課金・ポイント画面では F2 を押すと DMM ページ全体が表示されます	On billing and point screens, press F2 to show the whole DMM page
+#@ shader_chain.rs
+パス {} の途中に //!COMMON があります	Pass {} contains //!COMMON in the middle
+画像ファイルのテクスチャ（//!SOURCE）には対応していません	Image file textures (//!SOURCE) are not supported
+テクスチャの宣言が読めません：{}	Cannot read the texture declaration: {}
+テクスチャの名前がありません	The texture has no name
+サンプラーの宣言が読めません：{}	Cannot read the sampler declaration: {}
+Magpie 形式のエフェクトではありません（//!MAGPIE EFFECT がありません）	Not a Magpie-format effect (no //!MAGPIE EFFECT)
+パス（//!PASS）がありません	No passes (//!PASS)
+パス {} に //!OUT がありません	Pass {} has no //!OUT
+パス {} に //!BLOCK_SIZE か //!NUM_THREADS がありません	Pass {} has no //!BLOCK_SIZE or //!NUM_THREADS
+最後のパスが OUTPUT に書いていません	The last pass does not write to OUTPUT
+式が途中で終わっています	The expression ends unexpectedly
+式が読めません：{}	Cannot read the expression: {}
+コンパイルに失敗しました	Compilation failed
+コンパイル結果がありません	No compilation result
+前処理	Pre-pass
+本体	Main
+縮小	Downscale
+外部シェーダー（{}）：{} をコンパイル中…（初回は数十秒かかることがあります）	External shader ({}): compiling {}… (the first time can take tens of seconds)
+読めません：{}	Cannot read: {}
+選び直されたので中止しました	Canceled because another was selected
+外部シェーダー（{}）：{} をコンパイル中… パス {}/{}（初回は数十秒かかることがあります）	External shader ({}): compiling {}… pass {}/{} (the first time can take tens of seconds)
+パス {}：{}	Pass {}: {}
+外部シェーダー（{}）：{} を使っています	External shader ({}): using {}
+外部シェーダー（{}）：{} を使えません（{}）。この枠は使わずに続けます	External shader ({}): cannot use {} ({}). Continuing without this slot
+テクスチャ {}：{}	Texture {}: {}
+テクスチャ {}：null	Texture {}: null
+書き込み先 {}：{}	Write target {}: {}
+SRV {}：null	
+UAV {}：null	
+OUTPUT がありません	No OUTPUT
+#@ shots.rs
+スクショを保存＋クリップボードにコピーしました	Screenshot saved and copied to the clipboard
+スクショを保存しました	Screenshot saved
+#@ sidekit.rs
+{}時間{}分	{} h {} min
+{}分{}秒	{} min {} s
+イベント終了	Event ends
+メンテ開始	Maintenance starts
+メンテ終了	Maintenance ends
+周回：今日 {} 周（合計 {} 周）	Runs: today {} (total {})
+1 周 {}分{}秒・1 時間に約 {} 周	{} min {} s per run, about {} runs per hour
+今日のプレイ時間：{}時間{}分	Play time today: {} h {} min
+ドロップ：{} × {}（{}%）	Drops: {} × {} ({}%)
+メモ	Memo
+{}：	{}:
+📅 あと 1 日以内：{}	📅 Within 1 day: {}
+⏳ あと 1 時間以内：{}	⏳ Within 1 hour: {}
+🔔 時間です：{}	🔔 It's time: {}
+日時を読み取れませんでした（例：12/10 15:00・15:00）	Could not read the date and time (e.g. 12/10 15:00, 15:00)
+スタミナ全回復（{}）	Stamina full ({})
+遠征	Expedition
+あした	
+冬イベ	
+1 日たったら消える	
+SR 1 枚	
+金, 2	
+- [ ] 遠征／[ ] 結晶回収	
+- [ ] 遠征\n[ ] 結晶回収	
+- [x] 遠征\n- [x] 結晶回収	
+﻿日時,ゲーム,種類,周回,メモ\n	
+﻿日時,ゲーム,種類,周回,メモ\n2026-12-04 20:00:00,G,周回,1,\n2026-12-05 10:00:00,G,周回,2,\n2026-12-05 10:02:00,G,周回,3,\n2026-12-05 10:02:10,G,メモ,3,SR 1 枚\n2026-12-05 10:04:00,G,周回,4,\n2026-12-05 10:06:00,G,周回,5,\n2026-12-05 10:06:05,G,メモ,5,"SR 1 枚"\n2026-12-05 10:06:06,G,メモ,5,"金, 2"\n	
+#@ timer.rs
+タイマー	Timer
+{}分タイマー	{} min timer
+毎日 {}:{} 通知	Daily {}:{} notification
+遠征帰還	Expedition return
+デイリー更新	Daily reset
+テスト	Test
+日課	
+#@ upscale.rs
+オフ（F6 か F9 の超解像で選べます）	Off (choose it with F6 or the upscaling option in F9)
+ランチャーを表示中	Showing the launcher
+DMM の外枠・ログイン／購入の画面（ゲームが始まると動きます）	DMM frame, login / purchase screen (runs once the game starts)
+DMM 画面	DMM screen
+F2 で DMM のページ全体を表示中（F2 でゲームだけに戻すと動きます）	Showing the whole DMM page with F2 (runs when you return to game only with F2)
+F2 全体表示	F2 full view
+全体管理ビューの格子表示（配置を「スポットライト」にすると主役のタイルで動きます）	Grid view of the Overview (set the layout to "Spotlight" to run on the main tile)
+格子表示	Grid view
+分離ウィンドウ（超解像はメイン窓専用）	Detached window (upscaling is for the main window only)
+メイン窓専用	Main window only
+GPU のエラーで一時休止中（画面を切り替えると再開します）	Paused due to a GPU error (resumes when you switch screens)
+一時休止	Paused
+窓が最小化・トレイ	Window minimized / in tray
+最小化	Minimized
+ほかのアプリが全画面で前面にいるので休止中（戻ると再開します）	Paused because another app is full screen in front (resumes when you return)
+全画面に譲り中	Yielding to full screen
+この画面では使いません	Not used on this screen
+停止中	Stopped
+超解像: 停止中（理由: オフ）	Upscaling: stopped (reason: off)
+超解像: 稼働中	Upscaling: running
+{}\n表示 {} fps・GPU の処理 {} ms／フレーム	{}\nDisplay {} fps, GPU work {} ms/frame
+{}\n表示 {} fps	{}\nDisplay {} fps
+CAS（文字・UI くっきり）	CAS (sharp text and UI)
+{}（FP16）	{} (FP16)
+外部シェーダーを使えません（この枠は使わずに続けます）: {}	Cannot use the external shader (continuing without this slot): {}
+外部シェーダーの実行に失敗しました（この枠は使わずに続けます）: {}	The external shader failed to run (continuing without this slot): {}
+比較画像を作れませんでした	Could not create the comparison image
+超解像: 停止中（理由: {}）	Upscaling: stopped (reason: {})
+超解像: 停止中（理由: 窓が最小化・非表示）	Upscaling: stopped (reason: window minimized or hidden)
+超解像: 停止中（理由: GPU の初期化に失敗 {}）	Upscaling: stopped (reason: GPU initialization failed {})
+GPU 失敗	GPU failed
+GPU アップスケーラーを開始できませんでした: {}	Could not start the GPU upscaler: {}
+{} ＋ 外部をコンパイル中 {}/{}	{} + compiling external {}/{}
+{} ＋ {}	{} + {}
+超解像: 稼働中 ({}×{} → {}×{} / {}{})	Upscaling: running ({}×{} → {}×{} / {}{})
+外部 {}	External {}
+{} ＋ 外部 {}	{} + external {}
+ + シャープ {}%	 + sharpen {}%
+GPU 描画エラー: {}	GPU rendering error: {}
+#@ whats_new.txt
+F9 の設定に検索欄（名前で探して、押すとその場所へ飛びます）	A search box in F9 settings (search by name and jump to the setting)
+キーの割り当てを書き出す／読み込む（別の PC・別のアプリへ移せます）	Export / import key mappings (move them to another PC or app)
+PC 版ゲームも統計とトレイのメニューに出るように	PC games now appear in stats and the tray menu
+月曜に先週のプレイ時間のまとめ・タグ「毎日」のゲームの開き忘れの知らせ（F9 ＞ 分離・便利機能）	Last week's play time summary on Monday, and a reminder for games tagged "毎日" you forgot to open (F9 > Extras)
+休憩の知らせ（既定は「しない」）・画面ロック中は消音と省電力	Break reminders (off by default), mute and power saving while the screen is locked
+アラートが出たらリプレイの直前を自動で保存	Save the moments before an alert automatically to a replay
+英語の画面（F9 ＞ 画質・表示・音声の一番上で切り替え。Windows が日本語でなければ最初から英語）	English UI (switch at the top of F9 > Quality; English by default when Windows is not in Japanese)
+#@ window_detach/drag_tracker.rs
+外縁から 24px 以内は並び替え扱い	
+#@ winutil.rs
+exe取得失敗: {}	Could not get the exe: {}
+デスクトップ取得失敗: {}	Could not get the desktop: {}
+パス変換失敗: {}	Path conversion failed: {}
+IShellLinkW作成失敗: {}	Could not create IShellLinkW: {}
+SetPath失敗: {}	SetPath failed: {}
+SetArguments失敗: {}	SetArguments failed: {}
+SetDescription失敗: {}	SetDescription failed: {}
+SetIconLocation失敗: {}	SetIconLocation failed: {}
+IPersistFile失敗: {}	IPersistFile failed: {}
+Save失敗: {}	Save failed: {}
+ブラゲランチャー（クリックで表示）	BrowserGame Launcher (click to show)
+表示する	Show
+ランチャーへ戻る	Back to launcher
+ミュート切替	Toggle mute
+クリック透過切替 (Ctrl+Shift+T)	Toggle click-through (Ctrl+Shift+T)
+終了	Quit
+#@ ~unused
+アプリの操作：${a ? 	
+﻿日時,ゲーム,種類,周回,メモ\n	
+﻿日時,ゲーム,種類,周回,メモ\n2026-12-04 20:00:00,G,周回,1,\n2026-12-05 10:00:00,G,周回,2,\n2026-12-05 10:02:00,G,周回,3,\n2026-12-05 10:02:10,G,メモ,3,SR 1 枚\n2026-12-05 10:04:00,G,周回,4,\n2026-12-05 10:06:00,G,周回,5,\n2026-12-05 10:06:05,G,メモ,5,"SR 1 枚"\n2026-12-05 10:06:06,G,メモ,5,"金, 2"\n	
+ブラゲランチャー	BrowserGame Launcher

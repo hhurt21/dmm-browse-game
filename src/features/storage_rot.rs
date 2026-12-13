@@ -1,11 +1,13 @@
 //! #5 スクショ・録画・失敗ダンプの容量上限＆日数自動ローテーション（お気に入り保護付き）。
 
+#[allow(unused_imports)]
+use crate::ssort::SSort;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StorageRotConfig {
@@ -154,7 +156,7 @@ pub fn run_cleanup(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig) -> (u
 fn run_cleanup_at(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig, now: SystemTime) -> (usize, u64) {
     let favs = load_favorites(app_dir);
     let mut entries = collect_media(app_dir, rec_dir);
-    entries.sort_by_key(|e| e.mtime);
+    entries.ssort_by_key(|e| e.mtime);
     let mut removed = 0usize;
     let mut freed = 0u64;
     let max_age = (cfg.max_days > 0).then(|| Duration::from_secs(cfg.max_days as u64 * 86400));

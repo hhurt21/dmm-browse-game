@@ -147,6 +147,7 @@ impl<'a> Ui<'a> {
         if s.is_empty() || r.w <= 1.0 {
             return;
         }
+        let s = &*crate::i18n::tr(s);
         let Some(f) = self.g.format(size, bold, align.min(2)) else { return };
         let Some(b) = self.brush(c) else { return };
         let w = wide(s);
@@ -164,6 +165,7 @@ impl<'a> Ui<'a> {
 
     /// 折り返す文。使った高さを返す
     pub fn text_wrap(&mut self, x: f32, y: f32, w: f32, s: &str, size: f32, c: Rgba, bold: bool) -> f32 {
+        let s = &*crate::i18n::tr(s);
         let h = self.measure_wrap(s, size, bold, w);
         if !s.is_empty() {
             if let (Some(f), Some(b)) = (self.g.format(size, bold, 3), self.brush(c)) {
@@ -177,6 +179,7 @@ impl<'a> Ui<'a> {
     }
 
     pub fn measure(&self, s: &str, size: f32, bold: bool) -> f32 {
+        let s = &*crate::i18n::tr(s);
         let Some(f) = self.g.format(size, bold, 3) else { return s.chars().count() as f32 * size };
         let ws = wide(s);
         unsafe {
@@ -194,6 +197,7 @@ impl<'a> Ui<'a> {
         if s.is_empty() {
             return 0.0;
         }
+        let s = &*crate::i18n::tr(s);
         let Some(f) = self.g.format(size, bold, 3) else { return size * 1.4 };
         let ws = wide(s);
         unsafe {
@@ -531,7 +535,7 @@ impl<'a> Ui<'a> {
         let is_new = !self.surface.edits.contains_key(&id);
         let h = super::ensure_edit(self.surface, id, px, initial, (13.0 * sc).round() as i32, password);
         if is_new && !placeholder.is_empty() {
-            let p: Vec<u16> = placeholder.encode_utf16().chain(Some(0)).collect();
+            let p: Vec<u16> = crate::i18n::tr(placeholder).encode_utf16().chain(Some(0)).collect();
             unsafe {
                 windows::Win32::UI::WindowsAndMessaging::SendMessageW(
                     h,
@@ -614,6 +618,11 @@ impl<'a> Ui<'a> {
                 self.redraw = true;
             }
         }
+    }
+
+    /// 改善案：F9 の検索から見出しへ飛ぶ（次の描画で中身の長さに合わせて丸める）
+    pub fn scroll_set(&mut self, id: u64, off: f32) {
+        self.surface.scrolls.entry(id).or_default().off = off.max(0.0);
     }
 
     pub fn scroll_to_top(&mut self, id: u64) {

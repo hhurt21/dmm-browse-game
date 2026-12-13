@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FreezeGuardConfig {
@@ -182,7 +182,15 @@ pub mod wake {
 
     use crate::session::UserEvent;
 
+    const WTS_SESSION_LOCK: usize = 0x7;
     const WTS_SESSION_UNLOCK: usize = 0x8;
+
+    /// Windows が画面ロック中か
+    static LOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    pub fn locked() -> bool {
+        LOCKED.load(std::sync::atomic::Ordering::Relaxed)
+    }
 
     static PROXY: Mutex<Option<EventLoopProxy<UserEvent>>> = Mutex::new(None);
 
@@ -208,7 +216,10 @@ pub mod wake {
                     notify();
                 }
             }
+        } else if msg == WM_WTSSESSION_CHANGE && wp.0 == WTS_SESSION_LOCK {
+            LOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
         } else if msg == WM_WTSSESSION_CHANGE && wp.0 == WTS_SESSION_UNLOCK {
+            LOCKED.store(false, std::sync::atomic::Ordering::Relaxed);
             notify();
         }
         DefSubclassProc(hwnd, msg, wp, lp)

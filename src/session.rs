@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use tao::event_loop::EventLoopProxy;
 use tao::platform::windows::WindowExtWindows;
 use tao::window::Window;
