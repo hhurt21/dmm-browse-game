@@ -4,7 +4,7 @@ use serde_json::Value;
 
 /// V8 ヒープ上限の安全下限（これ未満は演出中の Stop-the-World GC 連発を招くため絞らない）
 pub const V8_HEAP_MIN_MB: u32 = 1024;
-pub const V8_HEAP_RECOMMENDED_MB: u32 = 1536;
+pub const V8_HEAP_RECOMMENDED_MB: u32 = 2048;
 pub const V8_HEAP_LOW_MEM_MB: u32 = 1280;
 const V8_HEAP_MAX_MB: u32 = 8192;
 
@@ -216,7 +216,7 @@ mod tests {
         assert!(!c.background_light_enabled());
         assert!(c.force_dpi_1x && c.disable_spare_renderer && c.ondemand_ui_webview);
         c.apply_preset("recommended");
-        assert_eq!(c.v8_max_old_space_mb, 1536);
+        assert_eq!(c.v8_max_old_space_mb, 2048);
         assert!(!c.multiview_inactive_eco_qos);
     }
 

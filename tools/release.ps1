@@ -33,6 +33,34 @@ function Test-Nightly {
   return ($src -match "rust-src")
 }
 
+function Get-CargoTargetDir {
+  try {
+    $meta = (& cargo metadata --format-version 1 --no-deps 2>$null | ConvertFrom-Json)
+    if ($meta.target_directory) { return $meta.target_directory }
+  } catch {}
+  return (Join-Path $root "target")
+}
+
+function Prune-OldCargoCache([string]$targetDir, [int]$days = 14) {
+  if (-not $targetDir -or -not (Test-Path $targetDir)) { return }
+  $cutoff = (Get-Date).AddDays(-$days)
+  $profiles = @("debug", "release", "x86_64-pc-windows-msvc\release", "x86_64-pc-windows-msvc\debug")
+  $cacheNames = @("deps", "incremental", "build", ".fingerprint", "examples")
+  foreach ($prof in $profiles) {
+    foreach ($sub in $cacheNames) {
+      $dir = Join-Path $targetDir (Join-Path $prof $sub)
+      if (-not (Test-Path $dir)) { continue }
+      Get-ChildItem $dir -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Where-Object { $_.LastWriteTime -lt $cutoff } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+      Get-ChildItem $dir -Recurse -Directory -Force -ErrorAction SilentlyContinue |
+        Sort-Object { $_.FullName.Length } -Descending |
+        Where-Object { @(Get-ChildItem $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0 } |
+        Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+  }
+}
+
 Push-Location $root
 try {
   cargo clippy --all-targets -- -D warnings
@@ -42,6 +70,8 @@ try {
   cargo test
   if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
 
+  $sharedTarget = Get-CargoTargetDir
+  $slimDir = Join-Path (Split-Path -Parent $root) "_cargo-target-slim"
   $useSlim = (-not $Stable) -and (Test-Nightly)
   if ((-not $Stable) -and -not $useSlim) {
     Write-Output "nightly（rust-src 付き）が無いので stable でビルドします。"
@@ -50,7 +80,7 @@ try {
   if ($useSlim) {
     $oldFlags = $env:RUSTFLAGS
     $oldTarget = $env:CARGO_TARGET_DIR
-    $env:CARGO_TARGET_DIR = Join-Path $root "target-slim"
+    $env:CARGO_TARGET_DIR = $slimDir
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
     $env:RUSTFLAGS = "-C control-flow-guard=yes -C link-arg=/OPT:REF -C link-arg=/OPT:ICF -C link-arg=/GUARD:CF -C link-arg=/CETCOMPAT --remap-path-prefix=$root=. --remap-path-prefix=$cargoHome=C:\cargo -Z location-detail=none -Z fmt-debug=none -Zunstable-options -Cpanic=immediate-abort"
     try {
@@ -60,11 +90,11 @@ try {
       $env:RUSTFLAGS = $oldFlags
       $env:CARGO_TARGET_DIR = $oldTarget
     }
-    $src = Join-Path $root "target-slim\x86_64-pc-windows-msvc\release\browser-game-launcher.exe"
+    $src = Join-Path $slimDir "x86_64-pc-windows-msvc\release\browser-game-launcher.exe"
   } else {
     cargo build --release
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
-    $src = Join-Path $root "target\release\browser-game-launcher.exe"
+    $src = Join-Path $sharedTarget "release\browser-game-launcher.exe"
   }
 
   $dst = Join-Path $root "target\release\$binName"
@@ -88,6 +118,8 @@ try {
     & gh @args
     if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
   }
+  Prune-OldCargoCache $sharedTarget 14
+  Prune-OldCargoCache $slimDir 14
 } finally {
   Pop-Location
 }

@@ -1311,6 +1311,7 @@ DMM 自社ドメイン配下の広告・計測通信も遮断する（任意・�
 JavaScript のメモリ上限（再起動）：	JavaScript memory limit (restart):
 指定しない	Not set
 1,536 MB（おすすめ）	1,536 MB (recommended)
+2,048 MB（おすすめ）	2,048 MB (recommended)
 2 タイル以上のときのリプレイ待機 FPS：	Replay standby FPS with 2 or more tiles:
 30 fps まで（おすすめ）	Up to 30 fps (recommended)
 制限しない	No limit

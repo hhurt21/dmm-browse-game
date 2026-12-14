@@ -277,10 +277,10 @@ float4 PSFinish(VSOut input) : SV_TARGET {
     float2 d = dims.xy * 0.5 * stepScale;
 
     float3 e = sampleUp2xFiltered(normUv);
-    float3 b = sampleUp2xFiltered(normUv + float2( 0.0, -d.y));
-    float3 l = sampleUp2xFiltered(normUv + float2(-d.x,  0.0));
-    float3 r = sampleUp2xFiltered(normUv + float2( d.x,  0.0));
-    float3 h = sampleUp2xFiltered(normUv + float2( 0.0,  d.y));
+    float3 b = tex0.SampleLevel(samLin, normUv + float2( 0.0, -d.y), 0).rgb;
+    float3 l = tex0.SampleLevel(samLin, normUv + float2(-d.x,  0.0), 0).rgb;
+    float3 r = tex0.SampleLevel(samLin, normUv + float2( d.x,  0.0), 0).rgb;
+    float3 h = tex0.SampleLevel(samLin, normUv + float2( 0.0,  d.y), 0).rgb;
 
     float3 mn = min(min(min(b, l), min(r, h)), e);
     float3 mx = max(max(max(b, l), max(r, h)), e);

@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use windows::core::{w, Interface, PCSTR, PCWSTR};
+use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession};
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -42,7 +43,7 @@ use windows::Win32::Graphics::Dxgi::{
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
-    CreateWaitableTimerExW, SetWaitableTimer, WaitForSingleObject,
+    CreateEventW, CreateWaitableTimerExW, SetEvent, SetWaitableTimer, WaitForSingleObject,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 };
 use windows::Win32::System::WinRT::Direct3D11::{
@@ -55,9 +56,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetForegroundWindow, IsChild, PeekMessageW, RegisterClassW, SetForegroundWindow,
-    SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage, CS_DBLCLKS, MSG,
-    PM_REMOVE, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, WDA_EXCLUDEFROMCAPTURE,
+    GetForegroundWindow, IsChild, MsgWaitForMultipleObjects, PeekMessageW, RegisterClassW,
+    SetForegroundWindow, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
+    CS_DBLCLKS, MSG, PM_REMOVE, QS_ALLINPUT, SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE,
+    WDA_EXCLUDEFROMCAPTURE,
     WM_CAPTURECHANGED, WM_CHAR, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK,
     WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_EX_NOACTIVATE,
@@ -646,6 +648,19 @@ pub fn perf() -> Option<(f32, u32)> {
     (fps > 0).then(|| (GPU_US.load(Ordering::Relaxed) as f32 / 1000.0, fps))
 }
 
+struct OwnedEvent(HANDLE);
+unsafe impl Send for OwnedEvent {}
+unsafe impl Sync for OwnedEvent {}
+impl Drop for OwnedEvent {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() && !self.0.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
 struct GpuPipeline {
     ts: Vec<TsSlot>,
     ts_next: usize,
@@ -679,6 +694,8 @@ struct GpuPipeline {
     out_h: u32,
     /// v1.1.0：フレーム遅延の待機オブジェクト（遅延 1 フレーム）。取れなかった環境では None
     latency_wait: Option<HANDLE>,
+    frame_ev: Arc<OwnedEvent>,
+    frame_ev_token: i64,
 }
 
 /// スワップチェーンのフラグ（作成と ResizeBuffers で同じものを渡す）
@@ -860,6 +877,20 @@ impl GpuPipeline {
             pool_size,
         )
         .map_err(|e| format!("CreateFreeThreaded: {e}"))?;
+        let frame_ev = Arc::new(OwnedEvent(
+            CreateEventW(None, false, false, None).map_err(|e| step("CreateEventW", e))?,
+        ));
+        let ev_cb = frame_ev.clone();
+        let frame_ev_token = frame_pool
+            .FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, windows::core::IInspectable>::new(
+                move |_, _| {
+                    unsafe {
+                        let _ = SetEvent(ev_cb.0);
+                    }
+                    Ok(())
+                },
+            ))
+            .map_err(|e| step("FrameArrived", e))?;
         let session = frame_pool
             .CreateCaptureSession(&item)
             .map_err(|e| step("CreateCaptureSession", e))?;
@@ -898,6 +929,8 @@ impl GpuPipeline {
             out_w: 0,
             out_h: 0,
             latency_wait,
+            frame_ev,
+            frame_ev_token,
         };
         pipe.ensure_targets(w.max(2), h.max(2)).map_err(|e| step("ensure_targets", e))?;
         Ok(pipe)
@@ -1130,7 +1163,14 @@ impl GpuPipeline {
 
         let sw = self.src_w;
         let sh = self.src_h;
-        let out_scale = (dest.3 as f32 / sh as f32).max(0.5);
+        // 外部シェーダー：選ばれていれば別スレッドでコンパイルし、できたら使う（その間は内蔵のまま）
+        for slot in 0..crate::shader_chain::SLOTS {
+            self.sync_ext(slot);
+        }
+        let cas_direct = mode == GpuMode::Cas
+            && self.ext[crate::shader_chain::SLOT_MAIN].is_none()
+            && self.ext[crate::shader_chain::SLOT_DOWN].is_none();
+        let out_scale = if cas_direct { 2.0 } else { (dest.3 as f32 / sh as f32).max(0.5) };
         let params = ShaderParams {
             src_rect: match ACTIVE_CROP.lock().ok().and_then(|g| *g) {
                 // v1.5.0（B-04）ゲーム画面のうち選んだ範囲だけを取り込む
@@ -1169,77 +1209,78 @@ impl GpuPipeline {
         self.ctx.PSSetShaderResources(0, Some(&[cap_srv.clone()]));
         self.ctx.Draw(3, 0);
 
-        // 外部シェーダー：選ばれていれば別スレッドでコンパイルし、できたら使う（その間は内蔵のまま）
-        for slot in 0..crate::shader_chain::SLOTS {
-            self.sync_ext(slot);
-        }
         // 前処理の枠：元の大きさのまま整え、src_rt へ戻す（あとの段はそのまま src_rt を読む）
         if let Some(out) = self.run_ext(crate::shader_chain::SLOT_PRE, self.src_rt.srv.clone(), sw, sh, (sw, sh)) {
             self.copy_into(&self.src_rt.rtv.clone(), out, sw, sh);
         }
-        let mut ext_done = false;
-        if let Some(out) = self.run_ext(crate::shader_chain::SLOT_MAIN, self.src_rt.srv.clone(), sw, sh, (sw * 2, sh * 2)) {
-            self.copy_into(&self.up2x_rt.rtv.clone(), out, sw * 2, sh * 2);
-            ext_done = true;
-        }
 
-        // Pass 2 (2x supersampling)
-        if ext_done {
-        } else if mode == GpuMode::Anime4kCnn {
-            if self.cnn.is_none() {
-                self.cnn = Some(CnnPipeline::new(&self.device, sw, sh)?);
+        // CAS 単体時は 2x 中間パス（Pass 2）を省略し、PSFinish 1 パスで直結する
+        let fin_src = if cas_direct {
+            self.src_rt.srv.clone()
+        } else {
+            let mut ext_done = false;
+            if let Some(out) = self.run_ext(crate::shader_chain::SLOT_MAIN, self.src_rt.srv.clone(), sw, sh, (sw * 2, sh * 2)) {
+                self.copy_into(&self.up2x_rt.rtv.clone(), out, sw * 2, sh * 2);
+                ext_done = true;
             }
-            let Some(cnn) = self.cnn.as_ref() else {
-                return Ok(false);
-            };
-            let nulls7: [Option<ID3D11ShaderResourceView>; 7] = [None, None, None, None, None, None, None];
-            self.set_vp(sw, sh);
-            for i in 0..7 {
-                self.ctx.PSSetShaderResources(0, Some(&[None]));
-                self.ctx.OMSetRenderTargets(Some(&[Some(cnn.convs[i].rtv.clone())]), None);
-                self.ctx.PSSetShader(&cnn.ps_convs[i], None);
-                let prev_srv = if i == 0 {
-                    self.src_rt.srv.clone()
-                } else {
-                    cnn.convs[i - 1].srv.clone()
+
+            // Pass 2 (2x supersampling)
+            if ext_done {
+            } else if mode == GpuMode::Anime4kCnn {
+                if self.cnn.is_none() {
+                    self.cnn = Some(CnnPipeline::new(&self.device, sw, sh)?);
+                }
+                let Some(cnn) = self.cnn.as_ref() else {
+                    return Ok(false);
                 };
-                self.ctx.PSSetShaderResources(0, Some(&[Some(prev_srv)]));
+                let nulls7: [Option<ID3D11ShaderResourceView>; 7] = [None, None, None, None, None, None, None];
+                self.set_vp(sw, sh);
+                for i in 0..7 {
+                    self.ctx.PSSetShaderResources(0, Some(&[None]));
+                    self.ctx.OMSetRenderTargets(Some(&[Some(cnn.convs[i].rtv.clone())]), None);
+                    self.ctx.PSSetShader(&cnn.ps_convs[i], None);
+                    let prev_srv = if i == 0 {
+                        self.src_rt.srv.clone()
+                    } else {
+                        cnn.convs[i - 1].srv.clone()
+                    };
+                    self.ctx.PSSetShaderResources(0, Some(&[Some(prev_srv)]));
+                    self.ctx.Draw(3, 0);
+                }
+                self.ctx.PSSetShaderResources(0, Some(&nulls7));
+                self.ctx.OMSetRenderTargets(Some(&[Some(cnn.last_rt.rtv.clone())]), None);
+                self.ctx.PSSetShader(&cnn.ps_last, None);
+                let srvs7 = [
+                    Some(cnn.convs[0].srv.clone()),
+                    Some(cnn.convs[1].srv.clone()),
+                    Some(cnn.convs[2].srv.clone()),
+                    Some(cnn.convs[3].srv.clone()),
+                    Some(cnn.convs[4].srv.clone()),
+                    Some(cnn.convs[5].srv.clone()),
+                    Some(cnn.convs[6].srv.clone()),
+                ];
+                self.ctx.PSSetShaderResources(0, Some(&srvs7));
+                self.ctx.Draw(3, 0);
+                self.ctx.PSSetShaderResources(0, Some(&nulls7));
+
+                self.set_vp(sw * 2, sh * 2);
+                self.ctx.OMSetRenderTargets(Some(&[Some(self.up2x_rt.rtv.clone())]), None);
+                self.ctx.PSSetShader(&cnn.ps_d2s, None);
+                self.ctx.PSSetShaderResources(0, Some(&[Some(self.src_rt.srv.clone()), Some(cnn.last_rt.srv.clone())]));
+                self.ctx.Draw(3, 0);
+            } else {
+                self.set_vp(sw * 2, sh * 2);
+                self.ctx.PSSetShaderResources(0, Some(&[None]));
+                self.ctx.OMSetRenderTargets(Some(&[Some(self.up2x_rt.rtv.clone())]), None);
+                self.ctx.PSSetShader(&self.ps_up2x, None);
+                self.ctx.PSSetShaderResources(0, Some(&[Some(self.src_rt.srv.clone())]));
                 self.ctx.Draw(3, 0);
             }
-            self.ctx.PSSetShaderResources(0, Some(&nulls7));
-            self.ctx.OMSetRenderTargets(Some(&[Some(cnn.last_rt.rtv.clone())]), None);
-            self.ctx.PSSetShader(&cnn.ps_last, None);
-            let srvs7 = [
-                Some(cnn.convs[0].srv.clone()),
-                Some(cnn.convs[1].srv.clone()),
-                Some(cnn.convs[2].srv.clone()),
-                Some(cnn.convs[3].srv.clone()),
-                Some(cnn.convs[4].srv.clone()),
-                Some(cnn.convs[5].srv.clone()),
-                Some(cnn.convs[6].srv.clone()),
-            ];
-            self.ctx.PSSetShaderResources(0, Some(&srvs7));
-            self.ctx.Draw(3, 0);
-            self.ctx.PSSetShaderResources(0, Some(&nulls7));
 
-            self.set_vp(sw * 2, sh * 2);
-            self.ctx.OMSetRenderTargets(Some(&[Some(self.up2x_rt.rtv.clone())]), None);
-            self.ctx.PSSetShader(&cnn.ps_d2s, None);
-            self.ctx.PSSetShaderResources(0, Some(&[Some(self.src_rt.srv.clone()), Some(cnn.last_rt.srv.clone())]));
-            self.ctx.Draw(3, 0);
-        } else {
-            self.set_vp(sw * 2, sh * 2);
-            self.ctx.PSSetShaderResources(0, Some(&[None]));
-            self.ctx.OMSetRenderTargets(Some(&[Some(self.up2x_rt.rtv.clone())]), None);
-            self.ctx.PSSetShader(&self.ps_up2x, None);
-            self.ctx.PSSetShaderResources(0, Some(&[Some(self.src_rt.srv.clone())]));
-            self.ctx.Draw(3, 0);
-        }
-
-        // 縮小の枠：2 倍の絵を画面の大きさへ（あれば最後の段はそれを読む）
-        let fin_src = self
-            .run_ext(crate::shader_chain::SLOT_DOWN, self.up2x_rt.srv.clone(), sw * 2, sh * 2, (dest.2.max(16) as u32, dest.3.max(16) as u32))
-            .unwrap_or_else(|| self.up2x_rt.srv.clone());
+            // 縮小の枠：2 倍の絵を画面の大きさへ（あれば最後の段はそれを読む）
+            self.run_ext(crate::shader_chain::SLOT_DOWN, self.up2x_rt.srv.clone(), sw * 2, sh * 2, (dest.2.max(16) as u32, dest.3.max(16) as u32))
+                .unwrap_or_else(|| self.up2x_rt.srv.clone())
+        };
 
         // Pass 3 (Output)
         self.set_vp(self.out_w, self.out_h);
@@ -1289,7 +1330,8 @@ impl GpuPipeline {
             t.pending = true;
             self.ts_next = (ts_i + 1) % TS_RING;
         }
-        let _ = self.swap_chain.Present(1, Default::default());
+        // WGC FrameArrived が DWM VSync 同期済みで latency_wait も 1 フレーム上限を保つため、Present(0) で二重 VSync 落ちを防ぐ
+        let _ = self.swap_chain.Present(0, Default::default());
         self.ts_poll();
         Ok(true)
     }
@@ -1370,7 +1412,12 @@ impl GpuPipeline {
         Some((cw, ch, rgb))
     }
 
+    fn frame_event(&self) -> HANDLE {
+        self.frame_ev.0
+    }
+
     fn close(&mut self) {
+        let _ = self.frame_pool.RemoveFrameArrived(self.frame_ev_token);
         let _ = self.session.Close();
         let _ = self.frame_pool.Close();
         if let Some(h) = self.latency_wait.take() {
@@ -1428,8 +1475,8 @@ fn run_loop(
         let mut pipe: Option<GpuPipeline> = None;
         let mut shown = false;
         let mut positioned = false;
-        let mut idle_polls: u32 = 0;
         let mut last_rect = (0i32, 0i32, 0i32, 0i32);
+        let mut last_ui_key = (GpuMode::Off, 0u32, 0u32, 0i32, 0i32, 0u32, false);
         let mut failed_until: Option<Instant> = None;
         let mut init_retries: u8 = 0;
         let mut last_render = Instant::now();
@@ -1605,10 +1652,10 @@ fn run_loop(
                 ) {
                     Ok(true) => {
                         last_render = Instant::now();
-                        idle_polls = 0;
                         fps_n += 1;
                         worst_gap = worst_gap.max(prev_frame.elapsed());
                         prev_frame = Instant::now();
+                        let mut fps_updated = false;
                         if fps_at.elapsed() >= Duration::from_secs(1) {
                             let secs = fps_at.elapsed().as_secs_f32();
                             let fps = (fps_n as f32 / secs).round() as u32;
@@ -1623,40 +1670,45 @@ fn run_loop(
                             worst_gap = Duration::ZERO;
                             fps_n = 0;
                             fps_at = Instant::now();
+                            fps_updated = true;
                         }
-                        {
-                            let ext = crate::shader_chain::active_name();
-                            let label = match crate::shader_chain::progress() {
-                                Some((d, n)) => format!("{} ＋ 外部をコンパイル中 {d}/{n}", if crate::shader_chain::main_active() { ext.as_str() } else { pill_label(mode) }),
-                                None if ext.is_empty() => pill_label(mode).to_string(),
-                                None if crate::shader_chain::main_active() => ext,
-                                None => format!("{} ＋ {ext}", pill_label(mode)),
-                            };
-                            let label = match perf() {
-                                Some((ms, fps)) if GPU_US.load(Ordering::Relaxed) > 0 => format!("{label} · {fps}fps · {ms:.1}ms"),
-                                Some((_, fps)) => format!("{label} · {fps}fps"),
-                                None => label,
-                            };
-                            set_pill(true, &label);
-                        }
-                        set_status(format!(
-                            "超解像: 稼働中 ({}×{} → {}×{} / {}{})",
-                            src_w,
-                            src_h,
-                            dest.2,
-                            dest.3,
+                        let ui_key = (mode, src_w, src_h, dest.2, dest.3, (sharpness * 100.0) as u32, shown);
+                        if fps_updated || ui_key != last_ui_key || crate::shader_chain::progress().is_some() {
+                            last_ui_key = ui_key;
                             {
                                 let ext = crate::shader_chain::active_name();
-                                if ext.is_empty() {
-                                    mode_label(mode).to_string()
-                                } else if crate::shader_chain::main_active() {
-                                    format!("外部 {ext}")
-                                } else {
-                                    format!("{} ＋ 外部 {ext}", mode_label(mode))
-                                }
-                            },
-                            if mode != GpuMode::Cas && sharpness > 0.0 { format!(" + シャープ {:.0}%", sharpness * 100.0) } else { String::new() }
-                        ));
+                                let label = match crate::shader_chain::progress() {
+                                    Some((d, n)) => format!("{} ＋ 外部をコンパイル中 {d}/{n}", if crate::shader_chain::main_active() { ext.as_str() } else { pill_label(mode) }),
+                                    None if ext.is_empty() => pill_label(mode).to_string(),
+                                    None if crate::shader_chain::main_active() => ext,
+                                    None => format!("{} ＋ {ext}", pill_label(mode)),
+                                };
+                                let label = match perf() {
+                                    Some((ms, fps)) if GPU_US.load(Ordering::Relaxed) > 0 => format!("{label} · {fps}fps · {ms:.1}ms"),
+                                    Some((_, fps)) => format!("{label} · {fps}fps"),
+                                    None => label,
+                                };
+                                set_pill(true, &label);
+                            }
+                            set_status(format!(
+                                "超解像: 稼働中 ({}×{} → {}×{} / {}{})",
+                                src_w,
+                                src_h,
+                                dest.2,
+                                dest.3,
+                                {
+                                    let ext = crate::shader_chain::active_name();
+                                    if ext.is_empty() {
+                                        mode_label(mode).to_string()
+                                    } else if crate::shader_chain::main_active() {
+                                        format!("外部 {ext}")
+                                    } else {
+                                        format!("{} ＋ 外部 {ext}", mode_label(mode))
+                                    }
+                                },
+                                if mode != GpuMode::Cas && sharpness > 0.0 { format!(" + シャープ {:.0}%", sharpness * 100.0) } else { String::new() }
+                            ));
+                        }
                         // 初回フレーム描画・Present 完了後に初めて表示し、起動直後・復帰直後の黒フラッシュを防ぐ
                         if !shown {
                             let _ = SetWindowPos(
@@ -1673,15 +1725,9 @@ fn run_loop(
                         continue;
                     }
                     Ok(false) => {
-                        idle_polls = idle_polls.saturating_add(1);
-                        let wait_ms = if idle_polls >= 30 {
-                            25
-                        } else if idle_polls >= 8 {
-                            16
-                        } else {
-                            8
-                        };
-                        std::thread::sleep(Duration::from_millis(wait_ms));
+                        let ev = p.frame_event();
+                        let handles = [ev];
+                        let _ = MsgWaitForMultipleObjects(Some(&handles), false, 33, QS_ALLINPUT);
                     }
                     Err(e) => {
                         if let Some(cb) = OVERLAY_CB.get() {

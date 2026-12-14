@@ -626,8 +626,8 @@ impl Settings {
                 ui.send_kv("memopt", k, json!(!on));
             }
         }
-        let v8 = [0i64, 1024, 1280, 1536, 2048];
-        if let Some(i) = c.choices(ui, "JavaScript のメモリ上限（再起動）：", &["指定しない", "1,024 MB", "1,280 MB", "1,536 MB（おすすめ）", "2,048 MB"], pick(&v8, n(&mo["v8_max_old_space_mb"], 1536))) {
+        let v8 = [0i64, 1024, 1280, 1536, 2048, 3072];
+        if let Some(i) = c.choices(ui, "JavaScript のメモリ上限（再起動）：", &["指定しない", "1,024 MB", "1,280 MB", "1,536 MB", "2,048 MB（おすすめ）", "3,072 MB"], pick(&v8, n(&mo["v8_max_old_space_mb"], 2048))) {
             ui.send_kv("memopt", "v8_max_old_space_mb", json!(v8[i]));
         }
         let rf = [30i64, 0];
