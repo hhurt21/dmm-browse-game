@@ -947,7 +947,7 @@ impl Settings {
         c.h3(ui, "☁ 同期フォルダへ設定とメモを写す（OneDrive・Google ドライブなど）");
         let md = kit["mirror_dir"].as_str().unwrap_or("");
         c.note(ui, &format!("今の同期フォルダ：{}", if md.is_empty() { "使わない" } else { md }));
-        c.note(ui, "写すのは設定・ゲーム一覧・タイマー・ワークスペース・デイリー／周回の記録だけです。ログイン情報（cookies.dpapi）とログは写しません。変わったものを 1 分ごとに「PlayCockpit-backup」フォルダへ写します。");
+        c.note(ui, "写すのは設定・ゲーム一覧・タイマー・ワークスペース・デイリー／周回の記録だけです。ログイン情報（cookies.dpapi）とログは写しません。変わったものを 1 分ごとに「BrowserGameLauncher-backup」フォルダへ写します（旧名の「PlayCockpit-backup」があれば、その名前を変えて使います）。");
         if let Some(i) = c.buttons(ui, &[("📂 フォルダを選ぶ", Btn::Normal), ("今すぐ写す", Btn::Normal), ("使わない", Btn::Normal)]) {
             match i {
                 0 => ui.send_t("browse_mirror_dir"),
@@ -1177,7 +1177,7 @@ impl Settings {
         c.h3(ui, "ライセンス・サードパーティ帰属");
         c.note(
             ui,
-            "PlayCockpit: MIT License (Copyright (c) 2026 hhurt21)\n\
+            "ブラゲランチャー（BrowserGame Launcher for DMM、旧 PlayCockpit）: MIT License (Copyright (c) 2026 hhurt21)\n\
              内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n\
              外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n\
              詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。",
@@ -1296,7 +1296,7 @@ impl Settings {
         if let Some(i) = c.choices(ui, "操作がない時間：", &["5 分以上", "10 分以上（おすすめ）", "15 分以上", "30 分以上"], pick(&ri, n(&cold["require_idle_sec"], 600))) {
             ui.send_nested("v08_set", "cold_reload_schedule", "require_idle_sec", json!(ri[i]));
         }
-        c.note(ui, "4 本同時の負荷を測る：play-cockpit.exe --benchmark=60（logs に CSV を保存して自動で閉じます）");
+        c.note(ui, "4 本同時の負荷を測る：browser-game-launcher.exe --benchmark=60（logs に CSV を保存して自動で閉じます）");
         c.h3(ui, "録画・スクショのプライバシーマスク");
         c.note(ui, "名前・ID・石の数などの範囲を選ぶと、スクショ・GIF・動画にだけモザイクを掛けます（プレイ画面には出しません）。");
         let in_game = b(&s["in_game"]);
@@ -1462,7 +1462,7 @@ impl Settings {
             Some(2) => ui.send_t("pad_import"),
             _ => {}
         }
-        c.note(ui, "書き出したファイルは別の PC や別のアプリ（GameDeck／PlayCockpit／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。");
+        c.note(ui, "書き出したファイルは別の PC や別のアプリ（GameDeck／ブラゲランチャー／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。");
         // #2 ホットキー完全カスタマイズ
         c.h3(ui, "ホットキー設定（変更・衝突検知・無効化）");
         if let Some(target_id) = self.capturing_hk.clone() {
@@ -1623,7 +1623,7 @@ impl View for Settings {
         ui.clear(theme::hex(0x1B1D24));
         let mut area = full.pad(16.0, 12.0);
         let head = area.split_top(28.0, 6.0);
-        ui.text(head, "PlayCockpit 設定（F9 で閉じる）", theme::FS_BIG - 1.0, theme::TEXT, true, 0);
+        ui.text(head, "ブラゲランチャー 設定（F9 で閉じる）", theme::FS_BIG - 1.0, theme::TEXT, true, 0);
         self.again = false;
         let sw = (head.w * 0.34).clamp(180.0, 320.0);
         let query = ui.edit(E_SEARCH, Rect::new(head.right() - 98.0 - sw, head.y, sw, 28.0), "", "設定を探す（例：録画・通知・音量）");

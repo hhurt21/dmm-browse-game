@@ -33,7 +33,7 @@ impl DiscordRpc {
         let desired = Arc::new(Mutex::new(Desired {
             enabled,
             app_id,
-            details: "PlayCockpit".to_string(),
+            details: "ブラゲランチャー".to_string(),
             state_text: "ランチャー待機中".to_string(),
         }));
         let status = Arc::new(Mutex::new(if enabled { "接続待機中".into() } else { "オフ".into() }));

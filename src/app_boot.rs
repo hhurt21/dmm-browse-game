@@ -52,7 +52,44 @@ pub(crate) fn app_dir() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."));
-    base.join("PlayCockpit")
+    let dir = base.join("BrowserGameLauncher");
+    // 名前を変えた版（旧 PlayCockpit）のフォルダを一度だけ写す。旧フォルダは消さない（ログイン情報・設定をそのまま使えるように）
+    migrate_old_dir(&base.join("PlayCockpit"), &dir)
+}
+
+/// 旧フォルダの中身を新しいフォルダへ写し、使うフォルダを返す。
+/// 仮フォルダへ全部写せたときだけ新しい名前に切り替える。1 つでも写せなければ仮フォルダを消して
+/// 旧フォルダをそのまま使い、次の起動でやり直す（旧版を起動したままでも設定やログインが欠けないように）
+fn migrate_old_dir(old: &std::path::Path, new: &std::path::Path) -> PathBuf {
+    if new.exists() || !old.is_dir() {
+        return new.to_path_buf();
+    }
+    let tmp = new.with_extension(format!("migrating-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    if copy_dir(old, &tmp).is_ok() && std::fs::rename(&tmp, new).is_ok() {
+        return new.to_path_buf();
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    // 同時に起動した別のウィンドウが先に切り替えた場合は、そちらを使う
+    if new.exists() {
+        new.to_path_buf()
+    } else {
+        old.to_path_buf()
+    }
+}
+
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)?;
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u64, any_game_keeps_bg: bool) -> String {
@@ -223,4 +260,56 @@ pub(crate) fn spawn_watch_worker(log_dir: PathBuf, proxy: EventLoopProxy<UserEve
         }
     });
     tx
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    use super::migrate_old_dir;
+
+    fn tmp_base(tag: &str) -> std::path::PathBuf {
+        let b = std::env::temp_dir().join(format!("bgl_migrate_{tag}_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&b);
+        std::fs::create_dir_all(&b).unwrap();
+        b
+    }
+
+    #[test]
+    fn copies_everything_then_switches() {
+        let b = tmp_base("ok");
+        let old = b.join("PlayCockpit");
+        std::fs::create_dir_all(old.join("WebView2").join("Default")).unwrap();
+        std::fs::write(old.join("settings.json"), "{}").unwrap();
+        std::fs::write(old.join("WebView2").join("Default").join("Cookies"), "c").unwrap();
+        let new = b.join("BrowserGameLauncher");
+        assert_eq!(migrate_old_dir(&old, &new), new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
+        assert!(new.join("WebView2").join("Default").join("Cookies").exists());
+        assert!(old.join("settings.json").exists(), "旧フォルダは残す");
+        let leftovers = std::fs::read_dir(&b).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("migrating")).count();
+        assert_eq!(leftovers, 0);
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn keeps_existing_new_dir() {
+        let b = tmp_base("exists");
+        let old = b.join("PlayCockpit");
+        let new = b.join("BrowserGameLauncher");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("settings.json"), "old").unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("settings.json"), "new").unwrap();
+        assert_eq!(migrate_old_dir(&old, &new), new);
+        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&b);
+    }
+
+    #[test]
+    fn no_old_dir_uses_new() {
+        let b = tmp_base("none");
+        let new = b.join("BrowserGameLauncher");
+        assert_eq!(migrate_old_dir(&b.join("PlayCockpit"), &new), new);
+        assert!(!new.exists());
+        let _ = std::fs::remove_dir_all(&b);
+    }
 }

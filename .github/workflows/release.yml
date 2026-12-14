@@ -35,9 +35,9 @@ jobs:
           if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "Cargo.toml version not found" }
           $ver = $Matches[1]
           $tag = if ("${{ github.ref_name }}" -match '^v') { "${{ github.ref_name }}" } else { "v$ver" }
-          $exeName = "play-cockpit-$tag.exe"
+          $exeName = "browser-game-launcher-$tag.exe"
           $dst = "target\release\$exeName"
-          Copy-Item "target\release\play-cockpit.exe" $dst -Force
+          Copy-Item "target\release\browser-game-launcher.exe" $dst -Force
           $mb = (Get-Item $dst).Length / 1MB
           if ($mb -gt 3.0) { throw "exe size exceeds 3.0 MB ($mb MB)" }
           $sha = (Get-FileHash -Algorithm SHA256 $dst).Hash.ToLower()

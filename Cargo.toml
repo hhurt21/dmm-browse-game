@@ -1,5 +1,5 @@
 [package]
-name = "play-cockpit"
+name = "browser-game-launcher"
 version = "0.4.0"
 edition = "2021"
 license = "MIT"

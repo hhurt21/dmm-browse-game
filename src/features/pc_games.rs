@@ -1078,7 +1078,7 @@ pub fn terminate_process(pid: u32) -> bool {
     }
 }
 
-/// PC ゲーム用デスクトップショートカット（`play-cockpit.exe --pc-game=<id>`）を作成する
+/// PC ゲーム用デスクトップショートカット（`browser-game-launcher.exe --pc-game=<id>`）を作成する
 pub fn create_pc_shortcut(g: &PcGame) -> Result<PathBuf, String> {
     use windows::core::{HSTRING, Interface};
     use windows::Win32::System::Com::{
@@ -1119,7 +1119,7 @@ pub fn create_pc_shortcut(g: &PcGame) -> Result<PathBuf, String> {
             link.SetPath(&HSTRING::from(&exe_str)).map_err(|e| format!("SetPath失敗: {e}"))?;
             link.SetArguments(&HSTRING::from(format!("--pc-game={}", g.id)))
                 .map_err(|e| format!("SetArguments失敗: {e}"))?;
-            link.SetDescription(&HSTRING::from(format!("{file_stem} - PlayCockpit")))
+            link.SetDescription(&HSTRING::from(format!("{file_stem} - ブラゲランチャー")))
                 .map_err(|e| format!("SetDescription失敗: {e}"))?;
             link.SetIconLocation(&HSTRING::from(icon_src), 0)
                 .map_err(|e| format!("SetIconLocation失敗: {e}"))?;
