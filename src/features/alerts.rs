@@ -301,7 +301,7 @@ fn winhttp_post_json(url: &str, body: &str) -> Result<u32, String> {
     let host_w: Vec<u16> = host.encode_utf16().chain(Some(0)).collect();
     let path_w: Vec<u16> = format!("/{path}").encode_utf16().chain(Some(0)).collect();
     let verb: Vec<u16> = "POST".encode_utf16().chain(Some(0)).collect();
-    let agent: Vec<u16> = "PlayCockpit".encode_utf16().chain(Some(0)).collect();
+    let agent: Vec<u16> = "BrowserGameLauncher".encode_utf16().chain(Some(0)).collect();
     let headers: Vec<u16> = "Content-Type: application/json\r\n".encode_utf16().collect();
     unsafe {
         let ses = WinHttpOpen(PCWSTR(agent.as_ptr()), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, PCWSTR::null(), PCWSTR::null(), 0);

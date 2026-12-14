@@ -77,7 +77,7 @@ pub fn render(title: &str, sub: &str, lines: &[String], shot: Option<(u32, u32, 
                 rt.DrawBitmap(&b, Some(&D2D_RECT_F { left: dx, top: y + 10.0, right: dx + dw, bottom: y + 10.0 + *sh as f32 * scale }), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
             }
         }
-        text("PlayCockpit", 15.0, false, theme::hex(0x6B7A99), D2D_RECT_F { left: W as f32 - 220.0, top: h as f32 - 30.0, right: W as f32 - pad, bottom: h as f32 - 6.0 });
+        text("ブラゲランチャー", 15.0, false, theme::hex(0x6B7A99), D2D_RECT_F { left: W as f32 - 220.0, top: h as f32 - 30.0, right: W as f32 - pad, bottom: h as f32 - 6.0 });
         rt.EndDraw(None, None).ok()?;
         drop(rt);
         let mut buf = vec![0u8; (W * h * 4) as usize];

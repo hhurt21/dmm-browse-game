@@ -1,6 +1,6 @@
-# PlayCockpit 技術的透明性・非干渉ポリシー＆免責事項
+# ブラゲランチャー 技術的透明性・非干渉ポリシー＆免責事項
 
-PlayCockpit（`play-cockpit`）は、PC アプリゲームおよびブラウザゲームを **整理・起動・表示・録画・高画質化するための非公式統合ランチャー＆プレイヤー** です。  
+ブラゲランチャー（旧名 PlayCockpit、exe 名 `browser-game-launcher`）は、PC アプリゲームおよびブラウザゲームを **整理・起動・表示・録画・高画質化するための非公式統合ランチャー＆プレイヤー** です。  
 ここでは、「絶対にしないこと」と「快適性・機能実現のために実際に行う技術的処理」を隠さず正確に開示します。
 
 ---
@@ -48,7 +48,7 @@ PlayCockpit（`play-cockpit`）は、PC アプリゲームおよびブラウザ�
 | 通信先 | 送信・取得する内容 | 発生するタイミング |
 | :--- | :--- | :--- |
 | ユーザーが登録したゲーム URL | 通常のゲーム画面・通信（WebView2 標準） | ゲーム起動・閲覧時 |
-| 登録ページの `og:image` / `favicon` / 詳細ページ | タイトル・アイコン画像取得（`User-Agent: PlayCockpit/0.1`、追加 Cookie なし） | ゲーム登録・再取得時 |
+| 登録ページの `og:image` / `favicon` / 詳細ページ | タイトル・アイコン画像取得（`User-Agent: BrowserGameLauncher/0.1`、追加 Cookie なし） | ゲーム登録・再取得時 |
 | `https://api.github.com/repos/hhurt21/play-cockpit/releases/latest` | 最新版タグと Releases URL の JSON 取得のみ | 起動時（`check_updates` ON 時）または手動確認時 |
 | `https://raw.githubusercontent.com/Blinue/Magpie/<固定コミット>/src/Effects/...` | 外部シェーダー（`.hlsl`）取得＋SHA-256 照合 | `F9` でユーザーが明示的に取得操作をした時のみ |
 | Discord ローカル Named Pipe (`\\.\pipe\discord-ipc-0..9`) | 起動中ゲーム名等のステータス表示（ローカル PC 内通信） | Discord RPC を ON にした時のみ |
@@ -58,7 +58,7 @@ PlayCockpit（`play-cockpit`）は、PC アプリゲームおよびブラウザ�
 
 | データ種別 | 通常時の保存先 | ポータブルモード時（`portable.flag` 配置） |
 | :--- | :--- | :--- |
-| 設定・ゲーム一覧・PC ゲーム登録・メモ・ログ・録画 | `%LOCALAPPDATA%\PlayCockpit` | `exe` と同じフォルダの `data\` |
+| 設定・ゲーム一覧・PC ゲーム登録・メモ・ログ・録画 | `%LOCALAPPDATA%\BrowserGameLauncher` | `exe` と同じフォルダの `data\` |
 | ログイン Cookie（WebView2 セッション保持） | `%LOCALAPPDATA%\DmmSharedAuth\cookies.dpapi` | `exe` と同じフォルダの `data\cookies.dpapi` |
 
 > **DPAPI 暗号化についての補足**：`cookies.dpapi` は Windows DPAPI（現在ユーザー専用暗号化）で保護されます。配布用 `.exe` や診断レポートには含まれませんが、同一 Windows ユーザー権限で動作する別プログラムからの隔離を完全に保証するものではないため、信頼できないソフトと同一環境を共有しないでください。

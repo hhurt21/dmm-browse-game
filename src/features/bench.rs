@@ -2,7 +2,7 @@
 //!
 //! お気に入り（無ければ登録順）から最大 4 本を起動して全体管理ビューに並べ、
 //! 慣らし 30 秒のあと 1 秒ごとに「各ゲームの実測 FPS」「全体の RAM」を記録して
-//! `%LOCALAPPDATA%\PlayCockpit\logs\benchmark-日時.csv` に書き、終わったらアプリを閉じる。
+//! `%LOCALAPPDATA%\BrowserGameLauncher\logs\benchmark-日時.csv` に書き、終わったらアプリを閉じる。
 //! 1% Low FPS は 1 秒ごとの FPS の下位 1%（1 秒単位なので、フレーム単位の 1% Low より粗い）。
 
 #[allow(unused_imports)]

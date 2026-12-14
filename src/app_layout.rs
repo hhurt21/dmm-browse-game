@@ -311,7 +311,7 @@ pub(crate) fn layout_detached_windows(sessions: &[Session], settings: &config::S
         }
         let name = sessions.iter().find(|s| s.sid == w.active).map(|s| s.label()).unwrap_or_default();
         let extra = if w.tabs.len() >= 2 { format!("（タブ {} 件）", w.tabs.len()) } else { String::new() };
-        window_detach::set_title(w.id, &format!("{name}{extra} - PlayCockpit 分離ウィンドウ"));
+        window_detach::set_title(w.id, &format!("{name}{extra} - ブラゲランチャー 分離ウィンドウ"));
     }
 }
 
