@@ -1,4 +1,6 @@
 # 更新したあと最初の 1 回だけ出す変更点。「版\t内容」の行（版は Cargo.toml の version と同じにする）
+0.5.0	アプリ名を「ブラゲランチャー」（英語名 BrowserGame Launcher for DMM）へ変更
+0.5.0	exe 名を browser-game-launcher.exe、保存先を %LOCALAPPDATA%\BrowserGameLauncher へ変更（旧 PlayCockpit から自動移行）
 0.4.0	F9 の設定に検索欄（名前で探して、押すとその場所へ飛びます）
 0.4.0	キーの割り当てを書き出す／読み込む（別の PC・別のアプリへ移せます）
 0.4.0	PC 版ゲームも統計とトレイのメニューに出るように
