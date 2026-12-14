@@ -1,6 +1,6 @@
 # ブラゲランチャー 技術的透明性・非干渉ポリシー＆免責事項
 
-ブラゲランチャー（旧名 PlayCockpit、exe 名 `play-cockpit`）は、PC アプリゲームおよびブラウザゲームを **整理・起動・表示・録画・高画質化するための非公式統合ランチャー＆プレイヤー** です。  
+ブラゲランチャー（旧名 PlayCockpit、exe 名 `browser-game-launcher`）は、PC アプリゲームおよびブラウザゲームを **整理・起動・表示・録画・高画質化するための非公式統合ランチャー＆プレイヤー** です。  
 ここでは、「絶対にしないこと」と「快適性・機能実現のために実際に行う技術的処理」を隠さず正確に開示します。
 
 ---
@@ -58,7 +58,7 @@
 
 | データ種別 | 通常時の保存先 | ポータブルモード時（`portable.flag` 配置） |
 | :--- | :--- | :--- |
-| 設定・ゲーム一覧・PC ゲーム登録・メモ・ログ・録画 | `%LOCALAPPDATA%\PlayCockpit` | `exe` と同じフォルダの `data\` |
+| 設定・ゲーム一覧・PC ゲーム登録・メモ・ログ・録画 | `%LOCALAPPDATA%\BrowserGameLauncher` | `exe` と同じフォルダの `data\` |
 | ログイン Cookie（WebView2 セッション保持） | `%LOCALAPPDATA%\DmmSharedAuth\cookies.dpapi` | `exe` と同じフォルダの `data\cookies.dpapi` |
 
 > **DPAPI 暗号化についての補足**：`cookies.dpapi` は Windows DPAPI（現在ユーザー専用暗号化）で保護されます。配布用 `.exe` や診断レポートには含まれませんが、同一 Windows ユーザー権限で動作する別プログラムからの隔離を完全に保証するものではないため、信頼できないソフトと同一環境を共有しないでください。

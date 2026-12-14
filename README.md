@@ -1,6 +1,6 @@
 # ブラゲランチャー（BrowserGame Launcher for DMM）
 
-旧名 PlayCockpit。exe 名（`play-cockpit.exe`）とデータ保存先（`%LOCALAPPDATA%\PlayCockpit`）は互換のため旧名のままです。
+旧名 PlayCockpit。exe 名は `browser-game-launcher.exe`、データ保存先は `%LOCALAPPDATA%\BrowserGameLauncher` です。PlayCockpit から更新した場合は、最初の起動で旧 `%LOCALAPPDATA%\PlayCockpit` の中身を写します（旧フォルダは残します）。
 
 > **English Summary:** BrowserGame Launcher for DMM (formerly PlayCockpit) is an unofficial, open-source native Windows launcher and multi-view cockpit for local PC games (`.exe`) and `https://` browser games, built with Rust, Direct2D, Direct3D 11, WebView2, and Media Foundation. It integrates per-game D3D11 GPU upscaling, WASAPI + MP4 recording, multi-window layouts, and optional platform scheme launching. Provided as-is under the MIT License; all trademarks belong to their respective owners.
 
@@ -46,7 +46,7 @@ flowchart LR
   - カーネルモード・アンチチート（GameGuard, Easy Anti-Cheat, XIGNCODE3, Vanguard, BattlEye 等）を搭載したオンラインゲームでは、外部プロセスからの `OpenProcess` やオーバーレイが誤検知・強制終了・規約違反と判定される可能性があります。
   - **「⚡ 優先度ブースト」は既定 OFF** としています。アンチチート搭載ゲームでは優先度変更やオーバーレイ機能を有効化せず、各ゲーム規約をご確認のうえ自己責任でご利用ください。
 - **WebView2 のセキュリティ方針**：Chromium の Site Isolation（オリジン分離）は無効化しません。
-- **データ保存先の完全分離**：設定・ゲーム一覧・録画・ログイン保持（DPAPI 暗号化）はすべて `%LOCALAPPDATA%\PlayCockpit`（ポータブルモード時は `exe` と同じフォルダの `data\`）に保存され、別アプリとは完全に分離されています。
+- **データ保存先の完全分離**：設定・ゲーム一覧・録画・ログイン保持（DPAPI 暗号化）はすべて `%LOCALAPPDATA%\BrowserGameLauncher`（ポータブルモード時は `exe` と同じフォルダの `data\`）に保存され、別アプリとは完全に分離されています。
 
 ---
 
@@ -70,7 +70,7 @@ flowchart LR
 ### 2. ブラウザゲーム・マルチビュー統合（`Ctrl+M`・`F7`）
 - **任意 `https://` Web ゲーム対応**：初期状態は空からスタートし、任意の `https://` URL の登録、外部カタログ JSON（`catalog.json`）の取り込み、DMM / FANZA URL 登録に対応しています。
 - **全体管理ビュー（Multi-View / `Ctrl+M`）**：複数ゲームを 1 画面に並べて同時監視・操作（`自動格子 / 2列 / 3列 / 主画面+一覧` レイアウト、選択／非選択タイルの独立 FPS 上限、ドラッグで別ウィンドウへ分離＆タブ合体、ワークスペース保存）。
-- **D3D11 GPU アップスケーラー（`F9` → 画質・表示・音声）**：`Anime4K-v3.2-Upscale-CNN-x2-M`・`FSR 1.0`・`CAS`・MagpieFX v4 外部シェーダー（`%LOCALAPPDATA%\PlayCockpit\shaders\`）に対応。いつでも `F6` で原画質へ戻せます。
+- **D3D11 GPU アップスケーラー（`F9` → 画質・表示・音声）**：`Anime4K-v3.2-Upscale-CNN-x2-M`・`FSR 1.0`・`CAS`・MagpieFX v4 外部シェーダー（`%LOCALAPPDATA%\BrowserGameLauncher\shaders\`）に対応。いつでも `F6` で原画質へ戻せます。
 - **音声付き MP4 録画＆リプレイバッファ（`Shift+F10` / `Ctrl+Shift+F10` / `Alt+F10`）**：Windows 標準 Direct3D 11＋Media Foundation＋WASAPI Process Loopback による単体動作（AV1 / H.264 自動選択、外部 `ffmpeg.exe` 連携可）。
 - **省メモリ＆固まり監視・サイドパネル**：WebView2 レンダラー分離、DXGI VRAM 監視、タイマー・スタミナ・デイリー・周回集計・戦略メモオーバーレイ・コマンドパレット（`Ctrl+K`）を搭載。
 
@@ -84,7 +84,7 @@ flowchart LR
 - **GPU**: Direct3D 11 対応 GPU（GPU 超解像・ハードウェア動画録画利用時）
 
 ### 配布バイナリを使う場合
-1. [GitHub Releases](https://github.com/hhurt21/dmm-browse-game/releases) から `play-cockpit-vX.Y.Z.exe`（単体実行ファイル）と `play-cockpit-vX.Y.Z.exe.sha256` をダウンロードします。
+1. [GitHub Releases](https://github.com/hhurt21/dmm-browse-game/releases) から `browser-game-launcher-vX.Y.Z.exe`（単体実行ファイル）と `browser-game-launcher-vX.Y.Z.exe.sha256` をダウンロードします。
 2. 任意のフォルダへ置いて起動します（ポータブル運用する場合は同フォルダに空ファイル `portable.flag` を置くと設定類が `data\` に保存されます）。
 
 #### Windows SmartScreen 警告・AV 誤検知・SHA-256 検証について
@@ -92,16 +92,16 @@ flowchart LR
 
 1. **SHA-256 ハッシュ検証（PowerShell）**：
    ```powershell
-   Get-FileHash .\play-cockpit-vX.Y.Z.exe -Algorithm SHA256
-   Get-Content .\play-cockpit-vX.Y.Z.exe.sha256
+   Get-FileHash .\browser-game-launcher-vX.Y.Z.exe -Algorithm SHA256
+   Get-Content .\browser-game-launcher-vX.Y.Z.exe.sha256
    ```
 2. **ビルド来歴（Build Provenance）とソースコードからの自前ビルド**：
    ```powershell
    cargo clippy --all-targets -- -D warnings
    cargo test --release
-   cargo build --release        # target\release\play-cockpit.exe を生成
+   cargo build --release        # target\release\browser-game-launcher.exe を生成
    # または
-   pwsh tools\release.ps1       # target\release\play-cockpit-vX.Y.Z.exe と .sha256 を生成
+   pwsh tools\release.ps1       # target\release\browser-game-launcher-vX.Y.Z.exe と .sha256 を生成
    ```
    ※ 自己検証のうえで SmartScreen を通過する場合は「詳細情報」→「実行」を選択してください。アプリ内からの未署名 `.exe` 自動ダウンロード・自己置換は行いません。
 
@@ -116,7 +116,7 @@ flowchart LR
 | `F5` / `Shift+F5` | 再読込 / スーパーリロード |
 | `F6` / `F7` | 原画質へ戻す / ランチャーへ戻る（ゲームは裏で継続） |
 | `F9` / `F11` | 設定メニュー / フルスクリーン |
-| `F10` / `Ctrl+F10` | PNG スクショ / 軽量 GIF クリップ（`%LOCALAPPDATA%\PlayCockpit\clips\`） |
+| `F10` / `Ctrl+F10` | PNG スクショ / 軽量 GIF クリップ（`%LOCALAPPDATA%\BrowserGameLauncher\clips\`） |
 | `Shift+F10` | MP4 動画録画 開始・停止 |
 | `Ctrl+Shift+F10` / `Alt+F10` | リプレイ待機 ON/OFF / リプレイ即保存 |
 | `Ctrl+M` / `Ctrl+K` | 全体管理ビュー切替 / コマンドパレット |
@@ -130,7 +130,7 @@ flowchart LR
 | `--game=<id または URL>` | 指定のブラウザゲームを直接起動 |
 | `--profile=<名>` | 別アカウント用プロファイルで起動 |
 | `--workspace=<名前>` | 保存したワークスペース配置で起動 |
-| `--benchmark=60` | `play-cockpit.exe --benchmark=60` で 4 本負荷計測（`logs\benchmark-日時.csv` 保存後終了） |
+| `--benchmark=60` | `browser-game-launcher.exe --benchmark=60` で 4 本負荷計測（`logs\benchmark-日時.csv` 保存後終了） |
 | `--mute` / `--minimized` | 消音開始 / 最小化（トレイ設定時はトレイ）開始 |
 
 ---

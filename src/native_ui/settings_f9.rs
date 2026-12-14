@@ -1296,7 +1296,7 @@ impl Settings {
         if let Some(i) = c.choices(ui, "操作がない時間：", &["5 分以上", "10 分以上（おすすめ）", "15 分以上", "30 分以上"], pick(&ri, n(&cold["require_idle_sec"], 600))) {
             ui.send_nested("v08_set", "cold_reload_schedule", "require_idle_sec", json!(ri[i]));
         }
-        c.note(ui, "4 本同時の負荷を測る：play-cockpit.exe --benchmark=60（logs に CSV を保存して自動で閉じます）");
+        c.note(ui, "4 本同時の負荷を測る：browser-game-launcher.exe --benchmark=60（logs に CSV を保存して自動で閉じます）");
         c.h3(ui, "録画・スクショのプライバシーマスク");
         c.note(ui, "名前・ID・石の数などの範囲を選ぶと、スクショ・GIF・動画にだけモザイクを掛けます（プレイ画面には出しません）。");
         let in_game = b(&s["in_game"]);

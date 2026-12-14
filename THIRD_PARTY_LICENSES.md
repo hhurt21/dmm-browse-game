@@ -1,6 +1,6 @@
 # サードパーティライセンス・著作権表記 (`THIRD_PARTY_LICENSES.md`)
 
-ブラゲランチャー（旧名 PlayCockpit、exe 名 `play-cockpit`）本体は [MIT License](LICENSE) で公開されています。  
+ブラゲランチャー（旧名 PlayCockpit、exe 名 `browser-game-launcher`）本体は [MIT License](LICENSE) で公開されています。  
 本ソフトウェアに組み込まれているサードパーティ製コード・シェーダー・依存クレート、およびユーザーが任意で外部取得できるシェーダーのライセンス条件は以下のとおりです。
 
 ---

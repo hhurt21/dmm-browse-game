@@ -2,7 +2,7 @@
 
 ## 1. 導入と起動（1 分）
 
-1. [GitHub Releases](https://github.com/hhurt21/play-cockpit/releases) から `play-cockpit-vX.Y.Z.exe`（単体実行ファイル）と `.sha256` ファイルをダウンロードします。
+1. [GitHub Releases](https://github.com/hhurt21/play-cockpit/releases) から `browser-game-launcher-vX.Y.Z.exe`（単体実行ファイル）と `.sha256` ファイルをダウンロードします。
 2. 好きなフォルダに置いてダブルクリックで起動します。
    - Windows 10 / 11（64bit）と Microsoft Edge WebView2 ランタイムが必要です（Windows 11 は標準搭載）。
    - **SmartScreen 警告やセキュリティソフトの警告が出た場合**：個人開発の未署名 `.exe` のため警告が出る場合があります。配布ページの `.sha256` と `Get-FileHash` を照合して改ざんがないことを確認したうえで（「詳細情報」→「実行」）、またはソースコードから自前ビルドしてご利用ください。
@@ -56,7 +56,7 @@
 
 ## 5. ポータブルモード
 
-`play-cockpit.exe` と同じフォルダに `portable.flag` という名前の空ファイルを置くと、設定・ログイン Cookie・ログ・スクショ・録画・PC ゲーム一覧をすべて `exe` の横の `data` フォルダに保存します（未配置時は `%LOCALAPPDATA%\PlayCockpit`）。  
+`browser-game-launcher.exe` と同じフォルダに `portable.flag` という名前の空ファイルを置くと、設定・ログイン Cookie・ログ・スクショ・録画・PC ゲーム一覧をすべて `exe` の横の `data` フォルダに保存します（未配置時は `%LOCALAPPDATA%\PlayCockpit`）。  
 ※ ログイン保持（`cookies.dpapi`）は DPAPI（PC・ユーザー固有）のため、別 PC へ移した際は再ログインが必要です。
 
 ---
@@ -86,6 +86,6 @@
 
 ### アンインストール・完全削除
 ブラゲランチャーはインストーラーやレジストリの自動登録を行いません。完全に削除したい場合は以下を削除してください：
-1. 配置した `play-cockpit*.exe` 本体（ポータブル運用時は同じフォルダの `data\` ごと削除）
-2. 通常運用時のデータ保存フォルダ：`%LOCALAPPDATA%\PlayCockpit`
+1. 配置した `browser-game-launcher*.exe` 本体（旧版の `play-cockpit*.exe` も）（ポータブル運用時は同じフォルダの `data\` ごと削除）
+2. 通常運用時のデータ保存フォルダ：`%LOCALAPPDATA%\BrowserGameLauncher`（旧版を使っていた場合は `%LOCALAPPDATA%\PlayCockpit` も）
 3. 必要に応じて作成したデスクトップ上のショートカット（`.lnk`）
