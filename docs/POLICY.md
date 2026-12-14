@@ -48,7 +48,7 @@
 | 通信先 | 送信・取得する内容 | 発生するタイミング |
 | :--- | :--- | :--- |
 | ユーザーが登録したゲーム URL | 通常のゲーム画面・通信（WebView2 標準） | ゲーム起動・閲覧時 |
-| 登録ページの `og:image` / `favicon` / 詳細ページ | タイトル・アイコン画像取得（`User-Agent: PlayCockpit/0.1`、追加 Cookie なし） | ゲーム登録・再取得時 |
+| 登録ページの `og:image` / `favicon` / 詳細ページ | タイトル・アイコン画像取得（`User-Agent: BrowserGameLauncher/0.1`、追加 Cookie なし） | ゲーム登録・再取得時 |
 | `https://api.github.com/repos/hhurt21/play-cockpit/releases/latest` | 最新版タグと Releases URL の JSON 取得のみ | 起動時（`check_updates` ON 時）または手動確認時 |
 | `https://raw.githubusercontent.com/Blinue/Magpie/<固定コミット>/src/Effects/...` | 外部シェーダー（`.hlsl`）取得＋SHA-256 照合 | `F9` でユーザーが明示的に取得操作をした時のみ |
 | Discord ローカル Named Pipe (`\\.\pipe\discord-ipc-0..9`) | 起動中ゲーム名等のステータス表示（ローカル PC 内通信） | Discord RPC を ON にした時のみ |

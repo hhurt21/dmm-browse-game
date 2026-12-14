@@ -8586,7 +8586,7 @@ fn main() -> wry::Result<()> {
                         Some("export_backup") => {
                             let backup = config::export_backup_json(&games, &settings, &timers, &groups);
                             if let Ok(text) = serde_json::to_string_pretty(&backup) {
-                                let name = format!("play-cockpit-backup-{}.json", timer::now_unix_i64());
+                                let name = format!("browser-game-launcher-backup-{}.json", timer::now_unix_i64());
                                 if let Some(p) = winutil::save_file_dialog(&name, "JSON (*.json)", "*.json") {
                                     let msg = if std::fs::write(&p, text.as_bytes()).is_ok() {
                                         format!("設定・マイゲームのバックアップを保存しました：{}", p.display())
