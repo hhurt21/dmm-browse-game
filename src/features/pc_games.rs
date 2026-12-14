@@ -178,10 +178,15 @@ impl PcGame {
         if id.is_empty() {
             return None;
         }
-        let game_type = match v["game_type"].as_str().unwrap_or("CUSTOM") {
-            "ACL" => "ACL".to_string(),
-            "GCL" => "GCL".to_string(),
-            _ => "CUSTOM".to_string(),
+        let raw_gt = v["game_type"].as_str().unwrap_or("CUSTOM");
+        let game_type = if matches!(raw_gt, "ACL" | "GCL" | "STEAM" | "EPIC") {
+            raw_gt.to_string()
+        } else if id.starts_with("steam_") {
+            "STEAM".to_string()
+        } else if id.starts_with("epic_") {
+            "EPIC".to_string()
+        } else {
+            "CUSTOM".to_string()
         };
         let exe_path = v["exe_path"].as_str().unwrap_or("").to_string();
         let install_dir = v["install_dir"].as_str().unwrap_or("").to_string();
@@ -334,10 +339,15 @@ impl PcStore {
         } else {
             PcStore::default()
         };
-        // 初回または空のときは自動で dmmgame.cnf をスキャン
+        // 初回または空のときは自動で dmmgame.cnf + Steam/Epic をスキャン。既存リストがある場合も Steam を自動検出する
         if store.games.is_empty() {
             let (added, _) = store.rescan_default();
             if added > 0 {
+                store.save(dir);
+            }
+        } else if !cfg!(test) {
+            let (added, updated) = store.rescan_steam();
+            if added > 0 || updated > 0 {
                 store.save(dir);
             }
         }
@@ -393,6 +403,10 @@ impl PcStore {
         self.merge_detected(detected)
     }
 
+    pub fn rescan_steam(&mut self) -> (usize, usize) {
+        self.merge_detected(super::stores::scan_steam())
+    }
+
     /// 検出一覧を既存リストにマージする（ユーザー設定・プレイ時間・お気に入りは上書きしない）
     pub fn merge_detected(&mut self, detected: Vec<PcGame>) -> (usize, usize) {
         let mut added = 0usize;
@@ -400,6 +414,10 @@ impl PcStore {
         for d in detected {
             if let Some(ex) = self.games.iter_mut().find(|g| g.id.eq_ignore_ascii_case(&d.id)) {
                 let mut ch = false;
+                if ex.game_type != d.game_type && !d.game_type.is_empty() {
+                    ex.game_type = d.game_type.clone();
+                    ch = true;
+                }
                 if ex.install_dir != d.install_dir && !d.install_dir.is_empty() {
                     ex.install_dir = d.install_dir;
                     ch = true;
@@ -458,6 +476,12 @@ impl PcStore {
                     let today = if g.play_today_date == today_ymd { g.play_secs_today } else { 0 };
                     m.insert("play_secs_today".into(), json!(today));
                     m.insert("launch_mode_label".into(), json!(launch_mode_label(&g.launch_mode)));
+                    let icon_path = (g.game_type == "STEAM")
+                        .then(|| super::stores::steam_icon_path(&g.id))
+                        .flatten()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    m.insert("icon_path".into(), json!(icon_path));
                     if let Some(r) = running.get(&g.id) {
                         m.insert("running".into(), json!(true));
                         m.insert("pid".into(), json!(r.pid));
@@ -1346,5 +1370,21 @@ mod tests {
         assert_eq!(loaded.groups[0].delay_ms, 2500);
         assert_eq!(loaded.external.args_template, "--run {product_id}");
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn steam_and_epic_types_survive_json_roundtrip_and_heal() {
+        let sg = PcGame::new_detected("steam_440".into(), "STEAM".into(), "C:\\Steam".into(), String::new(), String::new(), true);
+        let parsed = PcGame::from_json(&sg.to_json()).unwrap();
+        assert_eq!(parsed.game_type, "STEAM");
+
+        let mut broken = sg.to_json();
+        broken["game_type"] = json!("CUSTOM");
+        let healed = PcGame::from_json(&broken).unwrap();
+        assert_eq!(healed.game_type, "STEAM");
+
+        let eg = PcGame::new_detected("epic_Sugar".into(), "EPIC".into(), "C:\\Epic".into(), String::new(), String::new(), true);
+        let parsed_e = PcGame::from_json(&eg.to_json()).unwrap();
+        assert_eq!(parsed_e.game_type, "EPIC");
     }
 }

@@ -3274,13 +3274,21 @@ fn main() -> wry::Result<()> {
                     let cur_sess = target_sid_for_focus(view_mode, focused_sid, &sessions)
                         .and_then(|id| sessions.iter().find(|s| s.sid == id))
                         .or_else(|| sessions.last());
-                    let next_pc = features::pc_games::scan_running_pc_games(&pc_store.games, &pc_running);
-                    let pc_state_changed = next_pc.len() != pc_running.len()
-                        || next_pc.keys().any(|k| {
-                            let n = &next_pc[k];
-                            pc_running.get(k).map(|o| o.pid != n.pid || o.hwnd != n.hwnd).unwrap_or(true)
-                        });
-                    pc_running = next_pc;
+                    let pc_poll_now = view_mode == ViewMode::Launcher
+                        || !pc_running.is_empty()
+                        || pc_save_tick.is_multiple_of(3);
+                    let pc_state_changed = if pc_poll_now {
+                        let next_pc = features::pc_games::scan_running_pc_games(&pc_store.games, &pc_running);
+                        let ch = next_pc.len() != pc_running.len()
+                            || next_pc.keys().any(|k| {
+                                let n = &next_pc[k];
+                                pc_running.get(k).map(|o| o.pid != n.pid || o.hwnd != n.hwnd).unwrap_or(true)
+                            });
+                        pc_running = next_pc;
+                        ch
+                    } else {
+                        false
+                    };
                     let now_u_pc = timer::now_unix_i64();
                     let mut pc_up_dropped = false;
                     for (gid, r) in &mut pc_running {
@@ -3341,7 +3349,7 @@ fn main() -> wry::Result<()> {
                         pc_store.save(&dir);
                         pc_dirty = false;
                     }
-                    if pc_state_changed || !pc_running.is_empty() || pc_up_dropped {
+                    if pc_state_changed || pc_up_dropped || (view_mode == ViewMode::Launcher && !pc_running.is_empty()) {
                         native_host::launcher_pc_data(pc_store.to_ui_json(
                             &pc_running,
                             pc_rec_id.as_deref(),
@@ -8812,6 +8820,14 @@ fn main() -> wry::Result<()> {
                             native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
                             native_host::toast(&format!("DMM PC ゲームを再検出しました（新規 {added} 件 / 更新 {updated} 件）"), None, 5000, false);
                             spawn_pc_title_fetch(pc_store.auto_named_targets(), proxy.clone());
+                        }
+                        Some("steam_rescan") => {
+                            let (added, updated) = pc_store.rescan_steam();
+                            pc_store.save(&dir);
+                            pc_running = features::pc_games::scan_running_pc_games(&pc_store.games, &pc_running);
+                            let (td, _, _) = watch::now_local_hm();
+                            native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));
+                            native_host::toast(&format!("Steam ゲームを再検出しました（新規 {added} 件 / 更新 {updated} 件）"), None, 5000, false);
                         }
                         Some("pc_set_sort") => {
                             pc_store.sort_mode = features::pc_games::norm_pc_sort(v["sort"].as_str().unwrap_or("favorite"));

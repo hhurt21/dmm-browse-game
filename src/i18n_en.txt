@@ -811,6 +811,13 @@ F9 設定	F9 settings
 共通画質：	Shared quality:
 ⏮ 前回を再開	⏮ Resume last session
 🖥️ PC版ゲーム（{}）	🖥️ PC games ({})
+🎮 Steam（{}）	🎮 Steam ({})
+🔄 Steam ゲームを再検出	🔄 Re-scan Steam games
+インストール済みの Steam ゲーム（libraryfolders.vdf / appmanifest）を再スキャンします	Re-scan installed Steam games (libraryfolders.vdf / appmanifest)
+Steam：インストール済み {} / 全 {} 件 ・ 起動中 {} 件	Steam: installed {} / total {} · running {}
+Steam ゲームを絞り込み（名前・AppID・タグ・メモ）	Filter Steam games (name, AppID, tag, memo)
+インストール済みの Steam ゲームが見つかりませんでした。\nSteam でゲームをインストールして「🔄 Steam ゲームを再検出」を押してください。	No installed Steam games were found.\nInstall games in Steam and press "🔄 Re-scan Steam games".
+Steam ゲームを再検出しました（新規 {} 件 / 更新 {} 件）	Re-scanned Steam games (new {}, updated {})
 🎮 ブラウザ（{}）	🎮 Browser ({})
 🔍 検索追加（{}）	🔍 Search & add ({})
 🎞 ギャラリー	🎞 Gallery

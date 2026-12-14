@@ -100,21 +100,52 @@ pub fn parse_epic_item(text: &str) -> Option<(String, String, String, String)> {
 }
 
 fn steam_root() -> Option<PathBuf> {
-    use windows::core::w;
-    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
-    let mut buf = [0u16; 520];
-    let mut len = (buf.len() * 2) as u32;
-    let ok = unsafe {
-        RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Valve\\Steam"), w!("SteamPath"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len))
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        use windows::core::w;
+        use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
+        let mut buf = [0u16; 520];
+        let mut len = (buf.len() * 2) as u32;
+        let ok = unsafe {
+            RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Valve\\Steam"), w!("SteamPath"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut len))
+        }
+        .is_ok();
+        let from_reg = ok
+            .then(|| {
+                let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+                PathBuf::from(String::from_utf16_lossy(&buf[..n]).replace('/', "\\"))
+            })
+            .filter(|p| p.is_dir());
+        from_reg.or_else(|| [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"].iter().map(PathBuf::from).find(|p| p.is_dir()))
+    })
+    .clone()
+}
+
+/// Steam のローカルキャッシュ（librarycache）からアイコン／ヘッダー画像のパスを探す
+pub fn steam_icon_path(game_id: &str) -> Option<PathBuf> {
+    let appid = game_id.strip_prefix("steam_")?;
+    if appid.is_empty() || !appid.chars().all(|c| c.is_ascii_digit()) {
+        return None;
     }
-    .is_ok();
-    let from_reg = ok
-        .then(|| {
-            let n = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-            PathBuf::from(String::from_utf16_lossy(&buf[..n]).replace('/', "\\"))
-        })
-        .filter(|p| p.is_dir());
-    from_reg.or_else(|| [r"C:\Program Files (x86)\Steam", r"C:\Program Files\Steam"].iter().map(PathBuf::from).find(|p| p.is_dir()))
+    let cache = steam_root()?.join("appcache").join("librarycache");
+    if !cache.is_dir() {
+        return None;
+    }
+    for rel in [
+        format!("{appid}_icon.jpg"),
+        format!("{appid}_icon.png"),
+        format!("{appid}_header.jpg"),
+        format!("{appid}_library_600x900.jpg"),
+        format!("{appid}\\header.jpg"),
+        format!("{appid}\\library_600x900.jpg"),
+        format!("{appid}\\logo.png"),
+    ] {
+        let p = cache.join(rel);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
 }
 
 /// Steam のインストール済みゲーム
