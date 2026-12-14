@@ -17,6 +17,7 @@ use super::{multiview_bar, Ui, View};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     PcGames,
+    Steam,
     MyGames,
     Search,
     Gallery,
@@ -302,11 +303,18 @@ impl Launcher {
     }
 
     fn tabs(&mut self, ui: &mut Ui, x: f32, y: f32, w: f32) -> f32 {
-        let pcn = self.pc_data["games"].as_array().map(|a| a.len()).unwrap_or(0);
+        let (steam_n, pcn) = self.pc_data["games"]
+            .as_array()
+            .map(|a| {
+                let s = a.iter().filter(|g| g["game_type"].as_str() == Some("STEAM")).count();
+                (s, a.len().saturating_sub(s))
+            })
+            .unwrap_or((0, 0));
         let n = self.games().len();
         let cat = self.data["catalog"].as_array().map(|a| a.len()).unwrap_or(0);
         let labels = [
             format!("🖥️ PC版ゲーム（{pcn}）"),
+            format!("🎮 Steam（{steam_n}）"),
             format!("🎮 ブラウザ（{n}）"),
             format!("🔍 検索追加（{cat}）"),
             "🎞 ギャラリー".to_string(),
@@ -314,7 +322,7 @@ impl Launcher {
         ];
         let mut x1 = x;
         for (i, l) in labels.iter().enumerate() {
-            let t = [Tab::PcGames, Tab::MyGames, Tab::Search, Tab::Gallery, Tab::Stats][i];
+            let t = [Tab::PcGames, Tab::Steam, Tab::MyGames, Tab::Search, Tab::Gallery, Tab::Stats][i];
             let bw = ui.btn_w(l, theme::FS_MID) + 10.0;
             if ui.button_sz(Rect::new(x1, y, bw, 34.0), l, if self.tab == t { Btn::On } else { Btn::Normal }, theme::FS_MID) {
                 self.tab = t;
@@ -1178,103 +1186,128 @@ impl Launcher {
         self.gal_trim = Some((kind, name, a, b, dur));
     }
 
-    fn pc_games(&mut self, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
+    fn pc_games(&mut self, ui: &mut Ui, x: f32, mut y: f32, w: f32, steam_only: bool) -> f32 {
         let pd = self.pc_data.clone();
         let modal_open = self.pc_edit.is_some() || self.pc_group_edit.is_some() || self.pc_ext_modal.is_some() || self.group.is_some() || self.preset_pick.is_some();
-        let games = pd["games"].as_array().cloned().unwrap_or_default();
+        let games: Vec<Value> = pd["games"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|g| (g["game_type"].as_str() == Some("STEAM")) == steam_only)
+            .collect();
         let groups = pd["groups"].as_array().cloned().unwrap_or_default();
-        let installed_n = pd["installed_count"].as_u64().unwrap_or(0);
-        let total_n = pd["total_count"].as_u64().unwrap_or(0);
-        let running_n = pd["running_count"].as_u64().unwrap_or(0);
+        let total_n = games.len() as u64;
+        let installed_n = games.iter().filter(|g| g["installed"].as_bool() == Some(true)).count() as u64;
+        let running_n = games.iter().filter(|g| g["running"].as_bool() == Some(true)).count() as u64;
         let show_uninst = pd["show_uninstalled"].as_bool().unwrap_or(false);
         let sort = pd["sort_mode"].as_str().unwrap_or("favorite");
         let ext_exe = pd["external"]["exe_path"].as_str().unwrap_or("");
 
         // 上段アクションバー
         let mut hs = HStack::new(Rect::new(x, y, w, 30.0), 30.0, 6.0);
-        for (lbl, kind, tip, act) in [
-            ("🔄 自動検出（dmmgame.cnf）", Btn::Primary, "DMM Game Player のインストール済み PC ゲームを再スキャンします", 0u8),
-            ("＋ PCゲーム手動追加", Btn::Normal, "任意の PC ゲーム（.exe）を手動登録します", 1),
-            ("⚙ 外部コマンド連携設定", Btn::Normal, "任意の外部起動ツール・ラッパーの実行ファイルと引数テンプレートを設定します", 2),
-        ] {
-            let bw = ui.btn_w(lbl, theme::FS);
-            let br = hs.next(bw);
-            ui.tip(br, tip);
-            if ui.button(br, lbl, kind) {
-                match act {
-                    0 => ui.send_t("pc_rescan"),
-                    1 => {
-                        self.pc_edit = Some(PcEditModal {
-                            is_new: true,
-                            orig_id: String::new(),
-                            exe_path: String::new(),
-                            name: String::new(),
-                            launch_mode: 1,
-                            launch_args: String::new(),
-                            external_args: String::new(),
-                            run_as_admin: false,
-                            priority_boost: false,
-                            remember_pos: true,
-                            tags: String::new(),
-                            memo: String::new(),
-                            first: true,
-                            pending_exe: None,
-                        });
-                    }
-                    _ => {
-                        self.pc_ext_modal = Some(PcExtModal {
-                            exe_path: ext_exe.to_string(),
-                            args_template: pd["external"]["args_template"].as_str().unwrap_or("{product_id}").to_string(),
-                            first: true,
-                            pending_exe: None,
-                        });
+        if steam_only {
+            let lbl = "🔄 Steam ゲームを再検出";
+            let br = hs.next(ui.btn_w(lbl, theme::FS));
+            ui.tip(br, "インストール済みの Steam ゲーム（libraryfolders.vdf / appmanifest）を再スキャンします");
+            if ui.button(br, lbl, Btn::Primary) {
+                ui.send_t("steam_rescan");
+            }
+            let info = format!("Steam：インストール済み {installed_n} / 全 {total_n} 件 ・ 起動中 {running_n} 件");
+            let ir = hs.next(ui.measure(&info, theme::FS_SMALL, false) + 12.0);
+            ui.text(ir, &info, theme::FS_SMALL, theme::SUB, false, 0);
+        } else {
+            for (lbl, kind, tip, act) in [
+                ("🔄 自動検出（dmmgame.cnf）", Btn::Primary, "DMM Game Player のインストール済み PC ゲームを再スキャンします", 0u8),
+                ("＋ PCゲーム手動追加", Btn::Normal, "任意の PC ゲーム（.exe）を手動登録します", 1),
+                ("⚙ 外部コマンド連携設定", Btn::Normal, "任意の外部起動ツール・ラッパーの実行ファイルと引数テンプレートを設定します", 2),
+            ] {
+                let bw = ui.btn_w(lbl, theme::FS);
+                let br = hs.next(bw);
+                ui.tip(br, tip);
+                if ui.button(br, lbl, kind) {
+                    match act {
+                        0 => ui.send_t("pc_rescan"),
+                        1 => {
+                            self.pc_edit = Some(PcEditModal {
+                                is_new: true,
+                                orig_id: String::new(),
+                                exe_path: String::new(),
+                                name: String::new(),
+                                launch_mode: 1,
+                                launch_args: String::new(),
+                                external_args: String::new(),
+                                run_as_admin: false,
+                                priority_boost: false,
+                                remember_pos: true,
+                                tags: String::new(),
+                                memo: String::new(),
+                                first: true,
+                                pending_exe: None,
+                            });
+                        }
+                        _ => {
+                            self.pc_ext_modal = Some(PcExtModal {
+                                exe_path: ext_exe.to_string(),
+                                args_template: pd["external"]["args_template"].as_str().unwrap_or("{product_id}").to_string(),
+                                first: true,
+                                pending_exe: None,
+                            });
+                        }
                     }
                 }
             }
+            let info = format!("検出：インストール済み {installed_n} / 全 {total_n} 件 ・ 起動中 {running_n} 件{}", if ext_exe.is_empty() { "" } else { " ・ 外部連携可" });
+            let ir = hs.next(ui.measure(&info, theme::FS_SMALL, false) + 12.0);
+            ui.text(ir, &info, theme::FS_SMALL, theme::SUB, false, 0);
         }
-        let info = format!("検出：インストール済み {installed_n} / 全 {total_n} 件 ・ 起動中 {running_n} 件{}", if ext_exe.is_empty() { "" } else { " ・ 外部連携可" });
-        let ir = hs.next(ui.measure(&info, theme::FS_SMALL, false) + 12.0);
-        ui.text(ir, &info, theme::FS_SMALL, theme::SUB, false, 0);
         y += hs.height() + 8.0;
 
-        // 起動グループバー
-        let gr_r0 = y;
-        ui.text(Rect::new(x, y, 150.0, 28.0), "📁 PC起動グループ：", theme::FS, theme::hex(0xA9C3FF), true, 0);
-        let mut ghs = HStack::new(Rect::new(x + 150.0, y, w - 150.0, 28.0), 28.0, 6.0);
-        for gr in &groups {
-            let name = gr["name"].as_str().unwrap_or("");
-            let n = gr["ids"].as_array().map(|a| a.len()).unwrap_or(0);
-            let lbl = format!("▶ {name}（{n}）");
-            let bw = ui.btn_w(&lbl, theme::FS).min(240.0);
-            if ui.button(ghs.next(bw), &lbl, Btn::Green) {
-                ui.send_kv("pc_group_launch", "name", json!(name));
+        // 起動グループバー（PC版ゲームタブのみ）
+        if !steam_only {
+            let gr_r0 = y;
+            ui.text(Rect::new(x, y, 150.0, 28.0), "📁 PC起動グループ：", theme::FS, theme::hex(0xA9C3FF), true, 0);
+            let mut ghs = HStack::new(Rect::new(x + 150.0, y, w - 150.0, 28.0), 28.0, 6.0);
+            for gr in &groups {
+                let name = gr["name"].as_str().unwrap_or("");
+                let n = gr["ids"].as_array().map(|a| a.len()).unwrap_or(0);
+                let lbl = format!("▶ {name}（{n}）");
+                let bw = ui.btn_w(&lbl, theme::FS).min(240.0);
+                if ui.button(ghs.next(bw), &lbl, Btn::Green) {
+                    ui.send_kv("pc_group_launch", "name", json!(name));
+                }
+                if ui.button(ghs.next(48.0), "編集", Btn::Normal) {
+                    let picked = gr["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    let d_ms = gr["delay_ms"].as_u64().unwrap_or(2000);
+                    let delay_idx = [1000u64, 2000, 3000, 5000].iter().position(|&v| v == d_ms).unwrap_or(1);
+                    self.pc_group_edit = Some(PcGroupEdit { orig: name.to_string(), delay_idx, picked, first: true });
+                }
+                if ui.button(ghs.next(48.0), "削除", Btn::Danger) {
+                    ui.send_kv("pc_group_delete", "name", json!(name));
+                }
             }
-            if ui.button(ghs.next(48.0), "編集", Btn::Normal) {
-                let picked = gr["ids"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect()).unwrap_or_default();
-                let d_ms = gr["delay_ms"].as_u64().unwrap_or(2000);
-                let delay_idx = [1000u64, 2000, 3000, 5000].iter().position(|&v| v == d_ms).unwrap_or(1);
-                self.pc_group_edit = Some(PcGroupEdit { orig: name.to_string(), delay_idx, picked, first: true });
+            if groups.is_empty() {
+                ui.text(ghs.next(340.0), "複数の PC ゲームを順送り起動するセットを保存できます", theme::FS_SMALL, theme::SUB, false, 0);
             }
-            if ui.button(ghs.next(48.0), "削除", Btn::Danger) {
-                ui.send_kv("pc_group_delete", "name", json!(name));
+            let gbw = ui.btn_w("＋ グループ作成", theme::FS);
+            if ui.button(ghs.next(gbw), "＋ グループ作成", Btn::Primary) {
+                self.pc_group_edit = Some(PcGroupEdit { orig: String::new(), delay_idx: 1, picked: HashSet::new(), first: true });
             }
+            y = gr_r0 + ghs.height() + 8.0;
         }
-        if groups.is_empty() {
-            ui.text(ghs.next(340.0), "複数の PC ゲームを順送り起動するセットを保存できます", theme::FS_SMALL, theme::SUB, false, 0);
-        }
-        let gbw = ui.btn_w("＋ グループ作成", theme::FS);
-        if ui.button(ghs.next(gbw), "＋ グループ作成", Btn::Primary) {
-            self.pc_group_edit = Some(PcGroupEdit { orig: String::new(), delay_idx: 1, picked: HashSet::new(), first: true });
-        }
-        y = gr_r0 + ghs.height() + 8.0;
 
         // 検索・並び替え・未インストール表示
         let sb_w = (w - 480.0).clamp(180.0, 380.0);
+        let search_ph = if steam_only {
+            "Steam ゲームを絞り込み（名前・AppID・タグ・メモ）"
+        } else {
+            "PC ゲームを絞り込み（名前・ID・タグ・メモ）"
+        };
         let query = if modal_open {
             ui.round(Rect::new(x, y, sb_w, 30.0), 6.0, theme::hex(0x232A34));
             String::new()
         } else {
-            ui.edit(ID_PC_SEARCH, Rect::new(x, y, sb_w, 30.0), "", "PC ゲームを絞り込み（名前・ID・タグ・メモ）")
+            ui.edit(ID_PC_SEARCH, Rect::new(x, y, sb_w, 30.0), "", search_ph)
         };
         let mut sx = x + sb_w + 10.0;
         let sort_i = ["favorite", "recent", "playtime", "name"].iter().position(|&s| s == sort).unwrap_or(0);
@@ -1314,7 +1347,11 @@ impl Launcher {
 
         if filtered.is_empty() {
             let msg = if total_n == 0 {
-                "インストール済みの DMM PC 版ゲームが見つかりませんでした。\nDMM Game Player でゲームをインストールして「🔄 自動検出」を押すか、「＋ PCゲーム手動追加」から登録できます。"
+                if steam_only {
+                    "インストール済みの Steam ゲームが見つかりませんでした。\nSteam でゲームをインストールして「🔄 Steam ゲームを再検出」を押してください。"
+                } else {
+                    "インストール済みの DMM PC 版ゲームが見つかりませんでした。\nDMM Game Player でゲームをインストールして「🔄 自動検出」を押すか、「＋ PCゲーム手動追加」から登録できます。"
+                }
             } else {
                 "条件に一致する PC ゲームがありません（「未インストールも表示」または検索文字をご確認ください）。"
             };
@@ -1338,7 +1375,9 @@ impl Launcher {
 
             let icon_r = Rect::new(r.x + 12.0, r.y + 12.0, 92.0, 92.0);
             ui.round(icon_r, 12.0, theme::hex(0x0D1018));
-            if exe.is_empty() || !ui.image(icon_r.pad(6.0, 6.0), exe) {
+            let icon_path = g["icon_path"].as_str().unwrap_or("");
+            let (img_src, pad) = if !icon_path.is_empty() { (icon_path, 2.0) } else { (exe, 6.0) };
+            if img_src.is_empty() || !ui.image(icon_r.pad(pad, pad), img_src) {
                 ui.emblem(icon_r, name, &id, g["game_type"].as_str() == Some("ACL"));
             }
 
@@ -1946,7 +1985,8 @@ impl View for Launcher {
         let off = ui.scroll_begin(SCROLL_MAIN, view);
         let cy = y + 4.0 - off;
         let end = match self.tab {
-            Tab::PcGames => self.pc_games(ui, area.x, cy, area.w - 10.0),
+            Tab::PcGames => self.pc_games(ui, area.x, cy, area.w - 10.0, false),
+            Tab::Steam => self.pc_games(ui, area.x, cy, area.w - 10.0, true),
             Tab::MyGames => self.my_games(ui, area.x, cy, area.w - 10.0),
             Tab::Search => self.search(ui, area.x, cy, area.w - 10.0),
             Tab::Gallery => self.gallery(ui, area.x, cy, area.w - 10.0),

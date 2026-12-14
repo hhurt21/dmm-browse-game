@@ -82,7 +82,7 @@ try {
     $oldTarget = $env:CARGO_TARGET_DIR
     $env:CARGO_TARGET_DIR = $slimDir
     $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-    $env:RUSTFLAGS = "-C control-flow-guard=yes -C link-arg=/OPT:REF -C link-arg=/OPT:ICF -C link-arg=/GUARD:CF -C link-arg=/CETCOMPAT --remap-path-prefix=$root=. --remap-path-prefix=$cargoHome=C:\cargo -Z location-detail=none -Z fmt-debug=none -Zunstable-options -Cpanic=immediate-abort"
+    $env:RUSTFLAGS = "-C control-flow-guard=yes -C link-arg=/OPT:REF -C link-arg=/OPT:ICF=100 -C link-arg=/DEBUG:NONE -C link-arg=/GUARD:CF -C link-arg=/CETCOMPAT --remap-path-prefix=$root=. --remap-path-prefix=$cargoHome=C:\cargo -Z location-detail=none -Z fmt-debug=none -Z trap-unreachable=no -Z inline-mir=no -Z merge-functions=trampolines -C lto=fat -Z virtual-function-elimination=yes -Z cross-crate-inline-threshold=0 -Z share-generics=yes -C llvm-args=-inline-threshold=0 -C llvm-args=-inlinehint-threshold=0 -Zunstable-options -Cpanic=immediate-abort"
     try {
       cargo +nightly build --release --target x86_64-pc-windows-msvc -Z build-std=std,panic_abort -Z build-std-features=optimize_for_size
       if ($LASTEXITCODE -ne 0) { throw "cargo +nightly build failed" }
