@@ -967,13 +967,23 @@ fn newer(src: &Path, dst: &Path) -> bool {
     a.len() != b.len() || a.modified().ok() > b.modified().ok()
 }
 
-/// 変わったファイルだけを `<同期フォルダ>\PlayCockpit-backup\` へ写す。写した数を返す
+/// 新しい同期先のフォルダ名と、名前を変える前のフォルダ名
+pub const MIRROR_DIR_NAME: &str = "BrowserGameLauncher-backup";
+pub const OLD_MIRROR_DIR_NAME: &str = "PlayCockpit-backup";
+
+/// 変わったファイルだけを `<同期フォルダ>\BrowserGameLauncher-backup\` へ写す。写した数を返す
+/// 旧名（PlayCockpit-backup）のフォルダだけがあるときは、まずそれを新しい名前に変えて使い続ける
 pub fn mirror(src_dir: &Path, mirror_dir: &Path) -> usize {
     let s = mirror_dir.to_string_lossy().to_ascii_lowercase();
     if s.contains("cookies") || mirror_dir.join("cookies.dpapi").is_file() {
         return 0;
     }
-    let dst = mirror_dir.join("PlayCockpit-backup");
+    let dst = mirror_dir.join(MIRROR_DIR_NAME);
+    let old = mirror_dir.join(OLD_MIRROR_DIR_NAME);
+    if !dst.exists() && old.is_dir() {
+        // 名前を変えられないとき（同期ソフトが使っている等）は新しいフォルダへ写す。旧フォルダはそのまま残る
+        let _ = std::fs::rename(&old, &dst);
+    }
     let mut n = 0;
     let mut files: Vec<(PathBuf, PathBuf)> = MIRROR_FILES.iter().map(|f| (src_dir.join(f), dst.join(f))).collect();
     if let Ok(rd) = std::fs::read_dir(src_dir.join("laps")) {
@@ -1091,12 +1101,30 @@ mod tests {
         std::fs::write(src.join("laps").join("a.csv"), b"x").unwrap();
         let dst = d.join("cloud");
         assert_eq!(mirror(&src, &dst), 2);
-        let out = dst.join("PlayCockpit-backup");
+        let out = dst.join(MIRROR_DIR_NAME);
         assert!(out.join("settings.json").is_file());
         assert!(out.join("laps").join("a.csv").is_file());
         assert!(!out.join("cookies.dpapi").exists());
         // 変わっていなければ写さない
         assert_eq!(mirror(&src, &dst), 0);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mirror_renames_old_backup_folder() {
+        let d = std::env::temp_dir().join(format!("dfp_mirror_old_{}", std::process::id()));
+        let src = d.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("settings.json"), b"{}").unwrap();
+        let dst = d.join("cloud");
+        let old = dst.join(OLD_MIRROR_DIR_NAME);
+        std::fs::create_dir_all(old.join("laps")).unwrap();
+        std::fs::write(old.join("laps").join("old.csv"), b"x").unwrap();
+        assert_eq!(mirror(&src, &dst), 1);
+        let out = dst.join(MIRROR_DIR_NAME);
+        assert!(out.join("settings.json").is_file());
+        assert!(out.join("laps").join("old.csv").is_file(), "旧フォルダの中身も新しい名前で残る");
+        assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&d);
     }
 

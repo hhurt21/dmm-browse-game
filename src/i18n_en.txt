@@ -1435,7 +1435,7 @@ GPU 超解像 ON 時は超解像後の映像を録画する	Record the upscaled 
 タイマーが終わる 1 分前にも知らせる	Also notify 1 minute before a timer ends
 ☁ 同期フォルダへ設定とメモを写す（OneDrive・Google ドライブなど）	☁ Copy settings and memos to a sync folder (OneDrive, Google Drive, etc.)
 今の同期フォルダ：{}	Current sync folder: {}
-写すのは設定・ゲーム一覧・タイマー・ワークスペース・デイリー／周回の記録だけです。ログイン情報（cookies.dpapi）とログは写しません。変わったものを 1 分ごとに「PlayCockpit-backup」フォルダへ写します。	Only settings, the game list, timers, workspaces and daily/run records are copied. Login information (cookies.dpapi) and logs are not. Changes are copied to the "PlayCockpit-backup" folder every minute.
+写すのは設定・ゲーム一覧・タイマー・ワークスペース・デイリー／周回の記録だけです。ログイン情報（cookies.dpapi）とログは写しません。変わったものを 1 分ごとに「BrowserGameLauncher-backup」フォルダへ写します（旧名の「PlayCockpit-backup」があれば、その名前を変えて使います）。	Only settings, the game list, timers, workspaces and daily/run records are copied. Login information (cookies.dpapi) and logs are not. Changes are copied to the "BrowserGameLauncher-backup" folder every minute (an existing "PlayCockpit-backup" folder is renamed and reused).
 📂 フォルダを選ぶ	📂 Choose folder
 今すぐ写す	Copy now
 ⏰ タイマー＆自動メンテリロード（遠征・スタミナ・04:05更新対応）	⏰ Timers & automatic maintenance reload (expeditions, stamina, 04:05 reset)

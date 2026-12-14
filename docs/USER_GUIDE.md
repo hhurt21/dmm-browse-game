@@ -56,7 +56,7 @@
 
 ## 5. ポータブルモード
 
-`browser-game-launcher.exe` と同じフォルダに `portable.flag` という名前の空ファイルを置くと、設定・ログイン Cookie・ログ・スクショ・録画・PC ゲーム一覧をすべて `exe` の横の `data` フォルダに保存します（未配置時は `%LOCALAPPDATA%\PlayCockpit`）。  
+`browser-game-launcher.exe` と同じフォルダに `portable.flag` という名前の空ファイルを置くと、設定・ログイン Cookie・ログ・スクショ・録画・PC ゲーム一覧をすべて `exe` の横の `data` フォルダに保存します（未配置時は `%LOCALAPPDATA%\BrowserGameLauncher`）。  
 ※ ログイン保持（`cookies.dpapi`）は DPAPI（PC・ユーザー固有）のため、別 PC へ移した際は再ログインが必要です。
 
 ---

@@ -947,7 +947,7 @@ impl Settings {
         c.h3(ui, "☁ 同期フォルダへ設定とメモを写す（OneDrive・Google ドライブなど）");
         let md = kit["mirror_dir"].as_str().unwrap_or("");
         c.note(ui, &format!("今の同期フォルダ：{}", if md.is_empty() { "使わない" } else { md }));
-        c.note(ui, "写すのは設定・ゲーム一覧・タイマー・ワークスペース・デイリー／周回の記録だけです。ログイン情報（cookies.dpapi）とログは写しません。変わったものを 1 分ごとに「PlayCockpit-backup」フォルダへ写します。");
+        c.note(ui, "写すのは設定・ゲーム一覧・タイマー・ワークスペース・デイリー／周回の記録だけです。ログイン情報（cookies.dpapi）とログは写しません。変わったものを 1 分ごとに「BrowserGameLauncher-backup」フォルダへ写します（旧名の「PlayCockpit-backup」があれば、その名前を変えて使います）。");
         if let Some(i) = c.buttons(ui, &[("📂 フォルダを選ぶ", Btn::Normal), ("今すぐ写す", Btn::Normal), ("使わない", Btn::Normal)]) {
             match i {
                 0 => ui.send_t("browse_mirror_dir"),

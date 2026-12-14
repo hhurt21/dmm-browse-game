@@ -55,7 +55,7 @@ pub(crate) fn http_get_bytes(url: &str, extra_headers: Option<&str>, max_bytes: 
     let (host, port, path, secure) = split_https_url(url)?;
     unsafe {
         let session = WinHttpHandle(WinHttpOpen(
-            w!("PlayCockpit/0.1"),
+            w!("BrowserGameLauncher/0.1"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),
