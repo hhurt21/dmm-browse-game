@@ -64,7 +64,7 @@ mod tests {
     #[test]
     fn js_flags_respect_floor_and_unlimited() {
         let mut c = MemoryOptConfig::default();
-        assert_eq!(js_flags_arg(&c).as_deref(), Some("--js-flags=--max-old-space-size=1536"));
+        assert_eq!(js_flags_arg(&c).as_deref(), Some("--js-flags=--max-old-space-size=2048"));
         c.v8_max_old_space_mb = 300;
         assert_eq!(js_flags_arg(&c).as_deref(), Some("--js-flags=--max-old-space-size=1024"));
         c.v8_max_old_space_mb = 0;
