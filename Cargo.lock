@@ -84,7 +84,7 @@ dependencies = [
 
 [[package]]
 name = "browser-game-launcher"
-version = "0.5.2"
+version = "0.5.3"
 dependencies = [
  "embed-resource",
  "serde",

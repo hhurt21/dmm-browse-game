@@ -314,15 +314,15 @@ impl Launcher {
         let cat = self.data["catalog"].as_array().map(|a| a.len()).unwrap_or(0);
         let labels = [
             format!("🖥️ PC版ゲーム（{pcn}）"),
-            format!("🎮 Steam（{steam_n}）"),
             format!("🎮 ブラウザ（{n}）"),
+            format!("🎮 Steam（{steam_n}）"),
             format!("🔍 検索追加（{cat}）"),
             "🎞 ギャラリー".to_string(),
             "📈 統計".to_string(),
         ];
         let mut x1 = x;
         for (i, l) in labels.iter().enumerate() {
-            let t = [Tab::PcGames, Tab::Steam, Tab::MyGames, Tab::Search, Tab::Gallery, Tab::Stats][i];
+            let t = [Tab::PcGames, Tab::MyGames, Tab::Steam, Tab::Search, Tab::Gallery, Tab::Stats][i];
             let bw = ui.btn_w(l, theme::FS_MID) + 10.0;
             if ui.button_sz(Rect::new(x1, y, bw, 34.0), l, if self.tab == t { Btn::On } else { Btn::Normal }, theme::FS_MID) {
                 self.tab = t;
