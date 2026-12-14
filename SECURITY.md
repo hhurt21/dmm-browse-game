@@ -2,7 +2,7 @@
 
 ## 脆弱性の報告方法
 
-ブラゲランチャー（旧名 PlayCockpit、exe 名 `play-cockpit`）にセキュリティ上の問題・情報漏洩リスク・脆弱性を発見した場合は、公開 Issue へ詳細を投稿する前に、GitHub リポジトリの **Security Advisories（Private vulnerability reporting）** から非公開でご報告ください。
+ブラゲランチャー（旧名 PlayCockpit、exe 名 `browser-game-launcher`）にセキュリティ上の問題・情報漏洩リスク・脆弱性を発見した場合は、公開 Issue へ詳細を投稿する前に、GitHub リポジトリの **Security Advisories（Private vulnerability reporting）** から非公開でご報告ください。
 
 ---
 
@@ -10,11 +10,11 @@
 
 現在、本プロジェクトの配布バイナリ（`.exe`）は個人開発の未署名バイナリです。実行前に以下の手順で改ざんがないことを確認できます：
 
-1. GitHub Releases から `play-cockpit-vX.Y.Z.exe` と `play-cockpit-vX.Y.Z.exe.sha256` をダウンロードする
+1. GitHub Releases から `browser-game-launcher-vX.Y.Z.exe` と `browser-game-launcher-vX.Y.Z.exe.sha256` をダウンロードする
 2. PowerShell で SHA-256 ハッシュを照合する：
    ```powershell
-   Get-FileHash .\play-cockpit-vX.Y.Z.exe -Algorithm SHA256
-   Get-Content .\play-cockpit-vX.Y.Z.exe.sha256
+   Get-FileHash .\browser-game-launcher-vX.Y.Z.exe -Algorithm SHA256
+   Get-Content .\browser-game-launcher-vX.Y.Z.exe.sha256
    ```
 3. GitHub Actions で生成されたリリースでは、GitHub Build Provenance Attestation（`gh attestation verify`）も確認できます。
 4. 最も確実な方法として、本リポジトリのソースコードからご自身で `cargo build --release` して利用できます。

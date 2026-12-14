@@ -1078,7 +1078,7 @@ pub fn terminate_process(pid: u32) -> bool {
     }
 }
 
-/// PC ゲーム用デスクトップショートカット（`play-cockpit.exe --pc-game=<id>`）を作成する
+/// PC ゲーム用デスクトップショートカット（`browser-game-launcher.exe --pc-game=<id>`）を作成する
 pub fn create_pc_shortcut(g: &PcGame) -> Result<PathBuf, String> {
     use windows::core::{HSTRING, Interface};
     use windows::Win32::System::Com::{

@@ -1570,7 +1570,7 @@ PC 版ゲームの窓が前面の間は、ブラウザ版のゲームを省電�
 10 分以上（おすすめ）	10 min or more (recommended)
 15 分以上	15 min or more
 30 分以上	30 min or more
-4 本同時の負荷を測る：play-cockpit.exe --benchmark=60（logs に CSV を保存して自動で閉じます）	Measure the load of 4 games at once: play-cockpit.exe --benchmark=60 (saves a CSV in logs and closes automatically)
+4 本同時の負荷を測る：browser-game-launcher.exe --benchmark=60（logs に CSV を保存して自動で閉じます）	Measure the load of 4 games at once: browser-game-launcher.exe --benchmark=60 (saves a CSV in logs and closes automatically)
 録画・スクショのプライバシーマスク	Privacy masks for recordings and screenshots
 名前・ID・石の数などの範囲を選ぶと、スクショ・GIF・動画にだけモザイクを掛けます（プレイ画面には出しません）。	Select areas such as names, IDs or gem counts to add a mosaic only in screenshots, GIFs and videos (not on the play screen).
 ＋ このゲームで隠す範囲を選ぶ（ゲーム画面をドラッグ）	+ Select an area to hide in this game (drag on the game screen)
