@@ -1069,7 +1069,6 @@ pub struct Settings {
     pub hide_outer_dom: bool,
     pub no_clip_path: bool,
     pub strip_outer_iframes: bool,
-    pub extra_dmm_block: bool,
     pub auto_reload_secs: u64,
     // メモリリーク対策
     pub mem_gc_mins: u64,
@@ -1207,7 +1206,6 @@ impl Default for Settings {
             hide_outer_dom: true,
             no_clip_path: true,
             strip_outer_iframes: true,
-            extra_dmm_block: false,
             auto_reload_secs: 0,
             mem_gc_mins: 10,
             mem_limit_mb: 4000,
@@ -1318,7 +1316,6 @@ impl Settings {
         if let Some(b) = v["hide_outer_dom"].as_bool() { s.hide_outer_dom = b; }
         if let Some(b) = v["no_clip_path"].as_bool() { s.no_clip_path = b; }
         if let Some(b) = v["strip_outer_iframes"].as_bool() { s.strip_outer_iframes = b; }
-        if let Some(b) = v["extra_dmm_block"].as_bool() { s.extra_dmm_block = b; }
         if let Some(n) = v["auto_reload_secs"].as_u64() {
             if matches!(n, 0 | 30 | 60 | 120) {
                 s.auto_reload_secs = n;
@@ -1496,7 +1493,6 @@ impl Settings {
         m.insert("hide_outer_dom".into(), json!(self.hide_outer_dom));
         m.insert("no_clip_path".into(), json!(self.no_clip_path));
         m.insert("strip_outer_iframes".into(), json!(self.strip_outer_iframes));
-        m.insert("extra_dmm_block".into(), json!(self.extra_dmm_block));
         m.insert("auto_reload_secs".into(), json!(self.auto_reload_secs));
         m.insert("mem_gc_mins".into(), json!(self.mem_gc_mins));
         m.insert("mem_limit_mb".into(), json!(self.mem_limit_mb));

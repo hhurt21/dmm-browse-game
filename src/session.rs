@@ -16,12 +16,12 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_UP, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, COREWEBVIEW2_PROCESS_FAILED_KIND,
-    COREWEBVIEW2_PROCESS_FAILED_REASON, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+    COREWEBVIEW2_PROCESS_FAILED_REASON,
 };
 use webview2_com::{
     take_pwstr, AcceleratorKeyPressedEventHandler, CallDevToolsProtocolMethodCompletedHandler,
     DevToolsProtocolEventReceivedEventHandler, NavigationStartingEventHandler,
-    ProcessFailedEventHandler, WebMessageReceivedEventHandler, WebResourceRequestedEventHandler,
+    ProcessFailedEventHandler, WebMessageReceivedEventHandler,
 };
 use windows::core::{Interface, HSTRING, PWSTR};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_MENU};
@@ -30,7 +30,7 @@ use wry::{
     WebViewBuilderExtWindows, WebViewExtWindows,
 };
 
-use crate::{block, config, upscale, watch, winutil};
+use crate::{config, upscale, watch, winutil};
 
 pub const MV_TOP_H: u32 = 62;
 pub const MV_TOP_H_FULL: u32 = 10;
@@ -646,8 +646,6 @@ pub fn attach_webview2(
     watch_tx: Sender<WatchCmd>,
     disabled_fkeys: Arc<AtomicU16>,
     fkey_tracker: fn(u32, bool) -> bool,
-    block_ads: bool,
-    extra_dmm_block: bool,
     enable_cdp_watch: bool,
     runtime_log: bool,
     is_external: bool,
@@ -810,40 +808,8 @@ pub fn attach_webview2(
             let _ = core.add_NavigationStarting(&nav_handler, &mut token);
         }
 
-        if block_ads {
-            let ext_block = extra_dmm_block && !is_external;
-            let env: Option<ICoreWebView2Environment> = unsafe {
-                core.cast::<ICoreWebView2_2>().ok().and_then(|c2| c2.Environment().ok())
-            };
-            for pat in block::blocked_urls(ext_block) {
-                let h = HSTRING::from(&pat);
-                unsafe {
-                    let _ = core.AddWebResourceRequestedFilter(&h, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL);
-                }
-            }
-            let req_handler = WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
-                if let (Some(args), Some(env)) = (args, env.as_ref()) {
-                    let reason = HSTRING::from("Blocked");
-                    let empty = HSTRING::from("");
-                    if let Ok(resp) = unsafe { env.CreateWebResourceResponse(None, 204, &reason, &empty) } {
-                        unsafe {
-                            let _ = args.SetResponse(&resp);
-                        }
-                    }
-                }
-                Ok(())
-            }));
-            unsafe {
-                let _ = core.add_WebResourceRequested(&req_handler, &mut token);
-            }
-        }
-
         if enable_cdp_watch {
             cdp_call(&core, "Network.enable", "{}");
-            if block_ads {
-                let ext_block = extra_dmm_block && !is_external;
-                cdp_call(&core, "Network.setBlockedURLs", &block::set_blocked_urls_params(ext_block));
-            }
             if runtime_log {
                 cdp_call(&core, "Runtime.enable", "{}");
             }
@@ -941,7 +907,6 @@ pub fn spawn_session_webview(
     fkey_tracker: fn(u32, bool) -> bool,
     bar_h: f64,
     game_only_js: &str,
-    block_ads: bool,
     enable_cdp: bool,
     runtime_log: bool,
     effective_muted: bool,
@@ -1001,8 +966,6 @@ pub fn spawn_session_webview(
         watch_tx.clone(),
         disabled_fkeys,
         fkey_tracker,
-        block_ads,
-        settings.extra_dmm_block,
         enable_cdp,
         runtime_log,
         entry.as_ref().map(|g| !g.is_dmm()).unwrap_or(false),

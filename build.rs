@@ -138,7 +138,6 @@ fn main() {
         ("src/recorder/bgra_to_nv12.hlsl", true),
         ("src/shader_prelude.hlsl", true),
         ("src/preset_catalog.tsv", false),
-        ("src/blocked_patterns.txt", false),
     ] {
         println!("cargo:rerun-if-changed={p}");
         let raw = std::fs::read(p).expect("アセットを読み込めませんでした");

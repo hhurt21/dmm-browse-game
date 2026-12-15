@@ -583,10 +583,9 @@ impl Settings {
             ("hide_outer_dom", "DMM 外枠を完全非表示（display:none）＋監視タイマー停止", false),
             ("no_clip_path", "clip-path を外して黒枠カバー描画＋即時適用", false),
             ("strip_outer_iframes", "外枠ページの不要な広告・計測サブ枠を隠す", false),
-            ("extra_dmm_block", "DMM 自社ドメイン配下の広告・計測通信も遮断する（任意・既定 OFF）", true),
             ("split_services", "ネットワークと音声をブラウザ本体から分離（推奨）", true),
             ("split_renderer", "タブごとにレンダラープロセスを分離（推奨）", true),
-            ("no_cdp_watch", "通信監視(CDP)を切り、ネイティブ広告ブロックのみにする", true),
+            ("no_cdp_watch", "通信監視(CDP)を切る", true),
             ("runtime_log", "スクリプトエラー監視（Runtime.enable）を有効にする（調査用）", true),
         ] {
             let on = b(&s[k]);

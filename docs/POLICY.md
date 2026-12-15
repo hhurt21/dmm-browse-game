@@ -36,8 +36,7 @@
   - 非アクティブ継続のため、`Document.prototype.hidden` / `visibilityState` / `hasFocus` の上書きおよび `blur` / `pagehide` / `visibilitychange` の伝播抑止
   - 個別音量・オートノーマライザーのための `AudioContext` / `AudioNode.prototype.connect` / `HTMLMediaElement.prototype.volume` ラップ
   - フレームレート上限（15 / 30 / 60 FPS）と Multi-View FPS 計測のための `requestAnimationFrame` ラップ
-- **広告・トラッキング通信遮断**（`--no-block-ads` で無効化可）：
-  - WebView2 の `WebResourceRequested` / `Network.setBlockedURLs` により外部広告・計測ホストを遮断します。プラットフォーム自社ドメイン配下（`ad.dmm.*`, `beacon.dmm.*` 等）の追加遮断は **既定 OFF**（任意設定）です。
+- **広告・トラッキング通信は遮断しません**：外部の広告・計測ホストも、プラットフォーム自社ドメイン配下（`ad.dmm.*`, `beacon.dmm.*` 等）も、通信を止める仕組みは持っていません。
 
 ---
 

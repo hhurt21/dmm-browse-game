@@ -13,7 +13,6 @@ mod audio_identity;
 mod aspect;
 mod auth;
 mod bg_worker;
-mod block;
 mod codec;
 mod config;
 mod discord;
@@ -201,7 +200,6 @@ static PC_UPSCALE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::Atom
 
 struct Options {
     normal: bool,
-    block_ads: bool,
     auto_reload: Option<u64>,
     runtime_override: Option<bool>,
     no_watch_override: bool,
@@ -463,7 +461,6 @@ fn main() -> wry::Result<()> {
             fkey_edge,
             bh_init,
             game_only_js(),
-            opt.block_ads,
             effective_cdp,
             effective_runtime,
             settings.muted, &mut isolated_envs, &dir,
@@ -1718,7 +1715,6 @@ fn main() -> wry::Result<()> {
             "hide_outer_dom": settings.hide_outer_dom,
             "no_clip_path": settings.no_clip_path,
             "strip_outer_iframes": settings.strip_outer_iframes,
-            "extra_dmm_block": settings.extra_dmm_block,
             "auto_reload_secs": settings.auto_reload_secs,
             "mem_gc_mins": settings.mem_gc_mins,
             "mem_limit_mb": settings.mem_limit_mb,
@@ -5164,7 +5160,7 @@ fn main() -> wry::Result<()> {
                                         match spawn_session_webview(
                                             &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, url, None,
                                             &proxy, &watch_tx, disabled_fkeys.clone(), fkey_edge,
-                                            bar_height(settings.show_keybar), game_only_js(), opt.block_ads, effective_cdp,
+                                            bar_height(settings.show_keybar), game_only_js(), effective_cdp,
                                             effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                         ) {
                                             Ok(sess) => {
@@ -5240,7 +5236,7 @@ fn main() -> wry::Result<()> {
                                         match spawn_session_webview(
                                             &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                             Some(entry), &proxy, &watch_tx, disabled_fkeys.clone(),
-                                            fkey_edge, bar_height(settings.show_keybar), game_only_js(), opt.block_ads,
+                                            fkey_edge, bar_height(settings.show_keybar), game_only_js(),
                                             effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                         ) {
                                             Ok(sess) => {
@@ -5324,7 +5320,7 @@ fn main() -> wry::Result<()> {
                                     &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                     Some(entry.clone()), &proxy, &watch_tx,
                                     disabled_fkeys.clone(), fkey_edge, bar_height(settings.show_keybar),
-                                    game_only_js(), opt.block_ads, effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                    game_only_js(), effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                 ) {
                                     sessions.push(sess);
                                     launched += 1;
@@ -5416,7 +5412,7 @@ fn main() -> wry::Result<()> {
                                             &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                             Some(cloned), &proxy, &watch_tx,
                                             disabled_fkeys.clone(), fkey_edge, bar_height(settings.show_keybar),
-                                            game_only_js(), opt.block_ads, effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                            game_only_js(), effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                         ) {
                                             sessions.push(sess);
                                             target_sids.push(sid);
@@ -6796,7 +6792,7 @@ fn main() -> wry::Result<()> {
                                 match spawn_session_webview(
                                     &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                     Some(e), &proxy, &watch_tx, disabled_fkeys.clone(),
-                                    fkey_edge, bar_height(settings.show_keybar), game_only_js(), opt.block_ads,
+                                    fkey_edge, bar_height(settings.show_keybar), game_only_js(),
                                     effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                 ) {
                                     Ok(sess) => {
@@ -7089,7 +7085,7 @@ fn main() -> wry::Result<()> {
                                     match spawn_session_webview(
                                         &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, new_sid, &url,
                                         fresh_entry, &proxy, &watch_tx, disabled_fkeys.clone(),
-                                        fkey_edge, bar_height(settings.show_keybar), game_only_js(), opt.block_ads,
+                                        fkey_edge, bar_height(settings.show_keybar), game_only_js(),
                                         effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                     ) {
                                         Ok(sess) => {
@@ -8011,7 +8007,6 @@ fn main() -> wry::Result<()> {
                             if let Some(b) = v["hide_outer_dom"].as_bool() { settings.hide_outer_dom = b; }
                             if let Some(b) = v["no_clip_path"].as_bool() { settings.no_clip_path = b; }
                             if let Some(b) = v["strip_outer_iframes"].as_bool() { settings.strip_outer_iframes = b; }
-                            if let Some(b) = v["extra_dmm_block"].as_bool() { settings.extra_dmm_block = b; }
                             if let Some(n) = v["auto_reload_secs"].as_u64() {
                                 if matches!(n, 0 | 30 | 60 | 120) {
                                     settings.auto_reload_secs = n;
