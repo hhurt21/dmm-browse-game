@@ -93,41 +93,23 @@ pub fn aspect_label(gw: u32, gh: u32) -> &'static str {
 }
 
 /// 設定の JSON を読む。先頭の BOM（メモ帳で保存すると付く）は外す。
-/// 読めないときは「<名前>.broken-<時刻>」に写してから None を返す（空として起動して次の保存で中身が消えないように）
+/// #28 読めないときは「<名前>.broken-<時刻>」に写して残し、`.bak.1`〜`.bak.3` の控えから読めるものを使う
+/// （控えも無ければ None。空として起動して次の保存で中身が消えないように、壊れた中身は消さない）
 pub fn read_json(path: &Path) -> Option<Value> {
-    let bytes = fs::read(path).ok()?;
-    let body = bytes.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(&bytes);
+    crate::config_store::read_with_rollback(path, parse_json)
+}
+
+fn parse_json(bytes: &[u8]) -> Option<Value> {
+    let body = bytes.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(bytes);
     if body.iter().all(|b| b.is_ascii_whitespace()) {
         return None;
     }
-    match serde_json::from_slice::<Value>(body) {
-        Ok(v) => Some(v),
-        Err(_) => {
-            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            let _ = fs::copy(path, path.with_file_name(format!("{name}.broken-{stamp}")));
-            None
-        }
-    }
+    serde_json::from_slice::<Value>(body).ok()
 }
 
-/// 設定ファイル・タイマー等の破損を防ぐためのアトミック保存
+/// 設定ファイル・タイマー等の破損を防ぐためのアトミック保存（#28：書き出しを待ってから入れ替え、`.json` は 3 世代の控えを残す）
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> bool {
-    if let Some(parent) = path.parent() {
-        if fs::create_dir_all(parent).is_err() {
-            return false;
-        }
-    }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if fs::write(&tmp, bytes).is_err() {
-        return false;
-    }
-    if fs::rename(&tmp, path).is_err() {
-        let ok = fs::copy(&tmp, path).is_ok();
-        let _ = fs::remove_file(&tmp);
-        return ok;
-    }
-    true
+    crate::config_store::write_atomic(path, bytes).is_ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1917,8 +1899,7 @@ mod tests {
 
     #[test]
     fn icon_data_uri_roundtrip() {
-        let tmp = std::env::temp_dir().join(format!("dmm_fast_icon_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_fast_icon_test");
         let g = GameEntry::new_basic(
             "testgame".into(),
             "Test".into(),
@@ -1932,7 +1913,6 @@ mod tests {
         assert_eq!(load_game_icon_data_uri(&tmp, &g).as_deref(), Some(uri));
         remove_game_icon(&tmp, &g);
         assert!(load_game_icon_data_uri(&tmp, &g).is_none());
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1972,8 +1952,7 @@ mod tests {
 
     #[test]
     fn migrates_legacy_stretch_default() {
-        let tmp = std::env::temp_dir().join(format!("dmm_fast_settings_migrate_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_fast_settings_migrate_test");
         let _ = fs::create_dir_all(&tmp);
         let _ = fs::write(tmp.join("settings.json"), r#"{"stretch_fill":true}"#);
         let loaded = Settings::load(&tmp);
@@ -1990,13 +1969,11 @@ mod tests {
         assert!(!loaded_v1.bg_low_memory);
         assert!(!loaded_v1.gpu_bg_throttle);
         assert_eq!(loaded_v1.settings_ver, SETTINGS_VER);
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn atomic_write_and_backup_roundtrip() {
-        let tmp = std::env::temp_dir().join(format!("dmm_fast_backup_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_fast_backup_test");
         let mut s = Settings::default();
         s.gpu_fps_limit = 60;
         s.color_warmth = 45;
@@ -2032,7 +2009,6 @@ mod tests {
         assert_eq!(grp2.len(), 1);
         assert_eq!(grp2[0].name, "日課セット");
         assert_eq!(grp2[0].layout, "spotlight");
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2066,19 +2042,16 @@ mod tests {
         assert_eq!(sanitize_profile_name("default"), None);
         assert_eq!(sanitize_profile_name("../bad"), None);
 
-        let tmp = std::env::temp_dir().join(format!("dmm_fast_groups_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_fast_groups_test");
         save_groups(&tmp, &[GameGroup { name: "周回".into(), keys: vec![g.key()], layout: "cols2".into() }]);
         let loaded = load_groups(&tmp);
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].layout, "cols2");
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn load_games_starts_empty_and_persists_roundtrip() {
-        let tmp = std::env::temp_dir().join(format!("dmm_fast_empty_games_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_fast_empty_games_test");
         assert!(load_games(&tmp).is_empty());
 
         let g = GameEntry::new_basic("kancolle".into(), "艦これ".into(), HOST_DMM.into(), 1200, 720, 0);
@@ -2090,7 +2063,6 @@ mod tests {
 
         save_games(&tmp, &[]);
         assert!(load_games(&tmp).is_empty());
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -2134,8 +2106,7 @@ mod tests {
         assert_eq!(back.host, "example.com");
         assert!(!back.is_dmm());
 
-        let tmp = std::env::temp_dir().join(format!("dfp_loading_gauge_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dfp_loading_gauge_test");
         let s2 = Settings { show_loading_gauge: false, loading_hud_pos: Some([120, 80]), ..Settings::default() };
         let mut v = s2.to_value();
         v["settings_ver"] = json!(SETTINGS_VER);
@@ -2144,7 +2115,6 @@ mod tests {
         let loaded = Settings::load(&tmp);
         assert!(!loaded.show_loading_gauge);
         assert_eq!(loaded.loading_hud_pos, Some([120, 80]));
-        let _ = fs::remove_dir_all(&tmp);
     }
 }
 
@@ -2154,7 +2124,7 @@ mod read_json_tests {
 
     #[test]
     fn bom_is_ignored_and_broken_file_is_kept() {
-        let dir = std::env::temp_dir().join(format!("rj_test_{}", std::process::id()));
+        let dir = crate::test_util::TestTempDir::new("rj_test");
         let _ = std::fs::create_dir_all(&dir);
         let p = dir.join("games.json");
         std::fs::write(&p, b"\xEF\xBB\xBF[{\"id\":\"a\"}]").unwrap();
@@ -2163,6 +2133,5 @@ mod read_json_tests {
         assert!(read_json(&p).is_none());
         let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("games.json.broken-"));
         assert!(kept);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -84,16 +84,18 @@ flowchart LR
 - **GPU**: Direct3D 11 対応 GPU（GPU 超解像・ハードウェア動画録画利用時）
 
 ### 配布バイナリを使う場合
-1. [GitHub Releases](https://github.com/hhurt21/dmm-browse-game/releases) から `browser-game-launcher-vX.Y.Z.exe`（単体実行ファイル）と `browser-game-launcher-vX.Y.Z.exe.sha256` をダウンロードします。
-2. 任意のフォルダへ置いて起動します（ポータブル運用する場合は同フォルダに空ファイル `portable.flag` を置くと設定類が `data\` に保存されます）。
+1. [GitHub Releases](https://github.com/hhurt21/dmm-browse-game/releases) から `browser-game-launcher-vX.Y.Z-setup.exe`（インストーラー）と `browser-game-launcher-vX.Y.Z-setup.exe.sha256` をダウンロードします。
+2. インストーラーを実行します。管理者の権限は要りません（`%LOCALAPPDATA%\Programs\BrowserGameLauncher` に入ります）。更新のときも新しいインストーラーを実行すれば上書きされます。
+3. アンインストールは Windows の「設定 → アプリ」から行えます。そのとき、設定などのデータ（`%LOCALAPPDATA%\BrowserGameLauncher`）も消すかを聞かれます（既定は残す）。
+4. ポータブル運用したい場合は、インストール先の `browser-game-launcher.exe` を任意のフォルダへ写し、同じフォルダに空ファイル `portable.flag` を置くと設定類が `data\` に保存されます。
 
 #### Windows SmartScreen 警告・AV 誤検知・SHA-256 検証について
 本アプリは個人開発の **未署名バイナリ** のため、初回実行時に「Windows によって PC が保護されました（SmartScreen）」と表示されたり、一部のウイルス対策ソフトで警告が出たりする場合があります。安全性を確認するには以下をご利用ください：
 
 1. **SHA-256 ハッシュ検証（PowerShell）**：
    ```powershell
-   Get-FileHash .\browser-game-launcher-vX.Y.Z.exe -Algorithm SHA256
-   Get-Content .\browser-game-launcher-vX.Y.Z.exe.sha256
+   Get-FileHash .\browser-game-launcher-vX.Y.Z-setup.exe -Algorithm SHA256
+   Get-Content .\browser-game-launcher-vX.Y.Z-setup.exe.sha256
    ```
 2. **ビルド来歴（Build Provenance）とソースコードからの自前ビルド**：
    ```powershell

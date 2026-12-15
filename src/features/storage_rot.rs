@@ -222,7 +222,7 @@ mod tests {
 
     #[test]
     fn custom_recording_dir_counts_only_app_recordings() {
-        let base = std::env::temp_dir().join(format!("rot_rec_{}", std::process::id()));
+        let base = crate::test_util::TestTempDir::new("rot_rec");
         let app = base.join("app");
         let rec = base.join("videos");
         std::fs::create_dir_all(app.join("shots")).unwrap();
@@ -238,13 +238,11 @@ mod tests {
         assert!(is_app_recording("aigis_20261127_233015_av1_60fps.mp4"));
         assert!(!is_app_recording("aigis_20261127_233015_av1_60fps.mp4.part"));
         assert!(!is_app_recording("family.mp4"));
-        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
     fn rotation_respects_days_size_and_favorites() {
-        let dir = std::env::temp_dir().join(format!("dfp_rot_test_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::test_util::TestTempDir::new("dfp_rot_test");
         let shots = dir.join("shots");
         std::fs::create_dir_all(&shots).unwrap();
         let old_p = shots.join("old.png");
@@ -262,7 +260,6 @@ mod tests {
         assert!(!old_p.exists());
         assert!(!new_p.exists());
         assert!(fav_p.exists());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

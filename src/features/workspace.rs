@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn last_session_roundtrip_with_volumes() {
-        let dir = std::env::temp_dir().join(format!("dfp_last_sess_{}", std::process::id()));
+        let dir = crate::test_util::TestTempDir::new("dfp_last_sess");
         let _ = std::fs::create_dir_all(&dir);
         let mut w = sample();
         w.volumes.insert("h:aigis".into(), 65);
@@ -209,6 +209,5 @@ mod tests {
         assert_eq!(last_session_count(&dir), 3);
         let back = load_last_session(&dir).unwrap();
         assert_eq!(back.volumes.get("h:aigis"), Some(&65));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
