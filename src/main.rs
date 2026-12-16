@@ -534,6 +534,7 @@ fn main() -> wry::Result<()> {
         let mut prev_csx = false;
         let mut prev_csj = false;
         let mut prev_recent = false;
+        let mut prev_next_still = false;
         // v1.6.0（⑨）Alt を押し始めた時刻とルーペを出しているか
         let mut alt_since: Option<Instant> = None;
         let mut loupe_shown = false;
@@ -636,6 +637,10 @@ fn main() -> wry::Result<()> {
                 let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::RecentGame));
             }
             prev_recent = poll.recent_game;
+            if poll.next_still && !prev_next_still {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::NextStill));
+            }
+            prev_next_still = poll.next_still;
             // Alt だけを 0.4 秒押し続けたらルーペ、離したら消す（ほかのキーと一緒なら出さない）
             if poll.alt_only {
                 let t0 = *alt_since.get_or_insert_with(Instant::now);
@@ -4411,6 +4416,18 @@ fn main() -> wry::Result<()> {
                         let target = app_layout::mru_previous(cur, |sid| sessions.iter().any(|s| s.sid == sid));
                         if let Some(idx) = target.and_then(|sid| sessions.iter().position(|s| s.sid == sid)) {
                             let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::JumpIndex(idx)));
+                        }
+                    }
+                    HotkeyAction::NextStill => {
+                        // #33：止まって操作を待っているゲームへ、今のゲームの次から順に
+                        let cur = target_sid_for_focus(view_mode, focused_sid, &sessions);
+                        let sids: Vec<usize> = sessions.iter().map(|s| s.sid).collect();
+                        let target = app_layout::next_waiting(&sids, cur, features::still::is_still);
+                        if let Some(idx) = target.and_then(|sid| sessions.iter().position(|s| s.sid == sid)) {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::JumpIndex(idx)));
+                        } else {
+                            notice = Some(("操作を待っているゲームはありません".to_string(), Instant::now() + Duration::from_secs(4)));
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
                         }
                     }
                     HotkeyAction::JumpIndex(idx) => {

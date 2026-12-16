@@ -578,6 +578,12 @@ pub(crate) fn mru_previous(cur: Option<usize>, alive: impl Fn(usize) -> bool) ->
     pick_previous(cur, a, b).filter(|&s| alive(s))
 }
 
+/// #33：`sids` の並びで `cur` の次から一周して、`waiting` が真の最初のゲーム。`cur` 自身は選ばない
+pub(crate) fn next_waiting(sids: &[usize], cur: Option<usize>, waiting: impl Fn(usize) -> bool) -> Option<usize> {
+    let start = cur.and_then(|c| sids.iter().position(|&s| s == c)).map(|i| i + 1).unwrap_or(0);
+    (0..sids.len()).map(|k| sids[(start + k) % sids.len()]).find(|&s| Some(s) != cur && waiting(s))
+}
+
 fn pick_previous(cur: Option<usize>, newest: Option<usize>, older: Option<usize>) -> Option<usize> {
     if cur.is_some() && cur == newest {
         older
@@ -631,6 +637,17 @@ pub(crate) fn switch_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn next_waiting_goes_round_and_skips_current() {
+        let sids = [3, 5, 8, 9];
+        let w = |s: usize| s == 3 || s == 8;
+        assert_eq!(next_waiting(&sids, Some(5), w), Some(8));
+        assert_eq!(next_waiting(&sids, Some(8), w), Some(3));
+        assert_eq!(next_waiting(&sids, None, w), Some(3));
+        assert_eq!(next_waiting(&sids, Some(3), |s| s == 3), None);
+        assert_eq!(next_waiting(&[], None, w), None);
+    }
 
     #[test]
     fn previous_game_toggles_between_two() {

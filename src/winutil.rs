@@ -343,6 +343,7 @@ pub struct KeyPoll {
     pub ctrl_shift_j: bool,
     /// #60 Alt+Q：直前のゲームへ
     pub recent_game: bool,
+    pub next_still: bool,
     /// v1.6.0（⑨）Alt だけを押している（ルーペ）
     pub alt_only: bool,
     pub alt_left: bool,
@@ -383,7 +384,7 @@ pub fn poll_foreground_keys(main_hwnd: isize, disabled_fkeys: u16) -> Option<Key
             | (if shift_down { crate::features::hotkeys::MOD_SHIFT } else { 0 })
             | (if alt_down { crate::features::hotkeys::MOD_ALT } else { 0 });
         let vk_down = |vk: u32| (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
-        let (shift_f5, ctrl_f10, shift_f10, alt_f10, ctrl_shift_f10, ctrl_m, ctrl_shift_m, ctrl_k, ctrl_shift_l, ctrl_shift_x, ctrl_shift_j, recent_game) =
+        let (shift_f5, ctrl_f10, shift_f10, alt_f10, ctrl_shift_f10, ctrl_m, ctrl_shift_m, ctrl_k, ctrl_shift_l, ctrl_shift_x, ctrl_shift_j, recent_game, next_still) =
             crate::features::hotkeys::with_active(|m| (
                 m.matches("hard_reload", cur_mods, vk_down),
                 m.matches("clip_rec", cur_mods, vk_down),
@@ -397,6 +398,7 @@ pub fn poll_foreground_keys(main_hwnd: isize, disabled_fkeys: u16) -> Option<Key
                 m.matches("input_lock", cur_mods, vk_down),
                 m.matches("mark", cur_mods, vk_down),
                 m.matches("recent_game", cur_mods, vk_down),
+                m.matches("next_still", cur_mods, vk_down),
             ));
         let fkey_consumed = shift_f5 || ctrl_f10 || shift_f10 || alt_f10 || ctrl_shift_f10;
         let mut fkeys = 0u16;
@@ -450,7 +452,8 @@ pub fn poll_foreground_keys(main_hwnd: isize, disabled_fkeys: u16) -> Option<Key
             ctrl_shift_x,
             ctrl_shift_j,
             recent_game,
-            alt_only: alt_down && !ctrl_down && !shift_down && !recent_game && !alt_left && !alt_right && alt_digits == 0 && (GetAsyncKeyState(0x09) as u16 & 0x8000) == 0,
+            next_still,
+            alt_only: alt_down && !ctrl_down && !shift_down && !recent_game && !next_still && !alt_left && !alt_right && alt_digits == 0 && (GetAsyncKeyState(0x09) as u16 & 0x8000) == 0,
             alt_left,
             alt_right,
             alt_digits,
