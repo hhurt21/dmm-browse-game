@@ -22,6 +22,12 @@ pub struct FreezeGuardConfig {
     /// 0 = OFF（3 / 4 / 6 時間）
     pub preventive_reload_hours: u64,
     pub preventive_reload_idle_min: u64,
+    /// #22 1 本のゲームのメモリがこれを超えたら読み直す（MB）。0 = OFF（既定）
+    pub mem_swap_mb: u64,
+    /// #53 前回のゲームを開き直すとき、最後に見ていた 1 本だけ読み込む（既定 OFF）
+    pub lazy_restore: bool,
+    /// #53 この分数見ていないゲームのタブを閉じる。0 = OFF（既定）
+    pub idle_tab_close_min: u64,
 }
 
 impl Default for FreezeGuardConfig {
@@ -34,6 +40,9 @@ impl Default for FreezeGuardConfig {
             resync_on_display_wake: true,
             preventive_reload_hours: 0,
             preventive_reload_idle_min: 10,
+            mem_swap_mb: 0,
+            lazy_restore: false,
+            idle_tab_close_min: 0,
         }
     }
 }
@@ -53,6 +62,13 @@ impl FreezeGuardConfig {
             c.preventive_reload_hours = if matches!(n, 3 | 4 | 6) { n } else { 0 };
         }
         if let Some(n) = v["preventive_reload_idle_min"].as_u64() { c.preventive_reload_idle_min = n.clamp(5, 120); }
+        if let Some(n) = v["mem_swap_mb"].as_u64() {
+            c.mem_swap_mb = if MEM_SWAP_CHOICES.contains(&n) { n } else { 0 };
+        }
+        if let Some(b) = v["lazy_restore"].as_bool() { c.lazy_restore = b; }
+        if let Some(n) = v["idle_tab_close_min"].as_u64() {
+            c.idle_tab_close_min = if IDLE_TAB_CHOICES.contains(&n) { n } else { 0 };
+        }
         c
     }
 
@@ -65,6 +81,9 @@ impl FreezeGuardConfig {
             "resync_on_display_wake": self.resync_on_display_wake,
             "preventive_reload_hours": self.preventive_reload_hours,
             "preventive_reload_idle_min": self.preventive_reload_idle_min,
+            "mem_swap_mb": self.mem_swap_mb,
+            "lazy_restore": self.lazy_restore,
+            "idle_tab_close_min": self.idle_tab_close_min,
         })
     }
 }
@@ -255,6 +274,89 @@ impl GuiHandleWatch {
             self.warned = false;
         }
         GuiHandleNote::Log(gdi, user)
+    }
+}
+
+// ---- #22 メモリが増えたゲームを読み直す（既定 OFF） ----
+
+/// 設定で選べる値（MB）。0 = OFF
+pub const MEM_SWAP_CHOICES: [u64; 4] = [0, 1536, 2048, 3072];
+/// 同じゲームはこの間隔より短く読み直さない
+pub const MEM_SWAP_COOLDOWN: Duration = Duration::from_secs(30 * 60);
+/// 測る間隔（2 回続けて超えたら読み直す）
+pub const MEM_SWAP_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub struct MemSwap {
+    last_check: Option<Instant>,
+    over: HashMap<usize, u8>,
+    last_swap: HashMap<usize, Instant>,
+}
+
+impl MemSwap {
+    /// `samples`：(ゲーム, メモリ MB, 今読み直してよいか)。2 回続けて超えたもののうち一番大きい 1 本を返す
+    pub fn pick(&mut self, limit_mb: u64, samples: &[(usize, u64, bool)], now: Instant) -> Option<usize> {
+        if limit_mb == 0 {
+            self.over.clear();
+            return None;
+        }
+        if self.last_check.is_some_and(|t| now.saturating_duration_since(t) < MEM_SWAP_EVERY) {
+            return None;
+        }
+        self.last_check = Some(now);
+        self.over.retain(|sid, _| samples.iter().any(|x| x.0 == *sid));
+        let mut best: Option<(usize, u64)> = None;
+        for &(sid, mb, allowed) in samples {
+            if mb < limit_mb {
+                self.over.remove(&sid);
+                continue;
+            }
+            let n = self.over.entry(sid).or_insert(0);
+            *n = n.saturating_add(1);
+            let cooled = self.last_swap.get(&sid).is_none_or(|t| now.saturating_duration_since(*t) >= MEM_SWAP_COOLDOWN);
+            if *n >= 2 && allowed && cooled && best.is_none_or(|b| mb > b.1) {
+                best = Some((sid, mb));
+            }
+        }
+        let (sid, _) = best?;
+        self.over.remove(&sid);
+        self.last_swap.insert(sid, now);
+        Some(sid)
+    }
+}
+
+// ---- #53 見ていないゲームのタブを閉じる（既定 OFF） ----
+
+/// 設定で選べる値（分）。0 = OFF
+pub const IDLE_TAB_CHOICES: [u64; 4] = [0, 30, 45, 60];
+
+#[derive(Default)]
+pub struct IdleTabs {
+    seen: HashMap<usize, Instant>,
+}
+
+impl IdleTabs {
+    /// `tabs`：(ゲーム, 今見えているか, 閉じてはいけないか)。見ないまま `close_min` 分たった一番古い 1 本を返す
+    pub fn pick(&mut self, close_min: u64, tabs: &[(usize, bool, bool)], now: Instant) -> Option<usize> {
+        self.seen.retain(|sid, _| tabs.iter().any(|t| t.0 == *sid));
+        for &(sid, shown, keep) in tabs {
+            let e = self.seen.entry(sid).or_insert(now);
+            if shown || keep {
+                *e = now;
+            }
+        }
+        if close_min == 0 {
+            return None;
+        }
+        let limit = Duration::from_secs(close_min * 60);
+        let (sid, _) = self
+            .seen
+            .iter()
+            .filter(|(_, t)| now.saturating_duration_since(**t) >= limit)
+            .min_by_key(|(sid, t)| (**t, **sid))
+            .map(|(s, t)| (*s, *t))?;
+        self.seen.remove(&sid);
+        Some(sid)
     }
 }
 
@@ -466,5 +568,45 @@ mod tests {
         assert!(w.due(t));
         assert!(!w.due(t + Duration::from_secs(60)));
         assert!(w.due(t + GUI_HANDLE_EVERY));
+    }
+
+    #[test]
+    fn new_options_start_off_and_reject_odd_values() {
+        let c = FreezeGuardConfig::default();
+        assert_eq!((c.mem_swap_mb, c.lazy_restore, c.idle_tab_close_min), (0, false, 0));
+        let c = FreezeGuardConfig::from_json(&json!({"mem_swap_mb": 1536, "lazy_restore": true, "idle_tab_close_min": 45}));
+        assert_eq!((c.mem_swap_mb, c.lazy_restore, c.idle_tab_close_min), (1536, true, 45));
+        assert_eq!(FreezeGuardConfig::from_json(&c.to_value()), c);
+        let c = FreezeGuardConfig::from_json(&json!({"mem_swap_mb": 100, "idle_tab_close_min": 5}));
+        assert_eq!((c.mem_swap_mb, c.idle_tab_close_min), (0, 0));
+    }
+
+    #[test]
+    fn mem_swap_needs_two_readings_and_cools_down() {
+        let mut m = MemSwap::default();
+        let t = Instant::now();
+        let step = MEM_SWAP_EVERY;
+        assert_eq!(m.pick(0, &[(1, 5000, true)], t), None);
+        assert_eq!(m.pick(1536, &[(1, 1600, true), (2, 900, true)], t), None);
+        assert_eq!(m.pick(1536, &[(1, 1600, true)], t + Duration::from_secs(5)), None, "測る間隔より前");
+        assert_eq!(m.pick(1536, &[(1, 1600, true), (2, 900, true)], t + step), Some(1));
+        assert_eq!(m.pick(1536, &[(1, 1700, true)], t + step * 2), None);
+        assert_eq!(m.pick(1536, &[(1, 1700, true)], t + step * 3), None, "読み直したばかり");
+        assert_eq!(m.pick(1536, &[(3, 2000, false)], t + step * 4), None);
+        assert_eq!(m.pick(1536, &[(3, 2000, false)], t + step * 5), None, "今は読み直せない");
+        assert_eq!(m.pick(1536, &[(3, 2000, true)], t + step * 6), Some(3));
+    }
+
+    #[test]
+    fn idle_tabs_close_the_oldest_unseen_one() {
+        let mut w = IdleTabs::default();
+        let t = Instant::now();
+        let m = |n: u64| t + Duration::from_secs(n * 60);
+        assert_eq!(w.pick(30, &[(1, true, false), (2, false, false), (3, false, true)], t), None);
+        assert_eq!(w.pick(30, &[(1, true, false), (2, false, false), (3, false, true)], m(29)), None);
+        assert_eq!(w.pick(0, &[(1, false, false), (2, false, false)], m(31)), None, "OFF");
+        assert_eq!(w.pick(30, &[(1, false, false), (2, false, false), (3, false, true)], m(31)), Some(2));
+        assert_eq!(w.pick(30, &[(1, false, false), (3, false, true)], m(32)), None);
+        assert_eq!(w.pick(30, &[(1, false, false), (3, false, true)], m(62)), Some(1));
     }
 }

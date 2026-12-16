@@ -101,6 +101,16 @@ impl Workspace {
     }
 
     /// このワークスペースで使うゲームの一覧（重複なし・登場順）
+    /// #53 遅延復元で最初に開く 1 本：1 枚表示ならそのゲーム、なければメインの先頭、なければ全体の先頭
+    pub fn first_to_open(&self) -> Option<String> {
+        if self.view == "single" {
+            if let Some(k) = self.single_game.clone() {
+                return Some(k);
+            }
+        }
+        self.main_games.first().cloned().or_else(|| self.all_games().into_iter().next())
+    }
+
     pub fn all_games(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         for k in self.main_games.iter().chain(self.detached.iter().flat_map(|d| d.tabs.iter())) {
@@ -183,6 +193,20 @@ mod tests {
         let odd = Workspace::from_json(&json!({"name":"x","view":"???","detached":[{"tabs":[]}]})).unwrap();
         assert_eq!(odd.view, "multi");
         assert!(odd.detached.is_empty());
+    }
+
+    #[test]
+    fn lazy_restore_opens_the_game_that_was_in_front() {
+        let mut w = sample();
+        assert_eq!(w.first_to_open().as_deref(), Some("h:aigis"));
+        w.view = "single".into();
+        w.single_game = Some("h:mist".into());
+        assert_eq!(w.first_to_open().as_deref(), Some("h:mist"));
+        w.main_games.clear();
+        w.view = "multi".into();
+        assert_eq!(w.first_to_open().as_deref(), Some("h:twinkle"));
+        w.detached.clear();
+        assert_eq!(w.first_to_open(), None);
     }
 
     #[test]

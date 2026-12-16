@@ -489,7 +489,10 @@ fn main() -> wry::Result<()> {
     if !opt.child && settings.auto_restore_last_session && sessions.is_empty() {
         if let Some(ws) = features::workspace::load_last_session(&dir).filter(|w| !w.all_games().is_empty()) {
             let _ = ws;
-            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "restore_last_session" }).to_string() });
+            let _ = proxy.send_event(UserEvent::Ipc {
+                from: WebViewId::Launcher,
+                body: json!({ "t": "restore_last_session", "lazy": settings.freeze_guard.lazy_restore }).to_string(),
+            });
         }
     }
     if !opt.child && settings.check_updates {
@@ -766,6 +769,8 @@ fn main() -> wry::Result<()> {
     let mut hang_watch = freeze_guard::HangWatch::default();
     let mut gpu_recover = freeze_guard::GpuRecover::default();
     let mut gui_watch = freeze_guard::GuiHandleWatch::default();
+    let mut mem_swap = freeze_guard::MemSwap::default();
+    let mut idle_tabs = freeze_guard::IdleTabs::default();
     let mut last_preventive: Option<Instant> = None;
     // v0.8.5〜v0.9.0 の追加機能の状態
     let app_started = Instant::now();
@@ -2822,6 +2827,74 @@ fn main() -> wry::Result<()> {
                                 freeze_guard::GuiHandleNote::Log(gdi, user) => {
                                     let _ = watch_tx.send(WatchCmd::Write("gui_handles", json!({ "gdi": gdi, "user": user, "sessions": sessions.len() })));
                                 }
+                            }
+                        }
+                        // #22 メモリが増えすぎたゲームを読み直す（既定 OFF・録画中と遊んでいる最中は読み直さない）
+                        if settings.freeze_guard.mem_swap_mb > 0 && !any_rec {
+                            let idle_ok = idle_now >= settings.freeze_guard.preventive_reload_idle_min * 60;
+                            let samples: Vec<(usize, u64, bool)> = sessions
+                                .iter()
+                                .filter(|s| s.on_game_host)
+                                .map(|s| {
+                                    let shown = !hidden_in_tray
+                                        && !window.is_minimized()
+                                        && match s.detached_win {
+                                            Some(_) => window_detach::is_shown(s.sid),
+                                            None => match view_mode {
+                                                ViewMode::Single(id) => id == s.sid,
+                                                ViewMode::MultiView => true,
+                                                ViewMode::Launcher => false,
+                                            },
+                                        };
+                                    (s.sid, hud_stats.get(&s.sid).map(|x| x.private_mb).unwrap_or(0), !shown || idle_ok)
+                                })
+                                .collect();
+                            if let Some(sid) = mem_swap.pick(settings.freeze_guard.mem_swap_mb, &samples, Instant::now()) {
+                                if let Some(s) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                    let mb = hud_stats.get(&sid).map(|x| x.private_mb).unwrap_or(0);
+                                    if let Some(c) = s.core.as_ref() {
+                                        unsafe {
+                                            let _ = c.Reload();
+                                        }
+                                    }
+                                    s.fresh_at = Instant::now();
+                                    notice = Some((format!("「{}」のメモリが {mb} MB になったため読み直しました", s.label()), Instant::now() + Duration::from_secs(8)));
+                                    let _ = watch_tx.send(WatchCmd::Reload { sid, by: "mem_swap".into(), usage: json!({ "mb": mb, "limit_mb": settings.freeze_guard.mem_swap_mb }) });
+                                }
+                            }
+                        }
+                        // #53 しばらく見ていないゲームのタブを閉じる（既定 OFF・録画中・タイマーがあるゲーム・保護中は閉じない）
+                        {
+                            let tabs: Vec<(usize, bool, bool)> = sessions
+                                .iter()
+                                .map(|s| {
+                                    let shown = !hidden_in_tray
+                                        && !window.is_minimized()
+                                        && match s.detached_win {
+                                            Some(_) => window_detach::is_shown(s.sid),
+                                            None => match view_mode {
+                                                ViewMode::Single(id) => id == s.sid,
+                                                ViewMode::MultiView => true,
+                                                ViewMode::Launcher => false,
+                                            },
+                                        };
+                                    let key = s.key();
+                                    let keep = any_rec
+                                        || !s.on_game_host
+                                        || recorder.is_busy_for_sid(s.sid)
+                                        || memory_opt::is_protected(s.sid)
+                                        || timers.items.iter().any(|t| t.enabled && t.game_key == key);
+                                    (s.sid, shown, keep)
+                                })
+                                .collect();
+                            if let Some(sid) = idle_tabs.pick(settings.freeze_guard.idle_tab_close_min, &tabs, Instant::now()) {
+                                let name = sessions.iter().find(|s| s.sid == sid).map(|s| s.label()).unwrap_or_default();
+                                let _ = watch_tx.send(WatchCmd::Write("idle_tab_close", json!({ "sid": sid, "min": settings.freeze_guard.idle_tab_close_min })));
+                                let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "launcher_close_session", "sid": sid }).to_string() });
+                                notice = Some((
+                                    format!("「{name}」は {} 分見ていなかったので閉じました。ゲーム一覧からまた開けます", settings.freeze_guard.idle_tab_close_min),
+                                    Instant::now() + Duration::from_secs(8),
+                                ));
                             }
                         }
                         // 4 層目：予防リフレッシュ（1 分に 1 本まで）
@@ -6160,7 +6233,17 @@ fn main() -> wry::Result<()> {
                                 return;
                             }
                             let Some(ws) = features::workspace::load_last_session(&dir) else { return };
-                            for k in ws.all_games() {
+                            // #53 起動時の遅延復元：前に見ていた 1 本だけ開き、ほかはゲーム一覧から開く
+                            let lazy = v["lazy"].as_bool() == Some(true);
+                            let all = ws.all_games();
+                            let to_open: Vec<String> = if lazy { ws.first_to_open().into_iter().collect() } else { all.clone() };
+                            if lazy && all.len() > to_open.len() {
+                                notice = Some((
+                                    format!("前回のゲームは 1 本だけ開きました。ほかの {} 本はゲーム一覧から開けます", all.len() - to_open.len()),
+                                    Instant::now() + Duration::from_secs(8),
+                                ));
+                            }
+                            for k in to_open {
                                 if sessions.iter().any(|s| s.key() == k) {
                                     continue;
                                 }
