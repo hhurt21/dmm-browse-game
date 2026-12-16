@@ -348,6 +348,62 @@ pub struct Session {
     pub spawned_at: std::time::Instant,
 }
 
+// ---- #54 WebView2 のイベントの付け外し ----
+// ゲームを閉じても add_〜 で付けたハンドラが残ると、WebView2 側がハンドラ（とその中の送り口）を
+// 持ったままになる。ゲームのタブを閉じるとき（Session の Drop）に付けたものを全部外す
+
+/// 外すときに要る情報（どれに付けたか＋番号）
+pub enum Hook {
+    WebMessage(i64),
+    ProcessFailed(i64),
+    NavigationStarting(i64),
+    AcceleratorKey(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller, i64),
+    DevTools(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DevToolsProtocolEventReceiver, i64),
+}
+
+thread_local! {
+    static HOOKS: std::cell::RefCell<std::collections::HashMap<usize, Vec<Hook>>> = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// COM の決まりで、同じ WebView2 なら IUnknown のポインターは毎回同じになる
+fn hook_key(core: &ICoreWebView2) -> usize {
+    core.cast::<windows::core::IUnknown>().map(|u| u.as_raw() as usize).unwrap_or(0)
+}
+
+/// 付けたハンドラを覚えておく（UI スレッドだけで使う）
+pub fn keep_hook(core: &ICoreWebView2, hook: Hook) {
+    let key = hook_key(core);
+    if key != 0 {
+        HOOKS.with(|h| h.borrow_mut().entry(key).or_default().push(hook));
+    }
+}
+
+/// 覚えておいたハンドラを全部外す。外した数を返す
+pub fn remove_hooks(core: &ICoreWebView2) -> usize {
+    let list = HOOKS.with(|h| h.borrow_mut().remove(&hook_key(core))).unwrap_or_default();
+    let n = list.len();
+    for hook in list {
+        unsafe {
+            let _ = match hook {
+                Hook::WebMessage(t) => core.remove_WebMessageReceived(t),
+                Hook::ProcessFailed(t) => core.remove_ProcessFailed(t),
+                Hook::NavigationStarting(t) => core.remove_NavigationStarting(t),
+                Hook::AcceleratorKey(c, t) => c.remove_AcceleratorKeyPressed(t),
+                Hook::DevTools(rx, t) => rx.remove_DevToolsProtocolEventReceived(t),
+            };
+        }
+    }
+    n
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        if let Some(c) = &self.core {
+            remove_hooks(c);
+        }
+    }
+}
+
 impl Session {
     pub fn key(&self) -> String {
         match &self.entry {
@@ -402,6 +458,22 @@ pub fn rect_size(w: u32, h: u32) -> Rect {
         position: wry::dpi::PhysicalPosition::new(0i32, 0i32).into(),
         size: wry::dpi::PhysicalSize::new(w.max(1), h.max(1)).into(),
     }
+}
+
+/// #22：ページの JS（core.js の __apPerf）へ設定を渡す。
+/// 毎秒のように ExecuteScript を呼ぶと WebView2 の既知の不具合（#5780）でメモリが増え続けるため、
+/// 通知（PostWebMessageAsJson）で送る。`payload` は JSON のオブジェクト。送れなかったときだけ従来どおり ExecuteScript
+pub fn push_perf(webview: &WebView, payload: &str) {
+    let msg = HSTRING::from(perf_message(payload));
+    let sent = unsafe { webview.controller().CoreWebView2().and_then(|c| c.PostWebMessageAsJson(&msg)) };
+    if sent.is_err() {
+        let _ = webview.evaluate_script(&format!("window.__apPerf && window.__apPerf({payload})"));
+    }
+}
+
+/// #22：push_perf が送る中身（core.js は `__apPerf` のキーだけを見る）
+pub fn perf_message(payload: &str) -> String {
+    format!("{{\"__apPerf\":{payload}}}")
 }
 
 pub fn cdp_call(core: &ICoreWebView2, method: &str, params: &str) {
@@ -634,7 +706,9 @@ fn subscribe_cdp(core: &ICoreWebView2, sid: usize, method: &'static str, tx: Sen
     }));
     let mut token = 0i64;
     unsafe {
-        let _ = rx.add_DevToolsProtocolEventReceived(&handler, &mut token);
+        if rx.add_DevToolsProtocolEventReceived(&handler, &mut token).is_ok() {
+            keep_hook(core, Hook::DevTools(rx.clone(), token));
+        }
     }
 }
 
@@ -671,7 +745,9 @@ pub fn attach_webview2(
         }));
         let mut token = 0i64;
         unsafe {
-            let _ = core.add_WebMessageReceived(&msg_handler, &mut token);
+            if core.add_WebMessageReceived(&msg_handler, &mut token).is_ok() {
+                keep_hook(&core, Hook::WebMessage(token));
+            }
         }
     }
 
@@ -744,7 +820,9 @@ pub fn attach_webview2(
     }));
     let mut token = 0i64;
     unsafe {
-        let _ = controller.add_AcceleratorKeyPressed(&key_handler, &mut token);
+        if controller.add_AcceleratorKeyPressed(&key_handler, &mut token).is_ok() {
+            keep_hook(&core, Hook::AcceleratorKey(controller.clone(), token));
+        }
     }
 
     let pf_proxy = proxy.clone();
@@ -770,7 +848,9 @@ pub fn attach_webview2(
         Ok(())
     }));
     unsafe {
-        let _ = core.add_ProcessFailed(&pf_handler, &mut token);
+        if core.add_ProcessFailed(&pf_handler, &mut token).is_ok() {
+            keep_hook(&core, Hook::ProcessFailed(token));
+        }
     }
 
     if let WebViewId::Session(sid) = wv_id {
@@ -806,7 +886,9 @@ pub fn attach_webview2(
             Ok(())
         }));
         unsafe {
-            let _ = core.add_NavigationStarting(&nav_handler, &mut token);
+            if core.add_NavigationStarting(&nav_handler, &mut token).is_ok() {
+                keep_hook(&core, Hook::NavigationStarting(token));
+            }
         }
 
         if enable_cdp_watch {
@@ -1039,6 +1121,13 @@ pub fn spawn_session_webview(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perf_message_wraps_payload_as_json_object() {
+        let v: Value = serde_json::from_str(&perf_message(r#"{"session_vol":0.5,"bar_h":36}"#)).unwrap();
+        assert_eq!(v["__apPerf"]["session_vol"], 0.5);
+        assert_eq!(v["__apPerf"]["bar_h"], 36);
+    }
 
     fn assert_tiles_non_overlapping(tiles: &[TileRect], win_w: u32, win_h: u32, top_h: u32, bar_h: u32) {
         assert!(!tiles.is_empty());

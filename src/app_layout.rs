@@ -431,7 +431,7 @@ pub(crate) fn sync_detached_views(
         }
         let mut last = s.last_applied_perf.borrow_mut();
         if *last != payload {
-            let _ = s.webview.evaluate_script(&format!("window.__apPerf && window.__apPerf({payload})"));
+            crate::session::push_perf(&s.webview, &payload);
             *last = payload;
         }
     }

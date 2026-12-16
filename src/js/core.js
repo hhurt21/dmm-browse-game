@@ -1075,3 +1075,12 @@ ${frameCss}`;
     syncKeyBar();
     syncAddBar();
   };
+  // #22：本体からの設定は WebView2 の通知（chrome.webview の message）で届く。毎回 ExecuteScript で呼ばない
+  try {
+    if (window.top === window && window.chrome && window.chrome.webview) {
+      window.chrome.webview.addEventListener("message", (ev) => {
+        const d = ev && ev.data;
+        if (d && typeof d === "object" && d.__apPerf && typeof d.__apPerf === "object") window.__apPerf(d.__apPerf);
+      });
+    }
+  } catch (e) {}
