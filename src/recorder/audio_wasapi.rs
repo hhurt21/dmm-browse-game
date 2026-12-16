@@ -186,6 +186,114 @@ unsafe fn activate_system_loopback() -> Result<IAudioClient, String> {
         .map_err(|e| format!("IMMDevice::Activate: {e}"))
 }
 
+/// 開いた録音口（#18：既定の出力先が変わって無効になったら開き直す）
+struct Capture {
+    client: IAudioClient,
+    cap_client: IAudioCaptureClient,
+    sample_ev: HANDLE,
+    used_fallback: bool,
+    use_native_fmt: bool,
+    native_channels: u16,
+    native_rate: u32,
+    native_bits: u16,
+    native_float: bool,
+}
+
+impl Capture {
+    unsafe fn close(self) {
+        let _ = self.client.Stop();
+        let _ = CloseHandle(self.sample_ev);
+    }
+}
+
+/// 録音口を開いて始める。失敗したら何も残さない
+/// `no_fallback` のときはゲームの音だけを録る口が開けなくても全体の音に切り替えない
+/// （開き直しで別のアプリの音が混ざらないように）
+unsafe fn open_capture(target_pid: u32, prefer_process_loopback: bool, no_fallback: bool) -> Result<Capture, String> {
+    let mut used_fallback = false;
+    let client = if prefer_process_loopback && target_pid != 0 {
+        match activate_process_loopback(target_pid) {
+            Ok(c) => c,
+            Err(e) if no_fallback => return Err(e),
+            Err(_) => {
+                used_fallback = true;
+                activate_system_loopback()?
+            }
+        }
+    } else {
+        used_fallback = true;
+        activate_system_loopback()?
+    };
+
+    let fmt = pcm_48k_stereo_s16_fmt();
+    let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
+        | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
+        | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+        | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+
+    let mut use_native_fmt = false;
+    let mut native_channels = 2u16;
+    let mut native_rate = SAMPLE_RATE;
+    let mut native_bits = 16u16;
+    let mut native_float = false;
+
+    if client
+        .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &fmt, None)
+        .is_err()
+    {
+        // AUTOCONVERTPCM が使えない環境向けにミックスフォーマットで初期化を試みる
+        let mix_ptr = client.GetMixFormat().map_err(|_| "IAudioClient::Initialize failed".to_string())?;
+        let mix = *mix_ptr;
+        native_channels = mix.nChannels.max(1);
+        native_rate = mix.nSamplesPerSec.max(8000);
+        native_bits = mix.wBitsPerSample;
+        native_float = mix.wFormatTag == WAVE_FORMAT_IEEE_FLOAT || (mix.wFormatTag == 0xFFFE && mix.wBitsPerSample == 32);
+        let init2 = client.Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+            200_000,
+            0,
+            mix_ptr,
+            None,
+        );
+        windows::Win32::System::Com::CoTaskMemFree(Some(mix_ptr as *const _));
+        init2.map_err(|e| format!("IAudioClient::Initialize: {e}"))?;
+        use_native_fmt = true;
+    }
+
+    let sample_ev = CreateEventW(None, false, false, None).map_err(|_| "WASAPI sample event failed".to_string())?;
+    let started = (|| {
+        client.SetEventHandle(sample_ev).map_err(|_| "SetEventHandle failed".to_string())?;
+        let cap_client = client
+            .GetService::<IAudioCaptureClient>()
+            .map_err(|_| "GetService IAudioCaptureClient failed".to_string())?;
+        client.Start().map_err(|e| format!("IAudioClient::Start: {e}"))?;
+        Ok::<_, String>(cap_client)
+    })();
+    match started {
+        Ok(cap_client) => Ok(Capture {
+            client,
+            cap_client,
+            sample_ev,
+            used_fallback,
+            use_native_fmt,
+            native_channels,
+            native_rate,
+            native_bits,
+            native_float,
+        }),
+        Err(e) => {
+            let _ = CloseHandle(sample_ev);
+            Err(e)
+        }
+    }
+}
+
+/// #18：開き直しを試す間隔（無効になってからの回数で伸ばす。上限 2 秒）
+fn reopen_backoff_ms(tries: u32) -> u64 {
+    (250u64 << tries.min(3)).min(2_000)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_audio_thread(
     target_pid: u32,
@@ -202,22 +310,8 @@ fn run_audio_thread(
         let mut task_idx = 0u32;
         let mm_handle = AvSetMmThreadCharacteristicsW(windows::core::w!("Pro Audio"), &mut task_idx).ok();
 
-        let mut used_fallback = false;
-        let client_res = if prefer_process_loopback && target_pid != 0 {
-            match activate_process_loopback(target_pid) {
-                Ok(c) => Ok(c),
-                Err(_) => {
-                    used_fallback = true;
-                    activate_system_loopback()
-                }
-            }
-        } else {
-            used_fallback = true;
-            activate_system_loopback()
-        };
-
-        let client = match client_res {
-            Ok(c) => c,
+        let mut cap = match open_capture(target_pid, prefer_process_loopback, false) {
+            Ok(c) => Some(c),
             Err(e) => {
                 let _ = init_tx.send(Err(e));
                 if let Some(h) = mm_handle {
@@ -229,171 +323,115 @@ fn run_audio_thread(
                 return;
             }
         };
-
-        let fmt = pcm_48k_stereo_s16_fmt();
-        let flags = AUDCLNT_STREAMFLAGS_LOOPBACK
-            | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
-            | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
-            | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-
-        let mut use_native_fmt = false;
-        let mut native_channels = 2u16;
-        let mut native_rate = SAMPLE_RATE;
-        let mut native_bits = 16u16;
-        let mut native_float = false;
-
-        if client
-            .Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 200_000, 0, &fmt, None)
-            .is_err()
-        {
-            // AUTOCONVERTPCM が使えない環境向けにミックスフォーマットで初期化を試みる
-            if let Ok(mix_ptr) = client.GetMixFormat() {
-                let mix = *mix_ptr;
-                native_channels = mix.nChannels.max(1);
-                native_rate = mix.nSamplesPerSec.max(8000);
-                native_bits = mix.wBitsPerSample;
-                native_float = mix.wFormatTag == WAVE_FORMAT_IEEE_FLOAT || (mix.wFormatTag == 0xFFFE && mix.wBitsPerSample == 32);
-                let init2 = client.Initialize(
-                    AUDCLNT_SHAREMODE_SHARED,
-                    AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-                    200_000,
-                    0,
-                    mix_ptr,
-                    None,
-                );
-                windows::Win32::System::Com::CoTaskMemFree(Some(mix_ptr as *const _));
-                if let Err(e) = init2 {
-                    let _ = init_tx.send(Err(format!("IAudioClient::Initialize: {e}")));
-                    if let Some(h) = mm_handle {
-                        let _ = AvRevertMmThreadCharacteristics(h);
-                    }
-                    if com_ok {
-                        CoUninitialize();
-                    }
-                    return;
-                }
-                use_native_fmt = true;
-            } else {
-                let _ = init_tx.send(Err("IAudioClient::Initialize failed".into()));
-                if let Some(h) = mm_handle {
-                    let _ = AvRevertMmThreadCharacteristics(h);
-                }
-                if com_ok {
-                    CoUninitialize();
-                }
-                return;
-            }
-        }
-
-        let Ok(sample_ev) = CreateEventW(None, false, false, None) else {
-            let _ = init_tx.send(Err("WASAPI sample event failed".into()));
-            if let Some(h) = mm_handle {
-                let _ = AvRevertMmThreadCharacteristics(h);
-            }
-            if com_ok {
-                CoUninitialize();
-            }
-            return;
-        };
-        if client.SetEventHandle(sample_ev).is_err() {
-            let _ = CloseHandle(sample_ev);
-            let _ = init_tx.send(Err("SetEventHandle failed".into()));
-            if let Some(h) = mm_handle {
-                let _ = AvRevertMmThreadCharacteristics(h);
-            }
-            if com_ok {
-                CoUninitialize();
-            }
-            return;
-        }
-        let Ok(cap_client) = client.GetService::<IAudioCaptureClient>() else {
-            let _ = CloseHandle(sample_ev);
-            let _ = init_tx.send(Err("GetService IAudioCaptureClient failed".into()));
-            if let Some(h) = mm_handle {
-                let _ = AvRevertMmThreadCharacteristics(h);
-            }
-            if com_ok {
-                CoUninitialize();
-            }
-            return;
-        };
-        if let Err(e) = client.Start() {
-            let _ = CloseHandle(sample_ev);
-            let _ = init_tx.send(Err(format!("IAudioClient::Start: {e}")));
-            if let Some(h) = mm_handle {
-                let _ = AvRevertMmThreadCharacteristics(h);
-            }
-            if com_ok {
-                CoUninitialize();
-            }
-            return;
-        }
-
-        let _ = init_tx.send(Ok(used_fallback));
+        let first_fallback = cap.as_ref().map(|c| c.used_fallback).unwrap_or(true);
+        let _ = init_tx.send(Ok(first_fallback));
+        // 開き直しは最初と同じ録り方で（ゲームの音だけ → ゲームの音だけ、全体 → 全体）
+        let reopen_process = prefer_process_loopback && !first_fallback;
 
         // ギャップレス A/V 同期カーソル（100ns単位で経過に追従し、無音時はゼロ埋め PCM を補完）
         let mut emitted_samples: u64 = 0;
+        // #18 / #24：出力先の切り替え（スピーカー → イヤホンなど）で録音口が無効になったら、
+        // 無音で埋めながら開き直す（今までは無効のまま最後まで無音になっていた）
+        let mut reopen_tries = 0u32;
+        let mut next_reopen = std::time::Instant::now();
 
         while !stop.load(Ordering::Acquire) {
-            let _ = WaitForSingleObject(sample_ev, 20);
+            match cap.as_ref() {
+                Some(c) => {
+                    let _ = WaitForSingleObject(c.sample_ev, 20);
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
             if stop.load(Ordering::Acquire) {
                 break;
+            }
+            if cap.is_none() && std::time::Instant::now() >= next_reopen {
+                match open_capture(target_pid, reopen_process, reopen_process) {
+                    Ok(c) => {
+                        cap = Some(c);
+                        reopen_tries = 0;
+                    }
+                    Err(_) => {
+                        reopen_tries = reopen_tries.saturating_add(1);
+                        next_reopen = std::time::Instant::now() + Duration::from_millis(reopen_backoff_ms(reopen_tries));
+                    }
+                }
             }
 
             let mut now_qpc = 0i64;
             let _ = QueryPerformanceCounter(&mut now_qpc);
             let elapsed_100ns = (((now_qpc - t0_qpc).max(0) as i128 * 10_000_000) / (qpc_freq.max(1) as i128)) as i64;
             let mut got_packet = false;
+            let mut lost = false;
 
-            while let Ok(pkt_frames) = cap_client.GetNextPacketSize() {
-                if pkt_frames == 0 {
-                    break;
-                }
-                let mut data_ptr = std::ptr::null_mut();
-                let mut num_frames = 0u32;
-                let mut buf_flags = 0u32;
-                if cap_client
-                    .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
-                    .is_err()
-                {
-                    break;
-                }
-                if num_frames > 0 {
-                    got_packet = true;
-                    let is_silent = muted_flag.load(Ordering::Relaxed)
-                        || (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
-                        || data_ptr.is_null();
-
-                    let pcm_s16le = if is_silent {
-                        let out_frames = if use_native_fmt {
-                            ((num_frames as u64 * SAMPLE_RATE as u64) / native_rate.max(1) as u64).max(1) as usize
-                        } else {
-                            num_frames as usize
-                        };
-                        vec![0u8; out_frames * 4]
-                    } else if !use_native_fmt {
-                        let byte_len = (num_frames as usize) * 4;
-                        std::slice::from_raw_parts(data_ptr as *const u8, byte_len).to_vec()
-                    } else {
-                        convert_native_to_48k_s16(
-                            data_ptr as *const u8,
-                            num_frames as usize,
-                            native_channels as usize,
-                            native_rate,
-                            native_bits,
-                            native_float,
-                        )
+            if let Some(c) = cap.as_ref() {
+                loop {
+                    let pkt_frames = match c.cap_client.GetNextPacketSize() {
+                        Ok(n) => n,
+                        Err(_) => {
+                            // AUDCLNT_E_DEVICE_INVALIDATED など：この録音口はもう使えない
+                            lost = true;
+                            break;
+                        }
                     };
+                    if pkt_frames == 0 {
+                        break;
+                    }
+                    let mut data_ptr = std::ptr::null_mut();
+                    let mut num_frames = 0u32;
+                    let mut buf_flags = 0u32;
+                    if c
+                        .cap_client
+                        .GetBuffer(&mut data_ptr, &mut num_frames, &mut buf_flags, None, None)
+                        .is_err()
+                    {
+                        lost = true;
+                        break;
+                    }
+                    if num_frames > 0 {
+                        got_packet = true;
+                        let is_silent = muted_flag.load(Ordering::Relaxed)
+                            || (buf_flags & (AUDCLNT_BUFFERFLAGS_SILENT.0 as u32)) != 0
+                            || data_ptr.is_null();
 
-                    let out_frames = (pcm_s16le.len() / 4) as u64;
-                    let pts_100ns = ((emitted_samples as i128 * 10_000_000) / (SAMPLE_RATE as i128)) as i64;
-                    emitted_samples += out_frames;
-                    let _ = tx.send(AudioChunk { pts_100ns, pcm_s16le });
+                        let pcm_s16le = if is_silent {
+                            let out_frames = if c.use_native_fmt {
+                                ((num_frames as u64 * SAMPLE_RATE as u64) / c.native_rate.max(1) as u64).max(1) as usize
+                            } else {
+                                num_frames as usize
+                            };
+                            vec![0u8; out_frames * 4]
+                        } else if !c.use_native_fmt {
+                            let byte_len = (num_frames as usize) * 4;
+                            std::slice::from_raw_parts(data_ptr as *const u8, byte_len).to_vec()
+                        } else {
+                            convert_native_to_48k_s16(
+                                data_ptr as *const u8,
+                                num_frames as usize,
+                                c.native_channels as usize,
+                                c.native_rate,
+                                c.native_bits,
+                                c.native_float,
+                            )
+                        };
+
+                        let out_frames = (pcm_s16le.len() / 4) as u64;
+                        let pts_100ns = ((emitted_samples as i128 * 10_000_000) / (SAMPLE_RATE as i128)) as i64;
+                        emitted_samples += out_frames;
+                        let _ = tx.send(AudioChunk { pts_100ns, pcm_s16le });
+                    }
+                    let _ = c.cap_client.ReleaseBuffer(num_frames);
                 }
-                let _ = cap_client.ReleaseBuffer(num_frames);
+            }
+            if lost {
+                if let Some(c) = cap.take() {
+                    c.close();
+                }
+                reopen_tries = 0;
+                next_reopen = std::time::Instant::now() + Duration::from_millis(reopen_backoff_ms(0));
             }
 
-            // 無音期間中にクロックより遅れている場合はゼロ埋め PCM でギャップを埋める
+            // 無音期間中・開き直し中にクロックより遅れている場合はゼロ埋め PCM でギャップを埋める
             let emitted_100ns = ((emitted_samples as i128 * 10_000_000) / (SAMPLE_RATE as i128)) as i64;
             if !got_packet && elapsed_100ns - emitted_100ns >= 200_000 {
                 let target_samples = ((elapsed_100ns as i128 * SAMPLE_RATE as i128) / 10_000_000) as u64;
@@ -409,8 +447,9 @@ fn run_audio_thread(
             }
         }
 
-        let _ = client.Stop();
-        let _ = CloseHandle(sample_ev);
+        if let Some(c) = cap.take() {
+            c.close();
+        }
         if let Some(h) = mm_handle {
             let _ = AvRevertMmThreadCharacteristics(h);
         }
@@ -453,4 +492,18 @@ unsafe fn convert_native_to_48k_s16(
         out.extend_from_slice(&r.to_le_bytes());
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reopen_backoff_ms;
+
+    #[test]
+    fn reopen_backoff_grows_and_caps() {
+        assert_eq!(reopen_backoff_ms(0), 250);
+        assert_eq!(reopen_backoff_ms(1), 500);
+        assert_eq!(reopen_backoff_ms(2), 1_000);
+        assert_eq!(reopen_backoff_ms(3), 2_000);
+        assert_eq!(reopen_backoff_ms(50), 2_000);
+    }
 }

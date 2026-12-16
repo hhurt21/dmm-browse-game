@@ -749,6 +749,13 @@ unsafe fn compile_shader_cached(
     Ok(bc)
 }
 
+
+/// #23：D3D11 デバイスが失われた（ドライバの更新・TDR など）ことを表す結果か
+fn is_device_lost(hr: windows::core::HRESULT) -> bool {
+    use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR};
+    hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET || hr == DXGI_ERROR_DEVICE_HUNG || hr == DXGI_ERROR_DRIVER_INTERNAL_ERROR
+}
+
 #[cfg(test)]
 unsafe fn compile_shader(entry: &[u8], target: &[u8]) -> windows::core::Result<Vec<u8>> {
     let src = crate::codec::asset_str(crate::codec::ASSET_SHADER_HLSL);
@@ -1331,7 +1338,12 @@ impl GpuPipeline {
             self.ts_next = (ts_i + 1) % TS_RING;
         }
         // WGC FrameArrived が DWM VSync 同期済みで latency_wait も 1 フレーム上限を保つため、Present(0) で二重 VSync 落ちを防ぐ
-        let _ = self.swap_chain.Present(0, Default::default());
+        let hr = self.swap_chain.Present(0, Default::default());
+        // #23：ドライバの更新・GPU のリセットで D3D11 デバイスが失われたら、作り直せるようにエラーで返す
+        // （今までは結果を見ずに黒い画面のまま描き続けていた）
+        if is_device_lost(hr) {
+            return Err(windows::core::Error::from_hresult(hr));
+        }
         self.ts_poll();
         Ok(true)
     }
@@ -1730,7 +1742,10 @@ fn run_loop(
                         let _ = MsgWaitForMultipleObjects(Some(&handles), false, 33, QS_ALLINPUT);
                     }
                     Err(e) => {
-                        if let Some(cb) = OVERLAY_CB.get() {
+                        if is_device_lost(e.code()) {
+                            // #23：GPU が戻るのを待って作り直す（エラーの知らせは出さない）
+                            set_status("超解像: GPU が一度止まったので作り直しています".to_string());
+                        } else if let Some(cb) = OVERLAY_CB.get() {
                             cb(OverlayEvent::Error(format!("GPU 描画エラー: {e}")));
                         }
                         p.close();
@@ -2078,6 +2093,15 @@ pub fn compute_vram_budget_mb(vram_mb: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn device_lost_codes() {
+        use windows::Win32::Graphics::Dxgi::{DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET};
+        assert!(is_device_lost(DXGI_ERROR_DEVICE_REMOVED));
+        assert!(is_device_lost(DXGI_ERROR_DEVICE_RESET));
+        assert!(!is_device_lost(windows::core::HRESULT(0)));
+        assert!(!is_device_lost(windows::core::HRESULT(0x087A0001)));
+    }
 
     #[test]
     fn vram_usage_query_does_not_panic() {
