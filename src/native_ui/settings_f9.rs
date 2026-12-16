@@ -582,7 +582,7 @@ impl Settings {
         for (k, label, rst) in [
             ("hide_outer_dom", "DMM 外枠を完全非表示（display:none）＋監視タイマー停止", false),
             ("no_clip_path", "clip-path を外して黒枠カバー描画＋即時適用", false),
-            ("strip_outer_iframes", "外枠ページの不要な広告・計測サブ枠を隠す", false),
+            ("strip_outer_iframes", "外枠の外部の広告・計測サブ枠を隠す", false),
             ("split_services", "ネットワークと音声をブラウザ本体から分離（推奨）", true),
             ("split_renderer", "タブごとにレンダラープロセスを分離（推奨）", true),
             ("no_cdp_watch", "通信監視(CDP)を切る", true),

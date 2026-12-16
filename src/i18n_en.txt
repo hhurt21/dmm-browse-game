@@ -1295,7 +1295,7 @@ FHD (標準)	FHD (standard)
 省メモリ優先	Memory first
 DMM 外枠を完全非表示（display:none）＋監視タイマー停止	Hide the DMM frame completely (display:none) + stop the monitoring timer
 clip-path を外して黒枠カバー描画＋即時適用	Remove clip-path, draw a black cover + apply immediately
-外枠ページの不要な広告・計測サブ枠を隠す	Hide unneeded ads and tracking subframes on the frame page
+外枠の外部の広告・計測サブ枠を隠す	Hide external ad and tracking subframes on the frame page
 ネットワークと音声をブラウザ本体から分離（推奨）	Separate network and audio from the browser process (recommended)
 タブごとにレンダラープロセスを分離（推奨）	Separate renderer processes per tab (recommended)
 通信監視(CDP)を切る	Turn off network monitoring (CDP)
