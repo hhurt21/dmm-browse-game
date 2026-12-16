@@ -341,6 +341,9 @@ pub struct KeyPoll {
     pub ctrl_shift_x: bool,
     /// v1.6.0（⑦）Ctrl+Shift+J：しおり
     pub ctrl_shift_j: bool,
+    /// #60 Alt+Q：直前のゲームへ
+    pub recent_game: bool,
+    pub next_still: bool,
     /// v1.6.0（⑨）Alt だけを押している（ルーペ）
     pub alt_only: bool,
     pub alt_left: bool,
@@ -381,7 +384,7 @@ pub fn poll_foreground_keys(main_hwnd: isize, disabled_fkeys: u16) -> Option<Key
             | (if shift_down { crate::features::hotkeys::MOD_SHIFT } else { 0 })
             | (if alt_down { crate::features::hotkeys::MOD_ALT } else { 0 });
         let vk_down = |vk: u32| (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0;
-        let (shift_f5, ctrl_f10, shift_f10, alt_f10, ctrl_shift_f10, ctrl_m, ctrl_shift_m, ctrl_k, ctrl_shift_l, ctrl_shift_x, ctrl_shift_j) =
+        let (shift_f5, ctrl_f10, shift_f10, alt_f10, ctrl_shift_f10, ctrl_m, ctrl_shift_m, ctrl_k, ctrl_shift_l, ctrl_shift_x, ctrl_shift_j, recent_game, next_still) =
             crate::features::hotkeys::with_active(|m| (
                 m.matches("hard_reload", cur_mods, vk_down),
                 m.matches("clip_rec", cur_mods, vk_down),
@@ -394,6 +397,8 @@ pub fn poll_foreground_keys(main_hwnd: isize, disabled_fkeys: u16) -> Option<Key
                 m.matches("lap_add", cur_mods, vk_down),
                 m.matches("input_lock", cur_mods, vk_down),
                 m.matches("mark", cur_mods, vk_down),
+                m.matches("recent_game", cur_mods, vk_down),
+                m.matches("next_still", cur_mods, vk_down),
             ));
         let fkey_consumed = shift_f5 || ctrl_f10 || shift_f10 || alt_f10 || ctrl_shift_f10;
         let mut fkeys = 0u16;
@@ -446,7 +451,9 @@ pub fn poll_foreground_keys(main_hwnd: isize, disabled_fkeys: u16) -> Option<Key
             ctrl_shift_l,
             ctrl_shift_x,
             ctrl_shift_j,
-            alt_only: alt_down && !ctrl_down && !shift_down && !alt_left && !alt_right && alt_digits == 0 && (GetAsyncKeyState(0x09) as u16 & 0x8000) == 0,
+            recent_game,
+            next_still,
+            alt_only: alt_down && !ctrl_down && !shift_down && !recent_game && !next_still && !alt_left && !alt_right && alt_digits == 0 && (GetAsyncKeyState(0x09) as u16 & 0x8000) == 0,
             alt_left,
             alt_right,
             alt_digits,
@@ -514,6 +521,41 @@ pub fn copy_rgb_to_clipboard(w: u32, h: u32, rgb: &[u8]) -> bool {
         }
         let _ = EmptyClipboard();
         let ok = SetClipboardData(CF_DIB, Some(windows::Win32::Foundation::HANDLE(hmem.0))).is_ok();
+        let _ = CloseClipboard();
+        if !ok {
+            let _ = GlobalFree(Some(hmem));
+        }
+        ok
+    }
+}
+
+/// #40：ファイルをクリップボードへ入れる（エクスプローラーでコピーしたのと同じ形なので、Discord などへそのまま貼れる）
+pub fn copy_file_to_clipboard(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::DROPFILES;
+    const CF_HDROP: u32 = 15;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0u16, 0u16]).collect();
+    let header_sz = std::mem::size_of::<DROPFILES>();
+    let total = header_sz + wide.len() * 2;
+    unsafe {
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, total) else {
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            return false;
+        }
+        let df = DROPFILES { pFiles: header_sz as u32, pt: POINT::default(), fNC: false.into(), fWide: true.into() };
+        std::ptr::copy_nonoverlapping(&df as *const _ as *const u8, ptr, header_sz);
+        std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr.add(header_sz), wide.len() * 2);
+        let _ = GlobalUnlock(hmem);
+        if OpenClipboard(None).is_err() {
+            let _ = GlobalFree(Some(hmem));
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = SetClipboardData(CF_HDROP, Some(windows::Win32::Foundation::HANDLE(hmem.0))).is_ok();
         let _ = CloseClipboard();
         if !ok {
             let _ = GlobalFree(Some(hmem));

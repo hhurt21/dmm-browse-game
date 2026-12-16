@@ -299,6 +299,9 @@ pub enum HotkeyAction {
     Mark,
     /// v1.6.0（⑨）Alt 長押しのルーペ（出す・消す）
     Loupe(bool),
+    /// #60 Alt+Q：直前に遊んでいたゲームへ切り替える
+    RecentGame,
+    NextStill,
 }
 
 pub enum WatchCmd {
@@ -738,7 +741,14 @@ pub fn attach_webview2(
                 let mut text = PWSTR::null();
                 if unsafe { args.TryGetWebMessageAsString(&mut text) }.is_ok() {
                     let body = take_pwstr(text);
-                    let _ = msg_proxy.send_event(UserEvent::Ipc { from: wv_id, body });
+                    // #31：ページから届いた連絡は、ページの部品が送る種類だけ通す
+                    let source = || {
+                        let mut src = PWSTR::null();
+                        if unsafe { args.Source(&mut src) }.is_ok() { take_pwstr(src) } else { String::new() }
+                    };
+                    if page_msg_allowed(&body, source) {
+                        let _ = msg_proxy.send_event(UserEvent::Ipc { from: wv_id, body });
+                    }
                 }
             }
             Ok(())
@@ -1118,9 +1128,70 @@ pub fn spawn_session_webview(
     })
 }
 
+
+/// #31：ゲームのページ（WebView）から受けてよい連絡の種類。
+/// ランチャーの操作（ゲームの起動・削除・設定の書き換えなど）はアプリの中からだけ送るので、
+/// ページから同じ名前の連絡が来ても受けない
+const PAGE_MSG_TYPES: &[&str] = &["audio_level", "auto_full", "esc", "game_meta", "hard_reload", "mode", "pad_capture", "pad_editor_closed", "pad_rect", "pad_save", "pad_typing", "page_ready", "quick_add_current", "quick_add_detail", "rect_selected", "size", "tile_focus", "tile_fps"];
+/// DMM のページ（dmm.com / dmm.co.jp）からだけ受ける連絡
+const DMM_ONLY_MSG_TYPES: &[&str] = &["quick_add_detail"];
+
+fn page_msg_allowed(body: &str, source: impl FnOnce() -> String) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(body) else {
+        return false;
+    };
+    let Some(t) = v.get("t").and_then(|t| t.as_str()) else {
+        return false;
+    };
+    if !PAGE_MSG_TYPES.contains(&t) {
+        return false;
+    }
+    if DMM_ONLY_MSG_TYPES.contains(&t) {
+        return source_host(&source()).map(|h| crate::auth::is_dmm_domain(&h)).unwrap_or(false);
+    }
+    true
+}
+
+/// URL の中のホスト名（ユーザー名・ポート番号は外す）
+fn source_host(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let auth = rest.split(['/', '?', '#', '\\']).next()?;
+    let host = auth.rsplit('@').next()?.split(':').next()?.to_ascii_lowercase();
+    (!host.is_empty()).then_some(host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_messages_are_filtered() {
+        let none = || String::new();
+        assert!(page_msg_allowed(r#"{"t":"page_ready"}"#, none));
+        assert!(!page_msg_allowed(r#"{"t":"pc_launch","id":"x"}"#, none));
+        assert!(!page_msg_allowed(r#"{"t":"open_dir"}"#, none));
+        assert!(!page_msg_allowed("not json", none));
+        assert!(!page_msg_allowed(r#"{"x":1}"#, none));
+    }
+
+    #[test]
+    fn source_host_strips_user_and_port() {
+        assert_eq!(source_host("https://games.dmm.com/detail/x").as_deref(), Some("games.dmm.com"));
+        assert_eq!(source_host("https://dmm.com@evil.example:8443/").as_deref(), Some("evil.example"));
+        assert_eq!(source_host("file:///C:/x"), None);
+    }
+
+    #[test]
+    fn quick_add_detail_only_from_dmm() {
+        let body = r#"{"t":"quick_add_detail","id":"abc"}"#;
+        assert!(page_msg_allowed(body, || "https://games.dmm.com/detail/abc".into()));
+        assert!(page_msg_allowed(body, || "https://games.dmm.co.jp/detail/abc".into()));
+        assert!(!page_msg_allowed(body, || "https://evil.example/detail/abc".into()));
+        assert!(page_msg_allowed(r#"{"t":"quick_add_current"}"#, || "https://some-game.example/".into()));
+    }
 
     #[test]
     fn perf_message_wraps_payload_as_json_object() {

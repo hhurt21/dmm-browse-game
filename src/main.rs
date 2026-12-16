@@ -14,6 +14,7 @@ mod aspect;
 mod auth;
 mod bg_worker;
 mod codec;
+mod crash_dumps;
 mod config;
 mod discord;
 mod features;
@@ -284,6 +285,9 @@ fn main() -> wry::Result<()> {
     // ゲーム画面の表示範囲（ページの点）。コントローラー・キー割り当てのクリック位置に使う
     let mut pad_rects: HashMap<usize, (f64, f64, f64, f64)> = HashMap::new();
     features::storage_rot::maybe_cleanup_async(&dir, &settings.recording.resolve_output_dirs(&dir).0, &settings.storage_rot);
+    if !opt.child {
+        crash_dumps::prune_async(webview_dir.clone(), dir.join("udf_isolated"));
+    }
     sidekit::apply_cfg(&settings.kit);
     let mut kit_tick: u32 = 0;
     if settings.clear_cache_next_boot && !opt.child {
@@ -529,6 +533,8 @@ fn main() -> wry::Result<()> {
         let mut prev_csl = false;
         let mut prev_csx = false;
         let mut prev_csj = false;
+        let mut prev_recent = false;
+        let mut prev_next_still = false;
         // v1.6.0（⑨）Alt を押し始めた時刻とルーペを出しているか
         let mut alt_since: Option<Instant> = None;
         let mut loupe_shown = false;
@@ -627,6 +633,14 @@ fn main() -> wry::Result<()> {
                 let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::Mark));
             }
             prev_csj = poll.ctrl_shift_j;
+            if poll.recent_game && !prev_recent {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::RecentGame));
+            }
+            prev_recent = poll.recent_game;
+            if poll.next_still && !prev_next_still {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::NextStill));
+            }
+            prev_next_still = poll.next_still;
             // Alt だけを 0.4 秒押し続けたらルーペ、離したら消す（ほかのキーと一緒なら出さない）
             if poll.alt_only {
                 let t0 = *alt_since.get_or_insert_with(Instant::now);
@@ -2064,7 +2078,7 @@ fn main() -> wry::Result<()> {
                         let n = sessions.len();
                         let pick = (0..n)
                             .map(|k| (gc_session_cursor + k) % n)
-                            .find(|&i| memory_opt::periodic_gc_ok(memory_opt::wants_low_memory(sessions[i].sid), idle));
+                            .find(|&i| memory_opt::periodic_gc_ok(memory_opt::is_backgrounded(sessions[i].sid), idle));
                         if let Some(idx) = pick {
                             last_mem_gc = Instant::now();
                             gc_session_cursor = idx.wrapping_add(1);
@@ -2591,7 +2605,15 @@ fn main() -> wry::Result<()> {
                             "stitch" => "スクショの結合",
                             _ => "処理",
                         };
-                        let msg = if ok { format!("{label}が終わりました：{message}") } else { format!("{label}に失敗しました：{message}") };
+                        // #40：Discord 向けに縮めたファイルはクリップボードへ入れる（そのまま Ctrl+V で貼れる）
+                        let copied = ok && kind == "compress" && path.as_deref().map(winutil::copy_file_to_clipboard).unwrap_or(false);
+                        let msg = if copied {
+                            format!("{label}が終わりました：{message}（ファイルをコピーしたので Discord に Ctrl+V で貼れます）")
+                        } else if ok {
+                            format!("{label}が終わりました：{message}")
+                        } else {
+                            format!("{label}に失敗しました：{message}")
+                        };
                         notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
                         let _ = watch_tx.send(WatchCmd::Write("gallery_job", json!({ "kind": kind, "ok": ok, "path": path })));
                         if let Some(_lwv) = launcher_wv.as_ref() {
@@ -4385,6 +4407,26 @@ fn main() -> wry::Result<()> {
                                     &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
                                 );
                             }
+                            refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                    HotkeyAction::RecentGame => {
+                        // #60：直前に 1 本表示していたゲームへ（JumpIndex と同じ切り替えに任せる）
+                        let cur = target_sid_for_focus(view_mode, focused_sid, &sessions);
+                        let target = app_layout::mru_previous(cur, |sid| sessions.iter().any(|s| s.sid == sid));
+                        if let Some(idx) = target.and_then(|sid| sessions.iter().position(|s| s.sid == sid)) {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::JumpIndex(idx)));
+                        }
+                    }
+                    HotkeyAction::NextStill => {
+                        // #33：止まって操作を待っているゲームへ、今のゲームの次から順に
+                        let cur = target_sid_for_focus(view_mode, focused_sid, &sessions);
+                        let sids: Vec<usize> = sessions.iter().map(|s| s.sid).collect();
+                        let target = app_layout::next_waiting(&sids, cur, features::still::is_still);
+                        if let Some(idx) = target.and_then(|sid| sessions.iter().position(|s| s.sid == sid)) {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::JumpIndex(idx)));
+                        } else {
+                            notice = Some(("操作を待っているゲームはありません".to_string(), Instant::now() + Duration::from_secs(4)));
                             refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
                         }
                     }
