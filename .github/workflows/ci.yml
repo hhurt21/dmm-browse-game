@@ -15,6 +15,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+      - name: 公開してはいけないものが混ざっていないか（#32）
+        shell: bash
+        run: bash tools/check_public.sh
       - name: 警告ゼロ（clippy）
         run: cargo clippy --all-targets -- -D warnings
       - name: テスト
