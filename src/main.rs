@@ -365,6 +365,7 @@ fn main() -> wry::Result<()> {
         .with_title("ブラゲランチャー")
         .with_inner_size(LogicalSize::new(init_w as f64, init_h as f64))
         .with_always_on_top(settings.always_on_top)
+        .with_background_color(native_ui::theme::BG_RGBA8)
         .build(&event_loop)
         .expect("ウィンドウを作れませんでした");
     bench_log::mark("s1_window_created");
@@ -763,6 +764,8 @@ fn main() -> wry::Result<()> {
     let mut last_drag_hint: &'static str = "";
     // v1.0 7章
     let mut hang_watch = freeze_guard::HangWatch::default();
+    let mut gpu_recover = freeze_guard::GpuRecover::default();
+    let mut gui_watch = freeze_guard::GuiHandleWatch::default();
     let mut last_preventive: Option<Instant> = None;
     // v0.8.5〜v0.9.0 の追加機能の状態
     let app_started = Instant::now();
@@ -839,7 +842,7 @@ fn main() -> wry::Result<()> {
         if duck_changed && settings.duck_inactive_pct > 0 {
             sync_iso_volumes(sessions, settings);
             for s in sessions {
-                let _ = s.webview.evaluate_script(&format!("window.__apPerf && window.__apPerf({{session_vol:{}}})", page_vol(settings, s)));
+                session::push_perf(&s.webview, &json!({ "session_vol": page_vol(settings, s) }).to_string());
             }
         }
         for s in sessions {
@@ -1492,7 +1495,7 @@ fn main() -> wry::Result<()> {
             let payload_str = payload.to_string();
             let mut last = perf_cache.borrow_mut();
             if *last != payload_str {
-                let _ = wv.evaluate_script(&format!("window.__apPerf && window.__apPerf({payload_str})"));
+                session::push_perf(wv, &payload_str);
                 *last = payload_str;
             }
         }
@@ -1565,7 +1568,7 @@ fn main() -> wry::Result<()> {
                 .to_string();
                 let mut last = s.last_applied_perf.borrow_mut();
                 if *last != spayload {
-                    let _ = s.webview.evaluate_script(&format!("window.__apPerf && window.__apPerf({spayload})"));
+                    session::push_perf(&s.webview, &spayload);
                     *last = spayload;
                 }
             }
@@ -2401,9 +2404,30 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                         }
+                        let mut gpu_soft = false;
                         let target_name = if let WebViewId::Session(sid) = from {
                             if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
-                                if do_reload {
+                                let shown = match sess.detached_win {
+                                    Some(_) => window_detach::is_shown(sess.sid),
+                                    None if hidden_in_tray || window.is_minimized() => false,
+                                    None => match view_mode {
+                                        ViewMode::Single(id) => id == sess.sid,
+                                        ViewMode::MultiView => true,
+                                        ViewMode::Launcher => false,
+                                    },
+                                };
+                                // #55 GPU だけが落ちたときは読み直さず、見え方を付け直して描画が戻るのを待つ
+                                gpu_soft = do_reload && is_gpu && !gpu_recover.is_pending(sid) && freeze_guard::GpuRecover::can_wait(shown, sess.fps_updated_at, Instant::now());
+                                if gpu_soft {
+                                    let _ = sess.webview.set_visible(false);
+                                    let _ = sess.webview.set_visible(true);
+                                    unsafe {
+                                        let _ = wry::WebViewExtWindows::controller(&sess.webview).NotifyParentWindowPositionChanged();
+                                    }
+                                    gpu_recover.start(sid, Instant::now());
+                                    let _ = watch_tx.send(WatchCmd::Write("gpu_soft_recover", json!({ "sid": sid })));
+                                } else if do_reload {
+                                    gpu_recover.forget(sid);
                                     if let Some(c) = sess.core.as_ref() {
                                         unsafe { let _ = c.Reload(); }
                                     }
@@ -2418,7 +2442,9 @@ fn main() -> wry::Result<()> {
                         };
                         crash_count = crash_count.saturating_add(1);
                         last_crash_summary = format!("{target_name}: {kind_label} (code={code})");
-                        let msg = if do_reload {
+                        let msg = if gpu_soft {
+                            format!("⚠️「{target_name}」で{kind_label}が発生したため、読み直さずに描画をつなぎ直しました（累計 {crash_count} 回）")
+                        } else if do_reload {
                             format!("⚠️「{target_name}」で{kind_label}が発生したため自動復旧しました（累計 {crash_count} 回）")
                         } else {
                             format!("⚠️「{target_name}」で{kind_label}が発生しました。止まったままなら F5 で読み直してください（累計 {crash_count} 回）")
@@ -2766,6 +2792,35 @@ fn main() -> wry::Result<()> {
                                     };
                                     notice = Some((msg, Instant::now() + Duration::from_secs(10)));
                                     let _ = watch_tx.send(WatchCmd::Write("draw_hang", json!({ "sid": hung, "auto_reload": auto })));
+                                }
+                            }
+                        }
+                        // #55 GPU だけ落ちたゲーム：待っても描画が戻らなければ、ここで初めて読み直す
+                        for sid in gpu_recover.due(Instant::now(), |sid| sessions.iter().find(|s| s.sid == sid).and_then(|s| s.last_draw_at)) {
+                            if let Some(s) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                if let Some(c) = s.core.as_ref() {
+                                    unsafe {
+                                        let _ = c.Reload();
+                                    }
+                                }
+                                s.fresh_at = Instant::now();
+                                notice = Some((format!("「{}」の描画が戻らなかったため読み直しました", s.label()), Instant::now() + Duration::from_secs(8)));
+                                let _ = watch_tx.send(WatchCmd::Write("gpu_soft_recover_reload", json!({ "sid": sid })));
+                            }
+                        }
+                        // #54 GDI・USER ハンドルが上限に近づいていないか（5 分に 1 回）
+                        if gui_watch.due(Instant::now()) {
+                            let (gdi, user) = freeze_guard::gui_handles();
+                            match gui_watch.judge(gdi, user) {
+                                freeze_guard::GuiHandleNote::Warn(gdi, user) => {
+                                    notice = Some((
+                                        format!("⚠️ 画面の部品が上限（{}）に近づいています（GDI {gdi}・USER {user}）。ゲームをいくつか閉じるか、アプリを起動し直してください", freeze_guard::GUI_HANDLE_LIMIT),
+                                        Instant::now() + Duration::from_secs(12),
+                                    ));
+                                    let _ = watch_tx.send(WatchCmd::Write("gui_handles_warn", json!({ "gdi": gdi, "user": user, "sessions": sessions.len() })));
+                                }
+                                freeze_guard::GuiHandleNote::Log(gdi, user) => {
+                                    let _ = watch_tx.send(WatchCmd::Write("gui_handles", json!({ "gdi": gdi, "user": user, "sessions": sessions.len() })));
                                 }
                             }
                         }

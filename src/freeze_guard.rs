@@ -146,6 +146,118 @@ impl HangWatch {
 
 }
 
+// ---- #55 GPU プロセスだけが落ちたとき ----
+
+/// 見え方を付け直してから、描画が戻るのを待つ長さ。過ぎたら従来どおり読み直す
+pub const GPU_RECOVER_WAIT: Duration = Duration::from_secs(8);
+/// 落ちる直前にこの長さ以内の FPS の報告があったゲームだけ「描画が戻ったか」を確かめられる
+pub const GPU_FPS_FRESH: Duration = Duration::from_secs(15);
+
+/// GPU プロセスが落ちても、すぐには読み直さない（ゲームの進み具合とログインを保つ）。
+/// WebView2 は GPU プロセスを自分で立ち上げ直すので、見え方を付け直して描画が戻るかを待つ。
+/// 戻ったかは FPS の報告（描画の要求）で見る。報告が来ていないゲームは確かめられないので従来どおり読み直す
+#[derive(Debug, Default)]
+pub struct GpuRecover {
+    /// (sid, 付け直した時刻)
+    pending: HashMap<usize, Instant>,
+}
+
+impl GpuRecover {
+    /// 読み直さずに待てるか（表示中で、落ちる直前まで FPS の報告があった）
+    pub fn can_wait(shown: bool, fps_updated_at: Option<Instant>, now: Instant) -> bool {
+        shown && fps_updated_at.map(|t| now.saturating_duration_since(t) <= GPU_FPS_FRESH).unwrap_or(false)
+    }
+
+    pub fn start(&mut self, sid: usize, now: Instant) {
+        self.pending.entry(sid).or_insert(now);
+    }
+
+    pub fn is_pending(&self, sid: usize) -> bool {
+        self.pending.contains_key(&sid)
+    }
+
+    pub fn forget(&mut self, sid: usize) {
+        self.pending.remove(&sid);
+    }
+
+    /// 見回り。描画が戻ったものは外す。待ち時間を過ぎても戻らないもの（読み直す）を返す
+    pub fn due(&mut self, now: Instant, last_draw: impl Fn(usize) -> Option<Instant>) -> Vec<usize> {
+        let mut out = Vec::new();
+        self.pending.retain(|&sid, t0| {
+            if last_draw(sid).map(|t| t > *t0).unwrap_or(false) {
+                return false;
+            }
+            if now.saturating_duration_since(*t0) >= GPU_RECOVER_WAIT {
+                out.push(sid);
+                return false;
+            }
+            true
+        });
+        out.sort_unstable();
+        out
+    }
+}
+
+// ---- #54 GDI・USER ハンドルの見張り ----
+// Windows は 1 プロセスあたり GDI・USER とも既定 10,000 個まで。使い切ると画面が描けなくなるので、
+// 近づいたら一度だけ知らせ、記録にも残す
+
+/// 既定の上限（レジストリで変えていない Windows の値）
+pub const GUI_HANDLE_LIMIT: u32 = 10_000;
+/// この割合を超えたら知らせる
+pub const GUI_HANDLE_WARN: u32 = 8_000;
+/// 見る間隔
+pub const GUI_HANDLE_EVERY: Duration = Duration::from_secs(300);
+
+/// このプロセスの GDI と USER の数（GDI, USER）
+#[cfg(windows)]
+pub fn gui_handles() -> (u32, u32) {
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS, GR_USEROBJECTS};
+    unsafe {
+        let p = GetCurrentProcess();
+        (GetGuiResources(p, GR_GDIOBJECTS), GetGuiResources(p, GR_USEROBJECTS))
+    }
+}
+
+#[derive(Default)]
+pub struct GuiHandleWatch {
+    last_check: Option<Instant>,
+    warned: bool,
+}
+
+/// 見回りの結果
+#[derive(Debug, PartialEq, Eq)]
+pub enum GuiHandleNote {
+    /// 記録だけ（gdi, user）
+    Log(u32, u32),
+    /// 上限に近い。一度だけ知らせる（gdi, user）
+    Warn(u32, u32),
+}
+
+impl GuiHandleWatch {
+    /// 測る時刻か
+    pub fn due(&mut self, now: Instant) -> bool {
+        if self.last_check.is_some_and(|t| now.saturating_duration_since(t) < GUI_HANDLE_EVERY) {
+            return false;
+        }
+        self.last_check = Some(now);
+        true
+    }
+
+    /// 測った数を見て、知らせるか決める。上限から十分下がったらまた知らせられるようにする
+    pub fn judge(&mut self, gdi: u32, user: u32) -> GuiHandleNote {
+        let top = gdi.max(user);
+        if top >= GUI_HANDLE_WARN && !self.warned {
+            self.warned = true;
+            return GuiHandleNote::Warn(gdi, user);
+        }
+        if top < GUI_HANDLE_WARN / 2 {
+            self.warned = false;
+        }
+        GuiHandleNote::Log(gdi, user)
+    }
+}
+
 // ---- 4 層目：予防リフレッシュ ----
 
 /// 読み直す候補：録画していない・稼働が N 時間を超えた中で一番古いもの（無操作が M 分以上のときだけ）
@@ -308,5 +420,51 @@ mod tests {
         assert_eq!(c.preventive_reload_hours, 0);
         assert_eq!(FreezeGuardConfig::from_json(&c.to_value()), c);
         assert_eq!(FreezeGuardConfig::from_json(&Value::Null), FreezeGuardConfig::default());
+    }
+
+    #[test]
+    fn gpu_recover_waits_for_frames_then_reloads() {
+        let t0 = Instant::now();
+        let mut g = GpuRecover::default();
+        g.start(1, t0);
+        g.start(2, t0);
+        assert!(g.is_pending(1));
+        // 1 は描画が戻った、2 は戻らない
+        let draw = |sid: usize| (sid == 1).then(|| t0 + Duration::from_secs(1));
+        assert!(g.due(t0 + Duration::from_secs(2), draw).is_empty(), "待ち時間の内は読み直さない");
+        assert!(!g.is_pending(1), "描画が戻ったら外す");
+        assert_eq!(g.due(t0 + GPU_RECOVER_WAIT, draw), vec![2], "戻らなければ読み直す");
+        assert!(!g.is_pending(2));
+        // 落ちる前の描画は「戻った」に数えない
+        g.start(3, t0 + Duration::from_secs(5));
+        assert_eq!(g.due(t0 + Duration::from_secs(5) + GPU_RECOVER_WAIT, |_| Some(t0)), vec![3]);
+    }
+
+    #[test]
+    fn gpu_recover_only_waits_when_frames_are_measured() {
+        let now = Instant::now() + Duration::from_secs(60);
+        assert!(GpuRecover::can_wait(true, Some(now - Duration::from_secs(3)), now));
+        assert!(!GpuRecover::can_wait(false, Some(now), now), "見えていないゲームは確かめられない");
+        assert!(!GpuRecover::can_wait(true, None, now), "FPS の報告が無いゲームは確かめられない");
+        assert!(!GpuRecover::can_wait(true, Some(now - GPU_FPS_FRESH - Duration::from_secs(1)), now));
+    }
+
+    #[test]
+    fn gui_handles_warn_once_until_they_fall() {
+        let mut w = GuiHandleWatch::default();
+        assert_eq!(w.judge(500, 300), GuiHandleNote::Log(500, 300));
+        assert_eq!(w.judge(8_100, 300), GuiHandleNote::Warn(8_100, 300));
+        assert_eq!(w.judge(9_000, 300), GuiHandleNote::Log(9_000, 300));
+        assert_eq!(w.judge(3_000, 300), GuiHandleNote::Log(3_000, 300));
+        assert_eq!(w.judge(300, 8_500), GuiHandleNote::Warn(300, 8_500));
+    }
+
+    #[test]
+    fn gui_handles_checked_every_five_minutes() {
+        let mut w = GuiHandleWatch::default();
+        let t = Instant::now();
+        assert!(w.due(t));
+        assert!(!w.due(t + Duration::from_secs(60)));
+        assert!(w.due(t + GUI_HANDLE_EVERY));
     }
 }
