@@ -709,44 +709,62 @@ pub fn quote_arg_if_needed(s: &str) -> String {
     if s.is_empty() {
         return "\"\"".to_string();
     }
-    let already_quoted = s.len() >= 2 && s.starts_with('"') && s.ends_with('"');
+    // #29：中に " がもう 1 つある値（"a" "b" など）は囲み済みとみなさない（引数が増えないように）
+    let already_quoted = s.len() >= 2 && s.starts_with('"') && s.ends_with('"') && !s[1..s.len() - 1].contains('"');
     if already_quoted {
         return s.to_string();
     }
-    if s.chars().any(char::is_whitespace) {
+    if s.chars().any(|c| c.is_whitespace() || c == '"') {
         format!("\"{}\"", escape_in_quotes(s))
     } else {
         s.to_string()
     }
 }
 
-fn replace_path_placeholder(tpl: &str, key: &str, val: &str) -> String {
-    let mut out = String::with_capacity(tpl.len() + val.len());
+/// #29：テンプレートの {exe} {dir} {product_id} {game_type} を 1 回の読み進めで置き換える。
+/// 値の中に別の {…} が入っていても展開し直さず、値はかならず 1 つの引数になるよう囲む。
+/// {args} はユーザーが自分で書いた起動引数なので、そのまま入れる
+fn expand_placeholders(tpl: &str, vals: &[(&str, &str, bool)]) -> String {
+    let mut out = String::with_capacity(tpl.len() + 64);
     let mut rest = tpl;
-    while let Some(idx) = rest.find(key) {
-        out.push_str(&rest[..idx]);
-        let before_quote = out.ends_with('"');
-        let after = &rest[idx + key.len()..];
-        let after_quote = after.starts_with('"');
-        if before_quote && after_quote {
-            out.push_str(&escape_in_quotes(val));
-        } else {
-            out.push_str(&quote_arg_if_needed(val));
+    'outer: while !rest.is_empty() {
+        if rest.starts_with('{') {
+            for (key, val, quote) in vals {
+                if let Some(after) = rest.strip_prefix(key) {
+                    if !quote {
+                        out.push_str(val);
+                    } else if out.ends_with('"') && after.starts_with('"') {
+                        out.push_str(&escape_in_quotes(val));
+                    } else {
+                        out.push_str(&quote_arg_if_needed(val));
+                    }
+                    rest = after;
+                    continue 'outer;
+                }
+            }
         }
-        rest = after;
+        let ch = rest.chars().next().unwrap_or_default();
+        out.push(ch);
+        rest = &rest[ch.len_utf8()..];
     }
-    out.push_str(rest);
     out
 }
 
 /// 外部ランチャーテンプレートへ変数を展開する
 pub fn expand_template(tpl: &str, g: &PcGame) -> String {
-    let s = tpl
-        .replace("{product_id}", &g.id)
-        .replace("{game_type}", &g.game_type);
-    let s = replace_path_placeholder(&s, "{exe}", &g.exe_path);
-    let s = replace_path_placeholder(&s, "{dir}", &g.install_dir);
-    s.replace("{args}", &g.launch_args)
+    // 作品 ID・種類は英数字だけのはず。それ以外の文字が入っていたら空にする（引数の差し込みを防ぐ）
+    let id = if is_safe_product_id(&g.id) { g.id.as_str() } else { "" };
+    let gt = if is_safe_product_id(&g.game_type) { g.game_type.as_str() } else { "" };
+    expand_placeholders(
+        tpl,
+        &[
+            ("{product_id}", id, true),
+            ("{game_type}", gt, true),
+            ("{exe}", &g.exe_path, true),
+            ("{dir}", &g.install_dir, true),
+            ("{args}", &g.launch_args, false),
+        ],
+    )
 }
 
 /// 公式スキーム URL を組み立てる
@@ -1173,6 +1191,21 @@ mod tests {
         assert_eq!(split_args(r#""a \"b\" c""#), vec![r#"a "b" c"#]);
         // 普通のパスの \ はそのまま
         assert_eq!(split_args(r"C:\a\b.exe -x"), vec![r"C:\a\b.exe", "-x"]);
+    }
+
+    #[test]
+    fn expand_template_does_not_inject_args() {
+        let mut g = PcGame::new_detected("x".into(), "GCL".into(), String::new(), String::new(), String::new(), true);
+        g.id = "abc --evil".into();
+        g.install_dir = r#"C:\a" --evil "b"#.into();
+        g.exe_path = "{dir}".into();
+        g.launch_args = String::new();
+        let e = expand_template("--id {product_id} --exe {exe} --dir {dir}", &g);
+        let a = split_args(&e);
+        assert_eq!(a.len(), 6, "{a:?}");
+        assert_eq!(a[1], "");
+        assert_eq!(a[3], "{dir}");
+        assert!(!a.iter().any(|x| x == "--evil"));
     }
 
     #[test]
