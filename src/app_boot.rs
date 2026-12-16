@@ -14,7 +14,6 @@ pub(crate) fn options() -> Options {
     };
     Options {
         normal: args.iter().any(|a| a == "--normal"),
-        block_ads: !args.iter().any(|a| a == "--no-block"),
         auto_reload: args
             .iter()
             .find_map(|a| a.strip_prefix("--auto-reload="))

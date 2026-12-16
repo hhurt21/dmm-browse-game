@@ -407,7 +407,16 @@ ${frameCss}`;
     }
   };
 
-  const AD_OUTER_IFRAME_RE = /(ad\.dmm|ads\.dmm|dap\.dmm|\/ads?\/|\/banner\/|googletagmanager|doubleclick|googlesyndication|i-mobile|bance\.jp|ladsp|zucks|criteo|fluct|microad|fam-8|shinobi|geniee|gssprt|ad-stir|popin|outbrain|taboola|amazon-adsystem|logly\.co\.jp|uzou\.jp|speee-ad|gmossp|gmo-ap|adingo|bypass\.jp|admatrix|ad-generation|d2c\.ne\.jp|maist\.jp|mediba\.jp|yads\.|a8\.net|accesstrade|valuecommerce|twitter\.com|facebook\.com|syndication\.twitter)/i;
+  // DMM 自社の広告枠は隠さない（DMM の広告は止めない、という最初のルール）。外部の広告枠だけ空白にする
+  const isDmmOwnFrame = (src) => {
+    try {
+      const h = new URL(src, location.href).hostname.toLowerCase();
+      return /(^|\.)(dmm\.com|dmm\.co\.jp|dmmgames\.com)$/.test(h);
+    } catch (_) {
+      return false;
+    }
+  };
+  const AD_OUTER_IFRAME_RE = /(\/ads?\/|\/banner\/|googletagmanager|doubleclick|googlesyndication|i-mobile|bance\.jp|ladsp|zucks|criteo|fluct|microad|fam-8|shinobi|geniee|gssprt|ad-stir|popin|outbrain|taboola|amazon-adsystem|logly\.co\.jp|uzou\.jp|speee-ad|gmossp|gmo-ap|adingo|bypass\.jp|admatrix|ad-generation|d2c\.ne\.jp|maist\.jp|mediba\.jp|yads\.|a8\.net|accesstrade|valuecommerce|twitter\.com|facebook\.com|syndication\.twitter)/i;
   let outerSweepInterval = null;
   const syncOuterIframes = () => {
     if (!target) return;
@@ -416,7 +425,7 @@ ${frameCss}`;
       if (f === target) continue;
       if (shouldStrip) {
         const src = f.getAttribute("src") || "";
-        if (src && AD_OUTER_IFRAME_RE.test(src)) {
+        if (src && !isDmmOwnFrame(src) && AD_OUTER_IFRAME_RE.test(src)) {
           if (!f.hasAttribute("data-ap-orig-src")) {
             f.setAttribute("data-ap-orig-src", src);
           }
