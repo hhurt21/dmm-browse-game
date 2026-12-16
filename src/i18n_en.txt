@@ -1295,11 +1295,10 @@ FHD (標準)	FHD (standard)
 省メモリ優先	Memory first
 DMM 外枠を完全非表示（display:none）＋監視タイマー停止	Hide the DMM frame completely (display:none) + stop the monitoring timer
 clip-path を外して黒枠カバー描画＋即時適用	Remove clip-path, draw a black cover + apply immediately
-外枠ページの不要な広告・計測サブ枠を隠す	Hide unneeded ads and tracking subframes on the frame page
-DMM 自社ドメイン配下の広告・計測通信も遮断する（任意・既定 OFF）	Also block ads and tracking on DMM's own domains (optional, OFF by default)
+外枠の外部の広告・計測サブ枠を隠す	Hide external ad and tracking subframes on the frame page
 ネットワークと音声をブラウザ本体から分離（推奨）	Separate network and audio from the browser process (recommended)
 タブごとにレンダラープロセスを分離（推奨）	Separate renderer processes per tab (recommended)
-通信監視(CDP)を切り、ネイティブ広告ブロックのみにする	Turn off network monitoring (CDP) and use only the native ad blocker
+通信監視(CDP)を切る	Turn off network monitoring (CDP)
 スクリプトエラー監視（Runtime.enable）を有効にする（調査用）	Enable script error monitoring (Runtime.enable) (for investigation)
 固まり時の自動リロード：	Auto reload when frozen:
 オフ（手動 F5）	Off (manual F5)

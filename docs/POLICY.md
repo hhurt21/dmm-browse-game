@@ -31,13 +31,12 @@
 ### B. ブラウザゲーム（WebView2）に対して行うこと
 ゲームの進行ロジック・数値・通信ペイロードおよび認証／決済ページ（`accounts.dmm.*`, `recaptcha`, `google.com`, `challenges.cloudflare.com`, `payment` 等）には触れませんが、表示整理・省資源化・音量/FPS 制御のため、ブラウザ層で以下の制御を行います（設定で無効化可能）：
 - **DOM / CSS による表示枠整理**（`F9` → 動作と省メモリで切替可）：
-  - ゲーム枠（`#game_frame` 等）以外の外枠 DOM 非表示（`display:none`）、広告 iframe の `about:blank` 化、2 階層目フレームのスクロール抑止 CSS 注入（課金・購入確認ダイアログ検知時は自動で通常表示へ復帰）。
+  - ゲーム枠（`#game_frame` 等）以外の外枠 DOM 非表示（`display:none`）、外部の広告 iframe の `about:blank` 化（DMM 自社ドメインの枠は対象外）、2 階層目フレームのスクロール抑止 CSS 注入（課金・購入確認ダイアログ検知時は自動で通常表示へ復帰）。
 - **ブラウザ層 JavaScript フック**（`F9` 設定・ゲーム別設定で切替可）：
   - 非アクティブ継続のため、`Document.prototype.hidden` / `visibilityState` / `hasFocus` の上書きおよび `blur` / `pagehide` / `visibilitychange` の伝播抑止
   - 個別音量・オートノーマライザーのための `AudioContext` / `AudioNode.prototype.connect` / `HTMLMediaElement.prototype.volume` ラップ
   - フレームレート上限（15 / 30 / 60 FPS）と Multi-View FPS 計測のための `requestAnimationFrame` ラップ
-- **広告・トラッキング通信遮断**（`--no-block-ads` で無効化可）：
-  - WebView2 の `WebResourceRequested` / `Network.setBlockedURLs` により外部広告・計測ホストを遮断します。プラットフォーム自社ドメイン配下（`ad.dmm.*`, `beacon.dmm.*` 等）の追加遮断は **既定 OFF**（任意設定）です。
+- **広告・トラッキング通信は遮断しません**：外部の広告・計測ホストも、プラットフォーム自社ドメイン配下（`ad.dmm.*`, `beacon.dmm.*` 等）も、通信を止める仕組みは持っていません。
 
 ---
 
