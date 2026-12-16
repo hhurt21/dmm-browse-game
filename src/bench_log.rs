@@ -29,11 +29,11 @@ static STATE: OnceLock<Mutex<State>> = OnceLock::new();
 
 struct State {
     start: Instant,
-    started_unix_ms: u128,
+    started_unix_ms: u64,
     app: &'static str,
     version: &'static str,
     out: PathBuf,
-    marks: Vec<(&'static str, u128)>,
+    marks: Vec<(&'static str, u64)>,
     written: bool,
 }
 
@@ -62,7 +62,7 @@ pub fn out_path_from_args(args: &[String], default_dir: &Path) -> Option<PathBuf
 pub fn init(app: &'static str, version: &'static str, args: &[String], default_dir: &Path) {
     let Some(out) = out_path_from_args(args, default_dir) else { return };
     let started_unix_ms =
-        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
     let st = State { start: Instant::now(), started_unix_ms, app, version, out, marks: Vec::new(), written: false };
     if STATE.set(Mutex::new(st)).is_ok() {
         ON.store(true, Ordering::Release);
@@ -83,7 +83,7 @@ pub fn mark(name: &'static str) {
     if st.written || st.marks.iter().any(|(n, _)| *n == name) {
         return;
     }
-    let ms = st.start.elapsed().as_millis();
+    let ms = st.start.elapsed().as_millis() as u64;
     st.marks.push((name, ms));
     if name == LAST_MARK {
         write_out(&mut st);
