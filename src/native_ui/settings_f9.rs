@@ -617,6 +617,7 @@ impl Settings {
             ("force_dpi_1x", dpi_label.as_str(), true, false),
             ("background_trim_working_set", "裏へ回したゲームのメモリを 2 分後に Windows へ返す", true, false),
             ("background_eco_qos", "裏へ回したゲームを効率モード（EcoQoS）で動かす", true, false),
+            ("low_memory_watchdog", "Windows のメモリが足りなくなったら、裏のゲームを待たずに省メモリにする（一時停止を許したゲームは一時停止）", false, false),
             ("multiview_inactive_eco_qos", "上級者向け：全体管理ビューで選んでいない FPS 15 以下のタイルを効率モードにする", false, false),
             ("disable_spare_renderer", "予備のレンダラープロセスを常駐させない", true, true),
         ] {

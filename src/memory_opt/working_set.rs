@@ -192,6 +192,23 @@ pub fn resolve_renderer_pids(core: &ICoreWebView2, on_done: Box<dyn FnOnce(Vec<u
     }
 }
 
+/// #57：Windows が「メモリが少ない」と知らせているか（CreateMemoryResourceNotification）。
+/// 知らせの口は最初の呼び出しで 1 回だけ作り、アプリが閉じるまで使い回す
+pub fn system_low_memory() -> bool {
+    use windows::Win32::System::Memory::{CreateMemoryResourceNotification, LowMemoryResourceNotification, QueryMemoryResourceNotification};
+    static HANDLE: OnceLock<isize> = OnceLock::new();
+    let h = *HANDLE.get_or_init(|| unsafe {
+        CreateMemoryResourceNotification(LowMemoryResourceNotification)
+            .map(|h| h.0 as isize)
+            .unwrap_or(0)
+    });
+    if h == 0 {
+        return false;
+    }
+    let mut state = BOOL(0);
+    unsafe { QueryMemoryResourceNotification(windows::Win32::Foundation::HANDLE(h as *mut _), &mut state) }.is_ok() && state.as_bool()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

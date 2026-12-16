@@ -26,6 +26,8 @@ pub struct MemoryOptConfig {
     pub background_trim_working_set: bool,
     pub background_trim_delay_sec: u64,
     pub background_eco_qos: bool,
+    /// #57：Windows がメモリ不足を知らせたら、裏のゲームを待たずに省メモリにする（既定 OFF）
+    pub low_memory_watchdog: bool,
     pub multiview_inactive_eco_qos: bool,
     pub ondemand_ui_webview: bool,
     /// F9 設定は各ページ内に描くため専用 WebView2 はない。互換のため値だけ保持する
@@ -44,6 +46,7 @@ impl Default for MemoryOptConfig {
             background_trim_working_set: true,
             background_trim_delay_sec: TRIM_DELAY_DEFAULT_SECS,
             background_eco_qos: true,
+            low_memory_watchdog: false,
             multiview_inactive_eco_qos: false,
             ondemand_ui_webview: true,
             ondemand_f9_dispose_sec: 10,
@@ -73,6 +76,7 @@ impl MemoryOptConfig {
         if let Some(b) = v["background_trim_working_set"].as_bool() { c.background_trim_working_set = b; }
         if let Some(n) = v["background_trim_delay_sec"].as_u64() { c.background_trim_delay_sec = n.clamp(TRIM_DELAY_MIN_SECS, 600); }
         if let Some(b) = v["background_eco_qos"].as_bool() { c.background_eco_qos = b; }
+        if let Some(b) = v["low_memory_watchdog"].as_bool() { c.low_memory_watchdog = b; }
         if let Some(b) = v["multiview_inactive_eco_qos"].as_bool() { c.multiview_inactive_eco_qos = b; }
         if let Some(b) = v["ondemand_ui_webview"].as_bool() { c.ondemand_ui_webview = b; }
         if let Some(n) = v["ondemand_f9_dispose_sec"].as_u64() { c.ondemand_f9_dispose_sec = n.clamp(5, 3600); }
@@ -91,6 +95,7 @@ impl MemoryOptConfig {
             "background_trim_working_set": self.background_trim_working_set,
             "background_trim_delay_sec": self.background_trim_delay_sec,
             "background_eco_qos": self.background_eco_qos,
+            "low_memory_watchdog": self.low_memory_watchdog,
             "multiview_inactive_eco_qos": self.multiview_inactive_eco_qos,
             "ondemand_ui_webview": self.ondemand_ui_webview,
             "ondemand_f9_dispose_sec": self.ondemand_f9_dispose_sec,

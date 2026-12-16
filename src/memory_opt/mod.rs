@@ -100,7 +100,8 @@ pub struct Planner {
 }
 
 impl Planner {
-    pub fn plan(&mut self, now: Instant, views: &[SessionView], cfg: &MemoryOptConfig) -> Vec<Action> {
+    /// `low_mem`：#57 で Windows がメモリ不足を知らせている（設定が ON のときだけ true で来る）
+    pub fn plan(&mut self, now: Instant, views: &[SessionView], cfg: &MemoryOptConfig, low_mem: bool) -> Vec<Action> {
         let mut out = Vec::new();
         let live: Vec<usize> = views.iter().map(|v| v.sid).collect();
         let gone: Vec<usize> = self.tracks.keys().copied().filter(|sid| !live.contains(sid)).collect();
@@ -138,12 +139,14 @@ impl Planner {
             let since = *t.hidden_since.get_or_insert(now);
             let hidden_for = now.duration_since(since);
             // #03：一時停止を許したゲームは省メモリ指定（Low）を挟まず、そのまま TrySuspend へ（両方を混ぜない）
-            if t.stage == Stage::Active && !v.allow_suspend && cfg.background_light_enabled() && hidden_for >= delay {
+            // #57：メモリ不足のときは待ち時間を飛ばす
+            let light_due = (cfg.background_light_enabled() && hidden_for >= delay) || low_mem;
+            if t.stage == Stage::Active && !v.allow_suspend && light_due {
                 t.stage = Stage::HiddenLight;
                 t.gen += 1;
                 out.push(Action::Light { sid: v.sid, gen: t.gen, mini: v.mini_resize });
             }
-            if t.stage != Stage::HiddenSuspend && v.allow_suspend && hidden_for >= suspend_after {
+            if t.stage != Stage::HiddenSuspend && v.allow_suspend && (hidden_for >= suspend_after || low_mem) {
                 t.stage = Stage::HiddenSuspend;
                 out.push(Action::Suspend { sid: v.sid });
             }
@@ -208,6 +211,8 @@ struct Runtime {
     cfg: MemoryOptConfig,
     /// 見回りのたびに main がログ（logs\日付.jsonl の "memopt"）へ書き出す
     log: Vec<serde_json::Value>,
+    /// #57：前回の見回りでメモリ不足だったか（変わったときだけログに書く）
+    low_mem: bool,
 }
 
 fn log_event(v: serde_json::Value) {
@@ -229,6 +234,7 @@ thread_local! {
         protected: Vec::new(),
         cfg: MemoryOptConfig::default(),
         log: Vec::new(),
+        low_mem: false,
     });
 }
 
@@ -390,7 +396,14 @@ pub fn tick(
     let actions = RT.with(|rt| {
         let mut rt = rt.borrow_mut();
         rt.cfg = cfg.clone();
-        rt.planner.plan(now, views, cfg)
+        let low_mem = cfg.low_memory_watchdog && working_set::system_low_memory();
+        if low_mem != rt.low_mem {
+            rt.low_mem = low_mem;
+            if rt.log.len() < 64 {
+                rt.log.push(json!({ "act": "low_memory", "on": low_mem }));
+            }
+        }
+        rt.planner.plan(now, views, cfg, low_mem)
     });
     run_actions(actions, sessions, phys)
 }
@@ -457,13 +470,13 @@ mod tests {
         let cfg = cfg3();
         let mut p = Planner::default();
         let t0 = Instant::now();
-        assert!(p.plan(t0, &[view(1, false)], &cfg).is_empty());
-        assert!(p.plan(t0 + Duration::from_millis(2900), &[view(1, false)], &cfg).is_empty());
+        assert!(p.plan(t0, &[view(1, false)], &cfg, false).is_empty());
+        assert!(p.plan(t0 + Duration::from_millis(2900), &[view(1, false)], &cfg, false).is_empty());
         // 3 秒未満で表示へ戻した → タイマーは消え、次に隠しても 0 から数え直す
-        assert!(p.plan(t0 + Duration::from_millis(2950), &[view(1, true)], &cfg).is_empty());
-        assert!(p.plan(t0 + Duration::from_secs(4), &[view(1, false)], &cfg).is_empty());
-        assert!(p.plan(t0 + Duration::from_millis(6900), &[view(1, false)], &cfg).is_empty());
-        let a = p.plan(t0 + Duration::from_secs(7), &[view(1, false)], &cfg);
+        assert!(p.plan(t0 + Duration::from_millis(2950), &[view(1, true)], &cfg, false).is_empty());
+        assert!(p.plan(t0 + Duration::from_secs(4), &[view(1, false)], &cfg, false).is_empty());
+        assert!(p.plan(t0 + Duration::from_millis(6900), &[view(1, false)], &cfg, false).is_empty());
+        let a = p.plan(t0 + Duration::from_secs(7), &[view(1, false)], &cfg, false);
         assert!(matches!(a.as_slice(), [Action::Light { sid: 1, .. }]));
     }
 
@@ -474,7 +487,7 @@ mod tests {
         let t0 = Instant::now();
         let protected = SessionView { sid: 2, shown: false, protected: true, allow_suspend: true, soft_eco: false, idle_soft: false, mini_resize: false };
         for s in 0..120u64 {
-            let acts = p.plan(t0 + Duration::from_secs(s), &[view(1, true), protected], &cfg);
+            let acts = p.plan(t0 + Duration::from_secs(s), &[view(1, true), protected], &cfg, false);
             assert!(acts.is_empty(), "表示中・録画中に省メモリ操作が出た: {acts:?}");
         }
         assert_eq!(p.stage(1), Stage::Active);
@@ -486,13 +499,28 @@ mod tests {
         let cfg = cfg3();
         let mut p = Planner::default();
         let t0 = Instant::now();
-        p.plan(t0, &[view(1, false)], &cfg);
-        p.plan(t0 + Duration::from_secs(4), &[view(1, false)], &cfg);
+        p.plan(t0, &[view(1, false)], &cfg, false);
+        p.plan(t0 + Duration::from_secs(4), &[view(1, false)], &cfg, false);
         assert_eq!(p.stage(1), Stage::HiddenLight);
         let prot = SessionView { sid: 1, shown: false, protected: true, allow_suspend: false, soft_eco: false, idle_soft: false, mini_resize: false };
-        let a = p.plan(t0 + Duration::from_secs(6), &[prot], &cfg);
+        let a = p.plan(t0 + Duration::from_secs(6), &[prot], &cfg, false);
         assert!(matches!(a.as_slice(), [Action::Restore { sid: 1, was: Stage::HiddenLight, .. }]));
         assert_eq!(p.stage(1), Stage::Active);
+    }
+
+    #[test]
+    fn low_memory_skips_the_wait_but_not_shown_or_protected() {
+        let cfg = cfg3();
+        let mut p = Planner::default();
+        let t0 = Instant::now();
+        let allowed = SessionView { sid: 3, shown: false, protected: false, allow_suspend: true, soft_eco: false, idle_soft: false, mini_resize: false };
+        let mut prot = view(5, false);
+        prot.protected = true;
+        let a = p.plan(t0, &[allowed, view(4, false), view(6, true), prot], &cfg, true);
+        assert!(a.contains(&Action::Suspend { sid: 3 }));
+        assert!(a.iter().any(|x| matches!(x, Action::Light { sid: 4, mini: false, .. })));
+        assert_eq!(p.stage(6), Stage::Active);
+        assert_eq!(p.stage(5), Stage::Active);
     }
 
     #[test]
@@ -501,11 +529,11 @@ mod tests {
         let mut p = Planner::default();
         let t0 = Instant::now();
         let allowed = SessionView { sid: 3, shown: false, protected: false, allow_suspend: true, soft_eco: false, idle_soft: false, mini_resize: false };
-        p.plan(t0, &[allowed, view(4, false)], &cfg);
-        p.plan(t0 + Duration::from_secs(29), &[allowed, view(4, false)], &cfg);
+        p.plan(t0, &[allowed, view(4, false)], &cfg, false);
+        p.plan(t0 + Duration::from_secs(29), &[allowed, view(4, false)], &cfg, false);
         // #03：一時停止を許したゲームは Low（Stage 1）を挟まない
         assert_eq!(p.stage(3), Stage::Active);
-        let a = p.plan(t0 + Duration::from_secs(30), &[allowed, view(4, false)], &cfg);
+        let a = p.plan(t0 + Duration::from_secs(30), &[allowed, view(4, false)], &cfg, false);
         assert_eq!(a, vec![Action::Suspend { sid: 3 }]);
         assert_eq!(p.stage(4), Stage::HiddenLight);
         let back = p.mark_shown(3);
@@ -518,8 +546,8 @@ mod tests {
         let cfg = cfg3();
         let mut p = Planner::default();
         let t0 = Instant::now();
-        p.plan(t0, &[view(1, false)], &cfg);
-        let a = p.plan(t0 + Duration::from_secs(3), &[view(1, false)], &cfg);
+        p.plan(t0, &[view(1, false)], &cfg, false);
+        let a = p.plan(t0 + Duration::from_secs(3), &[view(1, false)], &cfg, false);
         let Action::Light { gen, .. } = a[0] else { panic!() };
         p.mark_shown(1);
         assert!(!p.accept_pids(1, gen, &[1234], Stage::HiddenLight));
@@ -531,10 +559,10 @@ mod tests {
         let mut p = Planner::default();
         let t0 = Instant::now();
         let tile = SessionView { sid: 6, shown: true, protected: false, allow_suspend: false, soft_eco: false, idle_soft: true, mini_resize: false };
-        let a = p.plan(t0, &[tile], &cfg);
+        let a = p.plan(t0, &[tile], &cfg, false);
         assert!(matches!(a.as_slice(), [Action::SoftEco { sid: 6, on: true, .. }]));
         let rec = SessionView { sid: 7, protected: true, ..tile };
-        assert!(p.plan(t0, &[tile, rec], &cfg).is_empty());
+        assert!(p.plan(t0, &[tile, rec], &cfg, false).is_empty());
     }
 
     #[test]
@@ -543,8 +571,8 @@ mod tests {
         cfg.apply_preset("ultra_light");
         let mut p = Planner::default();
         let t0 = Instant::now();
-        p.plan(t0, &[view(1, false)], &cfg);
-        assert!(p.plan(t0 + Duration::from_secs(60), &[view(1, false)], &cfg).is_empty());
+        p.plan(t0, &[view(1, false)], &cfg, false);
+        assert!(p.plan(t0 + Duration::from_secs(60), &[view(1, false)], &cfg, false).is_empty());
     }
 
     #[test]
@@ -553,13 +581,13 @@ mod tests {
         let mut p = Planner::default();
         let t0 = Instant::now();
         let tile = SessionView { sid: 5, shown: true, protected: false, allow_suspend: false, soft_eco: true, idle_soft: false, mini_resize: false };
-        assert!(p.plan(t0, &[tile], &cfg).is_empty(), "既定 OFF のときは表示中タイルに EcoQoS を当てない");
+        assert!(p.plan(t0, &[tile], &cfg, false).is_empty(), "既定 OFF のときは表示中タイルに EcoQoS を当てない");
         cfg.multiview_inactive_eco_qos = true;
-        let a = p.plan(t0, &[tile], &cfg);
+        let a = p.plan(t0, &[tile], &cfg, false);
         assert!(matches!(a.as_slice(), [Action::SoftEco { sid: 5, on: true, .. }]));
         let focused = SessionView { soft_eco: false, ..tile };
         let _ = &focused;
-        let a = p.plan(t0, &[focused], &cfg);
+        let a = p.plan(t0, &[focused], &cfg, false);
         assert!(matches!(a.as_slice(), [Action::SoftEco { sid: 5, on: false, .. }]));
     }
 

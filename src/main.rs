@@ -14,6 +14,7 @@ mod aspect;
 mod auth;
 mod bg_worker;
 mod codec;
+mod crash_dumps;
 mod config;
 mod discord;
 mod features;
@@ -284,6 +285,9 @@ fn main() -> wry::Result<()> {
     // ゲーム画面の表示範囲（ページの点）。コントローラー・キー割り当てのクリック位置に使う
     let mut pad_rects: HashMap<usize, (f64, f64, f64, f64)> = HashMap::new();
     features::storage_rot::maybe_cleanup_async(&dir, &settings.recording.resolve_output_dirs(&dir).0, &settings.storage_rot);
+    if !opt.child {
+        crash_dumps::prune_async(webview_dir.clone(), dir.join("udf_isolated"));
+    }
     sidekit::apply_cfg(&settings.kit);
     let mut kit_tick: u32 = 0;
     if settings.clear_cache_next_boot && !opt.child {
