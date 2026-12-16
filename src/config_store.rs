@@ -143,8 +143,17 @@ fn write_inner(path: &Path, bytes: &[u8], keep_backup: bool) -> io::Result<()> {
 }
 
 /// 書きかけで本体が壊れないように保存する（`.json` は 3 世代の控えも残す）
+/// #09：中身が今のファイルと同じなら書かない（SSD への書き込みと、同じ控えで古い控えを押し出すのを避ける）
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if unchanged(path, bytes) {
+        return Ok(());
+    }
     write_inner(path, bytes, keeps_backups(path))
+}
+
+fn unchanged(path: &Path, bytes: &[u8]) -> bool {
+    // 大きさが違えば読まない
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64) && fs::read(path).is_ok_and(|cur| cur == bytes)
 }
 
 fn unix_now() -> u64 {
@@ -186,6 +195,20 @@ mod tests {
 
     fn parse_num(b: &[u8]) -> Option<u32> {
         std::str::from_utf8(b).ok()?.trim().parse().ok()
+    }
+
+    #[test]
+    fn same_contents_are_not_written_again() {
+        let d = tmpdir("same");
+        let p = d.join("settings.json");
+        write_atomic(&p, b"1").unwrap();
+        write_atomic(&p, b"2").unwrap();
+        // 同じ中身をもう一度：控えは送られず、.bak.1 は 1 のまま
+        write_atomic(&p, b"2").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"2");
+        assert_eq!(fs::read(backup_path(&p, 1)).unwrap(), b"1");
+        assert!(!backup_path(&p, 2).exists());
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
