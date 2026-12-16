@@ -2595,7 +2595,15 @@ fn main() -> wry::Result<()> {
                             "stitch" => "スクショの結合",
                             _ => "処理",
                         };
-                        let msg = if ok { format!("{label}が終わりました：{message}") } else { format!("{label}に失敗しました：{message}") };
+                        // #40：Discord 向けに縮めたファイルはクリップボードへ入れる（そのまま Ctrl+V で貼れる）
+                        let copied = ok && kind == "compress" && path.as_deref().map(winutil::copy_file_to_clipboard).unwrap_or(false);
+                        let msg = if copied {
+                            format!("{label}が終わりました：{message}（ファイルをコピーしたので Discord に Ctrl+V で貼れます）")
+                        } else if ok {
+                            format!("{label}が終わりました：{message}")
+                        } else {
+                            format!("{label}に失敗しました：{message}")
+                        };
                         notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
                         let _ = watch_tx.send(WatchCmd::Write("gallery_job", json!({ "kind": kind, "ok": ok, "path": path })));
                         if let Some(_lwv) = launcher_wv.as_ref() {

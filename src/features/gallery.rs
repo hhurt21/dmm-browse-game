@@ -204,15 +204,20 @@ pub fn trim_args(src: &Path, dst: &Path, start: f64, end: f64) -> Vec<String> {
     ]
 }
 
-/// Discord の 10 MB に収まる映像ビットレート（kbps）。音声 96kbps と 5% の余白を引く
-pub fn discord_video_kbps(duration_secs: f64, target_mb: f64) -> u32 {
-    let total_kbits = target_mb * 1024.0 * 8.0 * 0.95;
+/// #40：Discord の 10 MB に確実に収めるため、9.5 MB（1 MB = 1,000,000 バイト）を目標にする
+pub const DISCORD_TARGET_BYTES: u64 = 9_500_000;
+/// これを超えたら、ビットレートを下げてもう 1 回だけ作り直す
+pub const DISCORD_LIMIT_BYTES: u64 = 10_000_000;
+
+/// 目標の大きさに収まる映像ビットレート（kbps、ffmpeg の k = 1000）。音声 96kbps と mp4 の入れ物の分 3% を引く
+pub fn discord_video_kbps(duration_secs: f64, target_bytes: u64) -> u32 {
+    let total_kbits = target_bytes as f64 * 8.0 / 1000.0 * 0.97;
     let kbps = total_kbits / duration_secs.max(1.0) - 96.0;
     kbps.clamp(150.0, 8000.0) as u32
 }
 
-pub fn compress_args(src: &Path, dst: &Path, duration_secs: f64) -> Vec<String> {
-    let v = discord_video_kbps(duration_secs, 10.0);
+pub fn compress_args(src: &Path, dst: &Path, video_kbps: u32) -> Vec<String> {
+    let v = video_kbps;
     vec![
         "-hide_banner".into(), "-y".into(),
         "-i".into(), ff_path(src),
@@ -224,6 +229,12 @@ pub fn compress_args(src: &Path, dst: &Path, duration_secs: f64) -> Vec<String> 
         "-f".into(), "mp4".into(),
         ff_path(&part_path(dst)),
     ]
+}
+
+/// 1 回目が 10 MB を超えたときの 2 回目のビットレート（超えた割合だけ下げ、さらに 1 割引く）
+pub fn discord_retry_kbps(first_kbps: u32, got_bytes: u64) -> u32 {
+    let ratio = DISCORD_TARGET_BYTES as f64 / got_bytes.max(1) as f64;
+    ((first_kbps as f64 * ratio * 0.9) as u32).clamp(150, first_kbps.saturating_sub(1).max(150))
 }
 
 pub fn spawn_trim(ffmpeg: PathBuf, src: PathBuf, start: f64, end: f64, proxy: EventLoopProxy<UserEvent>) {
@@ -243,7 +254,16 @@ pub fn spawn_compress(ffmpeg: PathBuf, src: PathBuf, duration: f64, proxy: Event
         let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "clip".into());
         clean_stale_parts(&dir);
         let dst = unique_path(&dir, &format!("{stem}_discord"), "mp4");
-        let r = run_to_part(&ffmpeg, compress_args(&src, &dst, if duration.is_finite() { duration } else { 0.0 }), &dst);
+        let duration = if duration.is_finite() { duration } else { 0.0 };
+        let kbps = discord_video_kbps(duration, DISCORD_TARGET_BYTES);
+        let mut r = run_to_part(&ffmpeg, compress_args(&src, &dst, kbps), &dst);
+        // #40：10 MB を超えてしまったら、ビットレートを下げて 1 回だけ作り直す
+        if r.is_ok() {
+            let got = std::fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+            if got > DISCORD_LIMIT_BYTES {
+                r = run_to_part(&ffmpeg, compress_args(&src, &dst, discord_retry_kbps(kbps, got)), &dst);
+            }
+        }
         send_done(&proxy, "compress", r.map(|_| dst));
     });
 }
@@ -383,13 +403,18 @@ mod tests {
 
     #[test]
     fn discord_bitrate_fits_10mb() {
-        let k = discord_video_kbps(30.0, 10.0);
-        let total_mb = ((k + 96) as f64 * 30.0) / 8.0 / 1024.0;
-        assert!(total_mb <= 10.0, "{total_mb}");
-        assert_eq!(discord_video_kbps(10000.0, 10.0), 150);
-        assert_eq!(discord_video_kbps(f64::NAN, 10.0), discord_video_kbps(1.0, 10.0));
+        let k = discord_video_kbps(30.0, DISCORD_TARGET_BYTES);
+        // ffmpeg の k = 1000 ビット。中身の合計が 9.5 MB を超えない
+        let total_bytes = (k + 96) as f64 * 1000.0 * 30.0 / 8.0;
+        assert!(total_bytes <= DISCORD_TARGET_BYTES as f64, "{total_bytes}");
+        assert_eq!(discord_video_kbps(10000.0, DISCORD_TARGET_BYTES), 150);
+        assert_eq!(discord_video_kbps(f64::NAN, DISCORD_TARGET_BYTES), discord_video_kbps(1.0, DISCORD_TARGET_BYTES));
+        // 2 回目は 1 回目より必ず下げる
+        let k2 = discord_retry_kbps(k, 12_000_000);
+        assert!(k2 < k && k2 >= 150, "{k} -> {k2}");
+        assert_eq!(discord_retry_kbps(150, 12_000_000), 150);
         // 書き込みは .part.mp4 へ・名前は file: 付き
-        let a = compress_args(Path::new("C:\\v\\a.mp4"), Path::new("C:\\v\\-b.mp4"), 30.0);
+        let a = compress_args(Path::new("C:\\v\\a.mp4"), Path::new("C:\\v\\-b.mp4"), 1000);
         assert_eq!(a.last().unwrap(), "file:C:\\v\\-b.part.mp4");
         let t = trim_args(Path::new("a.mp4"), Path::new("b.mp4"), f64::NAN, -5.0);
         assert!(t.contains(&"0.00".to_string()) && t.contains(&"0.10".to_string()));

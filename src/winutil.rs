@@ -522,6 +522,41 @@ pub fn copy_rgb_to_clipboard(w: u32, h: u32, rgb: &[u8]) -> bool {
     }
 }
 
+/// #40：ファイルをクリップボードへ入れる（エクスプローラーでコピーしたのと同じ形なので、Discord などへそのまま貼れる）
+pub fn copy_file_to_clipboard(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::DROPFILES;
+    const CF_HDROP: u32 = 15;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0u16, 0u16]).collect();
+    let header_sz = std::mem::size_of::<DROPFILES>();
+    let total = header_sz + wide.len() * 2;
+    unsafe {
+        let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, total) else {
+            return false;
+        };
+        let ptr = GlobalLock(hmem) as *mut u8;
+        if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
+            return false;
+        }
+        let df = DROPFILES { pFiles: header_sz as u32, pt: POINT::default(), fNC: false.into(), fWide: true.into() };
+        std::ptr::copy_nonoverlapping(&df as *const _ as *const u8, ptr, header_sz);
+        std::ptr::copy_nonoverlapping(wide.as_ptr() as *const u8, ptr.add(header_sz), wide.len() * 2);
+        let _ = GlobalUnlock(hmem);
+        if OpenClipboard(None).is_err() {
+            let _ = GlobalFree(Some(hmem));
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let ok = SetClipboardData(CF_HDROP, Some(windows::Win32::Foundation::HANDLE(hmem.0))).is_ok();
+        let _ = CloseClipboard();
+        if !ok {
+            let _ = GlobalFree(Some(hmem));
+        }
+        ok
+    }
+}
+
 /// 自分と WebView2 子プロセスの Windows オーディオセッション音量を 0.0..=1.0 に設定する
 pub fn set_tree_volume(pids: &[u32], vol: f32) {
     let vol = vol.clamp(0.0, 1.0);
