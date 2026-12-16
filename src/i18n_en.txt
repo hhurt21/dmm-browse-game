@@ -1,4 +1,6 @@
 # 日本語	英語（英語が空の行は日本語のまま出る）。tools/i18n_extract.py で足す。{} は数字などの差し込み口
+#@ app_boot.rs
+旧フォルダは残す	
 #@ app_layout.rs
 （タブ {} 件）	({} tabs)
 {}{} - ブラゲランチャー 分離ウィンドウ	{}{} - BrowserGame Launcher detached window
@@ -31,6 +33,7 @@
 ☁ 同期フォルダへ今すぐ写す	☁ Copy to sync folder now
 #@ audio_identity.rs
 {}（ブラゲランチャー）	{} (BrowserGame Launcher)
+ブラゲランチャー	BrowserGame Launcher
 #@ config.rs
 WQHD基準	WQHD base
 4K基準	4K base
@@ -74,6 +77,9 @@ X(旧Twitter)
 【公式ゲーム】邪神戦記ルルイエ少女隊 X 〜クトゥルフ神話TD〜｜キャラ・ストーリー・X(旧Twitter)	
 邪神戦記ルルイエ少女隊 X	
 艦隊これくしょん -艦これ-	
+#@ config_store.rs
+空白だけの本体は写さない	
+本体が無いときは控えから戻さない	
 #@ discord.rs
 ランチャー待機中	Waiting in launcher
 接続待機中	Waiting to connect
@@ -205,6 +211,9 @@ MP4 動画録画の開始 / 停止	Start / stop MP4 video recording
 誤爆防止ロック ON / OFF	Misclick lock ON / OFF
 録画・リプレイ中のしおり	Bookmark during recording / replay
 無効	Disabled
+直前に遊んでいたゲームへ切り替え（押すたびに 2 本を行き来）	Switch to the game you played just before (toggles between 2 games)
+全体管理ビューで選んでいるゲームを一時的に大きく（もう一度押すと元の並びへ）	Temporarily enlarge the selected game in Multi-View (press again to restore the layout)
+画面が止まって操作を待っているゲームへ順番に切り替え	Cycle through games that are still and waiting for input
 #@ features/hud.rs
 💤休止	💤Idle
 ⚡高速	⚡Fast
@@ -352,6 +361,14 @@ DLC は除く	Excludes DLC
 一番古いものから	Oldest first
 操作中は読み直さない	Does not reload while you are using it
 録画中は読み直さない	Does not reload while recording
+待ち時間の内は読み直さない	
+描画が戻ったら外す	
+戻らなければ読み直す	
+見えていないゲームは確かめられない	
+FPS の報告が無いゲームは確かめられない	
+測る間隔より前	
+読み直したばかり	
+今は読み直せない	
 #@ icon_fetch.rs
 学園アイドルマスター	
 <meta property="og:title" content="【公式ゲーム】千年戦争アイギス R｜キャラ・ストーリー・X(旧Twitter)"/>"ExternalSite:aigisr_exe/game_player":{} src="https://media.games.dmm.co.jp/freegame/client/tskx/200.gif"	
@@ -673,6 +690,17 @@ PC 起動グループを保存しました	Saved the PC launch group
 ランチャー実行ファイル (*.exe)	Launcher executable (*.exe)
 外部ランチャー連携設定を保存しました	Saved the external launcher settings
 表示の言語を切り替えました。ゲームの中の表示は、ゲームを読み直すと切り替わります	Display language changed. Text inside games changes when the game is reloaded
+Steam ゲームを再検出しました（新規 {} 件 / 更新 {} 件）	Re-scanned Steam games (new {}, updated {})
+{} - ブラゲランチャー [{}]	{} - BrowserGame Launcher [{}]
+ブラゲランチャー [{}]	BrowserGame Launcher [{}]
+⚠️「{}」で{}が発生したため、読み直さずに描画をつなぎ直しました（累計 {} 回）	⚠️ {} occurred in "{}"; display was reconnected without reloading (total {})
+{}が終わりました：{}（ファイルをコピーしたので Discord に Ctrl+V で貼れます）	{} finished: {} (the file is copied; paste it into Discord with Ctrl+V)
+「{}」の描画が戻らなかったため読み直しました	"{}" did not recover its display, so it was reloaded
+⚠️ 画面の部品が上限（{}）に近づいています（GDI {}・USER {}）。ゲームをいくつか閉じるか、アプリを起動し直してください	⚠️ GUI handles are nearing the limit ({}) (GDI {}, USER {}). Close some games or restart the app
+「{}」のメモリが {} MB になったため読み直しました	"{}" reached {} MB of memory and was reloaded
+「{}」は {} 分見ていなかったので閉じました。ゲーム一覧からまた開けます	"{}" was closed after {} minutes unseen. You can reopen it from the game list
+操作を待っているゲームはありません	No games are waiting for input
+前回のゲームは 1 本だけ開きました。ほかの {} 本はゲーム一覧から開けます	Only one game from last time was opened. The other {} can be opened from the game list
 #@ mem.rs
 自分より前に起動した他アプリの WebView2 は子孫にしない	
 #@ memory_opt/mod.rs
@@ -817,7 +845,6 @@ F9 設定	F9 settings
 Steam：インストール済み {} / 全 {} 件 ・ 起動中 {} 件	Steam: installed {} / total {} · running {}
 Steam ゲームを絞り込み（名前・AppID・タグ・メモ）	Filter Steam games (name, AppID, tag, memo)
 インストール済みの Steam ゲームが見つかりませんでした。\nSteam でゲームをインストールして「🔄 Steam ゲームを再検出」を押してください。	No installed Steam games were found.\nInstall games in Steam and press "🔄 Re-scan Steam games".
-Steam ゲームを再検出しました（新規 {} 件 / 更新 {} 件）	Re-scanned Steam games (new {}, updated {})
 🎮 ブラウザ（{}）	🎮 Browser ({})
 🔍 検索追加（{}）	🔍 Search & add ({})
 🎞 ギャラリー	🎞 Gallery
@@ -1316,7 +1343,6 @@ clip-path を外して黒枠カバー描画＋即時適用	Remove clip-path, dra
 予備のレンダラープロセスを常駐させない	Do not keep a spare renderer process
 JavaScript のメモリ上限（再起動）：	JavaScript memory limit (restart):
 指定しない	Not set
-1,536 MB（おすすめ）	1,536 MB (recommended)
 2,048 MB（おすすめ）	2,048 MB (recommended)
 2 タイル以上のときのリプレイ待機 FPS：	Replay standby FPS with 2 or more tiles:
 30 fps まで（おすすめ）	Up to 30 fps (recommended)
@@ -1346,8 +1372,6 @@ GPU / VRAM 優先オフロード（2D描画・動画デコードを VRAM へ任�
 別の窓の裏に隠れてもゲームを止めない（Windows の隠蔽判定を切る）	Do not stop the game when it is hidden behind another window (turns off Windows occlusion detection)
 HTTP/3（QUIC）で画像・データを読む	Load images and data over HTTP/3 (QUIC)
 zero-copy（CPU→GPU のコピーを減らす。AMD で複数の動画が止まるときは OFF）	zero-copy (fewer CPU→GPU copies; turn OFF if several videos freeze on AMD)
-音声・動画キャッシュ（再起動）：	Audio and video cache (restart):
-1 GB（おすすめ）	1 GB (recommended)
 裏のゲームの CPU を抑える（v1.0）	Limit CPU for background games (v1.0)
 裏へ回したゲームの CPU 使用率に上限を付ける（表示に戻すとすぐ外します）	Cap the CPU usage of background games (removed as soon as the game is shown again)
 CPU 上限	CPU limit
@@ -1533,7 +1557,6 @@ play.games.dmm.* の SW・外枠キャッシュだけを即時消去（ゲーム
 🌐 GitHub Releases ページを開く	🌐 Open the GitHub Releases page
 ※ セキュリティのため自動入れ替えは行いません。Releases ページから手動ダウンロードし、公開 SHA-256 ハッシュを照合してご利用ください。	* For security, the app does not replace itself automatically. Download it manually from the Releases page and verify the published SHA-256 hash.
 ライセンス・サードパーティ帰属	Licenses & third-party attribution
-ブラゲランチャー: MIT License (Copyright (c) 2026 hhurt21)\n内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。	BrowserGame Launcher: MIT License (Copyright (c) 2026 hhurt21)\nBuilt-in AI upscaling shader (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\nDownloaded shaders (optional): Magpie ports (GPL-3.0 / LGPL-3.0), ArtCNN model (CC BY-NC 4.0, non-commercial only)\nSee THIRD_PARTY_LICENSES.md in the repository for details.
 起動時に前回のゲーム・配置・音量を自動で再開する（ワンクリック再開もランチャーに表示）	Resume the last games, layout and volume automatically at launch (a one-click resume is also shown in the launcher)
 Multi-View の分離ウィンドウ（タブ）	Multi-View detached windows (tabs)
 タイルの見出しを窓の外へドラッグするか「⬈ 分離」で、読み直しなしに別ウィンドウへ移せます。別の分離ウィンドウの上で離すとタブとして合体、戻すときはキーバーの「↙ マルチへ戻す」（全部は Ctrl+Shift+M）。今の分離ウィンドウ：{} 窓	Drag a tile header outside the window or press "⬈ Detach" to move it into a separate window without reloading. Drop it on another detached window to merge as a tab; to return it, use "↙ Back to multi" on the key bar (Ctrl+Shift+M for all). Detached windows now: {}
@@ -1708,6 +1731,16 @@ Wiki の検索 URL（{} が読み取った文字になります。例: https://w
 1分05秒	
 🌐 自動（Windows に合わせる）	🌐 Auto (match Windows)
 日本語	日本語
+Windows のメモリが足りなくなったら、裏のゲームを待たずに省メモリにする（一時停止を許したゲームは一時停止）	When Windows runs low on memory, put background games into low-memory mode right away (games allowed to suspend are suspended)
+メモリが増えたとき・使っていないタブ（どれも最初は OFF）	When memory grows / unused tabs (all OFF by default)
+1 本のメモリがこれを超えたら読み直す：	Reload a game when its memory exceeds:
+録画中は読み直しません。表示中のゲームは、上の「放置している時間」より長く操作していないときだけ読み直します。	Never reloads while recording. A visible game is reloaded only if it has been untouched longer than the idle time above.
+前回のゲームを開き直すとき、最後に見ていた 1 本だけ読み込む（ほかはゲーム一覧から開く）	When restoring last session, load only the game you last viewed (open the rest from the game list)
+見ていないタブを閉じる：	Close tabs not viewed for:
+45 分	45 min
+60 分	60 min
+録画中・タイマーを付けたゲーム・省メモリで保護中のゲームは閉じません。	Games that are recording, have timers, or are protected by low-memory mode are never closed.
+ブラゲランチャー（BrowserGame Launcher for DMM、旧 PlayCockpit）: MIT License (Copyright (c) 2026 hhurt21)\n内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。	
 #@ native_ui/side_panel.rs
 日	Sun
 月	Mon
@@ -1928,7 +1961,11 @@ SR 1 枚
 - [ ] 遠征\n[ ] 結晶回収	
 - [x] 遠征\n- [x] 結晶回収	
 ﻿日時,ゲーム,種類,周回,メモ\n	
+旧フォルダの中身も新しい名前で残る	
 ﻿日時,ゲーム,種類,周回,メモ\n2026-12-04 20:00:00,G,周回,1,\n2026-12-05 10:00:00,G,周回,2,\n2026-12-05 10:02:00,G,周回,3,\n2026-12-05 10:02:10,G,メモ,3,SR 1 枚\n2026-12-05 10:04:00,G,周回,4,\n2026-12-05 10:06:00,G,周回,5,\n2026-12-05 10:06:05,G,メモ,5,"SR 1 枚"\n2026-12-05 10:06:06,G,メモ,5,"金, 2"\n	
+#@ test_util.rs
+テスト用の一時フォルダを作れませんでした	
+わざと	
 #@ timer.rs
 タイマー	Timer
 {}分タイマー	{} min timer
@@ -1977,6 +2014,7 @@ GPU アップスケーラーを開始できませんでした: {}	Could not star
 {} ＋ 外部 {}	{} + external {}
  + シャープ {}%	 + sharpen {}%
 GPU 描画エラー: {}	GPU rendering error: {}
+超解像: GPU が一度止まったので作り直しています	Upscaler: the GPU stopped once, rebuilding
 #@ whats_new.txt
 F9 の設定に検索欄（名前で探して、押すとその場所へ飛びます）	A search box in F9 settings (search by name and jump to the setting)
 キーの割り当てを書き出す／読み込む（別の PC・別のアプリへ移せます）	Export / import key mappings (move them to another PC or app)
@@ -1985,6 +2023,13 @@ PC 版ゲームも統計とトレイのメニューに出るように	PC games n
 休憩の知らせ（既定は「しない」）・画面ロック中は消音と省電力	Break reminders (off by default), mute and power saving while the screen is locked
 アラートが出たらリプレイの直前を自動で保存	Save the moments before an alert automatically to a replay
 英語の画面（F9 ＞ 画質・表示・音声の一番上で切り替え。Windows が日本語でなければ最初から英語）	English UI (switch at the top of F9 > Quality; English by default when Windows is not in Japanese)
+ランチャーのタブ並び順を「PC版ゲーム → ブラウザ → Steam」に変更	Launcher tab order changed to PC Games -> Browser -> Steam
+Steam のインストール済みゲームを自動検出し、専用の「🎮 Steam」タブに表示（ローカル画像表示対応）	Installed Steam games are auto-detected and shown in a dedicated Steam tab (local images supported)
+プレイ中のバックグラウンド監視・JSON 送信を間引いて軽量化＆ exe サイズ削減（2.162 MB）	Lighter background monitoring and JSON sends while playing, and a smaller exe (2.162 MB)
+D3D11 超解像をイベント駆動・二重 VSync 回避・シェーダ帯域削減で軽量化（CAS は 1 パス直結）	
+JavaScript のメモリ上限おすすめを 2,048 MB へ引き上げ（3,072 MB の選択肢も追加）	
+アプリ名を「ブラゲランチャー」（英語名 BrowserGame Launcher for DMM）へ変更	
+exe 名を browser-game-launcher.exe、保存先を %LOCALAPPDATA%\\BrowserGameLauncher へ変更（旧 PlayCockpit から自動移行）	
 #@ window_detach/drag_tracker.rs
 外縁から 24px 以内は並び替え扱い	
 #@ winutil.rs
@@ -2004,8 +2049,12 @@ Save失敗: {}	Save failed: {}
 ミュート切替	Toggle mute
 クリック透過切替 (Ctrl+Shift+T)	Toggle click-through (Ctrl+Shift+T)
 終了	Quit
+{} - ブラゲランチャー	{} - BrowserGame Launcher
 #@ ~unused
-アプリの操作：${a ? 	
+1,536 MB（おすすめ）	1,536 MB (recommended)
+音声・動画キャッシュ（再起動）：	Audio and video cache (restart):
+1 GB（おすすめ）	1 GB (recommended)
+ブラゲランチャー: MIT License (Copyright (c) 2026 hhurt21)\n内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。	BrowserGame Launcher: MIT License (Copyright (c) 2026 hhurt21)\nBuilt-in AI upscaling shader (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\nDownloaded shaders (optional): Magpie ports (GPL-3.0 / LGPL-3.0), ArtCNN model (CC BY-NC 4.0, non-commercial only)\nSee THIRD_PARTY_LICENSES.md in the repository for details.
 ﻿日時,ゲーム,種類,周回,メモ\n	
 ﻿日時,ゲーム,種類,周回,メモ\n2026-12-04 20:00:00,G,周回,1,\n2026-12-05 10:00:00,G,周回,2,\n2026-12-05 10:02:00,G,周回,3,\n2026-12-05 10:02:10,G,メモ,3,SR 1 枚\n2026-12-05 10:04:00,G,周回,4,\n2026-12-05 10:06:00,G,周回,5,\n2026-12-05 10:06:05,G,メモ,5,"SR 1 枚"\n2026-12-05 10:06:06,G,メモ,5,"金, 2"\n	
-ブラゲランチャー	BrowserGame Launcher
+アプリの操作：${a ? 	
