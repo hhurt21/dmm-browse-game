@@ -148,9 +148,7 @@ pub(crate) fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u
     }
     if !normal {
         // v1.1.0：音声・動画のキャッシュ（OP 動画・ボイスの読み直しを減らす）／HTTP/3／zero-copy（AMD の複数動画で止まる報告があるので既定 OFF）
-        if s.bs_media_cache_mb > 0 {
-            args.push_str(&format!(" --media-cache-size={}", s.bs_media_cache_mb as u64 * 1024 * 1024));
-        }
+        // #02：--media-cache-size は Chromium 78 で無くなったので渡さない（キャッシュの上限は --disk-cache-size だけ）
         if s.bs_quic {
             args.push_str(" --enable-quic");
         }

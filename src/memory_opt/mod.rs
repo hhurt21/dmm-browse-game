@@ -137,7 +137,8 @@ impl Planner {
             }
             let since = *t.hidden_since.get_or_insert(now);
             let hidden_for = now.duration_since(since);
-            if t.stage == Stage::Active && cfg.background_light_enabled() && hidden_for >= delay {
+            // #03：一時停止を許したゲームは省メモリ指定（Low）を挟まず、そのまま TrySuspend へ（両方を混ぜない）
+            if t.stage == Stage::Active && !v.allow_suspend && cfg.background_light_enabled() && hidden_for >= delay {
                 t.stage = Stage::HiddenLight;
                 t.gen += 1;
                 out.push(Action::Light { sid: v.sid, gen: t.gen, mini: v.mini_resize });
@@ -252,8 +253,14 @@ pub fn is_suspended(sid: usize) -> bool {
     RT.with(|rt| rt.borrow().planner.stage(sid) == Stage::HiddenSuspend)
 }
 
-/// 裏で走らせ続けるゲームでも Stage 1 以降は省メモリ指定（LOW）を保つ
+/// 裏で走らせ続けるゲーム（Stage 1）だけ省メモリ指定（LOW）を保つ。
+/// #03：一時停止中（Stage 2）には Low を当てない（Low と TrySuspend を混ぜない）
 pub fn wants_low_memory(sid: usize) -> bool {
+    RT.with(|rt| rt.borrow().planner.stage(sid) == Stage::HiddenLight)
+}
+
+/// 裏に回っている（Stage 1 か 2）
+pub fn is_backgrounded(sid: usize) -> bool {
     RT.with(|rt| rt.borrow().planner.stage(sid) != Stage::Active)
 }
 
@@ -325,7 +332,8 @@ fn run_actions(actions: Vec<Action>, sessions: &[Session], phys: PhysicalSize<u3
                 s.host.park_hidden(phys.width, phys.height);
                 let _ = s.webview.set_visible(false);
                 if let Some(c) = s.core.as_ref() {
-                    set_webview_memory_low(c, true);
+                    // #03：Low と TrySuspend は混ぜない（公式の注意）。Light から来たときは Low を戻してから止める
+                    set_webview_memory_low(c, false);
                     try_suspend_core(c);
                 }
                 log_event(json!({ "act": "stage2_suspend", "sid": sid }));
@@ -495,7 +503,8 @@ mod tests {
         let allowed = SessionView { sid: 3, shown: false, protected: false, allow_suspend: true, soft_eco: false, idle_soft: false, mini_resize: false };
         p.plan(t0, &[allowed, view(4, false)], &cfg);
         p.plan(t0 + Duration::from_secs(29), &[allowed, view(4, false)], &cfg);
-        assert_eq!(p.stage(3), Stage::HiddenLight);
+        // #03：一時停止を許したゲームは Low（Stage 1）を挟まない
+        assert_eq!(p.stage(3), Stage::Active);
         let a = p.plan(t0 + Duration::from_secs(30), &[allowed, view(4, false)], &cfg);
         assert_eq!(a, vec![Action::Suspend { sid: 3 }]);
         assert_eq!(p.stage(4), Stage::HiddenLight);

@@ -2064,7 +2064,7 @@ fn main() -> wry::Result<()> {
                         let n = sessions.len();
                         let pick = (0..n)
                             .map(|k| (gc_session_cursor + k) % n)
-                            .find(|&i| memory_opt::periodic_gc_ok(memory_opt::wants_low_memory(sessions[i].sid), idle));
+                            .find(|&i| memory_opt::periodic_gc_ok(memory_opt::is_backgrounded(sessions[i].sid), idle));
                         if let Some(idx) = pick {
                             last_mem_gc = Instant::now();
                             gc_session_cursor = idx.wrapping_add(1);

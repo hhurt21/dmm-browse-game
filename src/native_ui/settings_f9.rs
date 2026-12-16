@@ -700,10 +700,6 @@ impl Settings {
                 ui.send_kv("browser_speed", k, json!(!on));
             }
         }
-        let mc = [0i64, 512, 1024, 2048];
-        if let Some(i) = c.choices(ui, "音声・動画キャッシュ（再起動）：", &["指定しない", "512 MB", "1 GB（おすすめ）", "2 GB"], pick(&mc, n(&bsp["media_cache_mb"], 1024))) {
-            ui.send_kv("browser_speed", "media_cache_mb", json!(mc[i]));
-        }
         c.h3(ui, "裏のゲームの CPU を抑える（v1.0）");
         let ro = s["runtime_opt"].clone();
         let on = b_def(&ro["background_cpu_cap_enabled"], false);
