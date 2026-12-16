@@ -560,6 +560,32 @@ pub(crate) fn close_modals(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// #60：1 本表示したゲームの新しい順（今・その前）
+static MRU: std::sync::Mutex<(Option<usize>, Option<usize>)> = std::sync::Mutex::new((None, None));
+
+fn mru_note(sid: usize) {
+    if let Ok(mut m) = MRU.lock() {
+        if m.0 != Some(sid) {
+            m.1 = m.0;
+            m.0 = Some(sid);
+        }
+    }
+}
+
+/// #60：今表示しているゲーム `cur` から見た「直前のゲーム」。もう閉じたゲームは選ばない
+pub(crate) fn mru_previous(cur: Option<usize>, alive: impl Fn(usize) -> bool) -> Option<usize> {
+    let (a, b) = MRU.lock().map(|m| *m).unwrap_or((None, None));
+    pick_previous(cur, a, b).filter(|&s| alive(s))
+}
+
+fn pick_previous(cur: Option<usize>, newest: Option<usize>, older: Option<usize>) -> Option<usize> {
+    if cur.is_some() && cur == newest {
+        older
+    } else {
+        newest.filter(|&n| Some(n) != cur).or(older.filter(|&o| Some(o) != cur))
+    }
+}
+
 pub(crate) fn switch_view(
     window: &Window,
     launcher_host: &Option<winutil::ChildHost>,
@@ -578,6 +604,7 @@ pub(crate) fn switch_view(
     close_modals(launcher_wv, sessions, *view_mode, menu_open, help_open);
     *view_mode = next_mode;
     if let ViewMode::Single(id) = next_mode {
+        mru_note(id);
         *last_single_sid = Some(id);
         *focused_sid = Some(id);
     } else if next_mode == ViewMode::MultiView
@@ -598,5 +625,20 @@ pub(crate) fn switch_view(
     );
     if *view_mode == ViewMode::Launcher && window_detach::foreground_win().is_none() {
         native_host::loading_hud_hide();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn previous_game_toggles_between_two() {
+        assert_eq!(pick_previous(Some(2), Some(2), Some(1)), Some(1));
+        // ランチャーや全体管理ビューにいるときは最後に遊んだゲームへ
+        assert_eq!(pick_previous(None, Some(2), Some(1)), Some(2));
+        assert_eq!(pick_previous(Some(1), Some(2), Some(1)), Some(2));
+        assert_eq!(pick_previous(Some(2), Some(2), None), None);
+        assert_eq!(pick_previous(None, None, None), None);
     }
 }

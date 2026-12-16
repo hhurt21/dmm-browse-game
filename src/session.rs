@@ -299,6 +299,8 @@ pub enum HotkeyAction {
     Mark,
     /// v1.6.0（⑨）Alt 長押しのルーペ（出す・消す）
     Loupe(bool),
+    /// #60 Alt+Q：直前に遊んでいたゲームへ切り替える
+    RecentGame,
 }
 
 pub enum WatchCmd {

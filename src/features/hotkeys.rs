@@ -48,6 +48,7 @@ pub const ACTIONS: &[HotkeyDef] = &[
     HotkeyDef { id: "lap_add", label: "周回カウント ＋1", global: false, def_mods: MOD_CTRL | MOD_SHIFT, def_vk: 0x4C },
     HotkeyDef { id: "input_lock", label: "誤爆防止ロック ON / OFF", global: false, def_mods: MOD_CTRL | MOD_SHIFT, def_vk: 0x58 },
     HotkeyDef { id: "mark", label: "録画・リプレイ中のしおり", global: false, def_mods: MOD_CTRL | MOD_SHIFT, def_vk: 0x4A },
+    HotkeyDef { id: "recent_game", label: "直前に遊んでいたゲームへ切り替え（押すたびに 2 本を行き来）", global: false, def_mods: MOD_ALT, def_vk: 0x51 },
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -533,6 +533,7 @@ fn main() -> wry::Result<()> {
         let mut prev_csl = false;
         let mut prev_csx = false;
         let mut prev_csj = false;
+        let mut prev_recent = false;
         // v1.6.0（⑨）Alt を押し始めた時刻とルーペを出しているか
         let mut alt_since: Option<Instant> = None;
         let mut loupe_shown = false;
@@ -631,6 +632,10 @@ fn main() -> wry::Result<()> {
                 let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::Mark));
             }
             prev_csj = poll.ctrl_shift_j;
+            if poll.recent_game && !prev_recent {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::RecentGame));
+            }
+            prev_recent = poll.recent_game;
             // Alt だけを 0.4 秒押し続けたらルーペ、離したら消す（ほかのキーと一緒なら出さない）
             if poll.alt_only {
                 let t0 = *alt_since.get_or_insert_with(Instant::now);
@@ -4398,6 +4403,14 @@ fn main() -> wry::Result<()> {
                                 );
                             }
                             refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                        }
+                    }
+                    HotkeyAction::RecentGame => {
+                        // #60：直前に 1 本表示していたゲームへ（JumpIndex と同じ切り替えに任せる）
+                        let cur = target_sid_for_focus(view_mode, focused_sid, &sessions);
+                        let target = app_layout::mru_previous(cur, |sid| sessions.iter().any(|s| s.sid == sid));
+                        if let Some(idx) = target.and_then(|sid| sessions.iter().position(|s| s.sid == sid)) {
+                            let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::JumpIndex(idx)));
                         }
                     }
                     HotkeyAction::JumpIndex(idx) => {
