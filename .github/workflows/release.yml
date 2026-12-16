@@ -1,4 +1,4 @@
-# リリースビルド・SHA-256・Build Provenance Attestation・Draft Release 生成
+# リリースビルド・インストーラー（Inno Setup）・SHA-256・Build Provenance Attestation・Draft Release 生成
 name: release
 
 on:
@@ -26,7 +26,7 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test --release
 
-      - name: build release binary & sha256
+      - name: build release binary
         id: build
         shell: pwsh
         run: |
@@ -35,22 +35,43 @@ jobs:
           if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "Cargo.toml version not found" }
           $ver = $Matches[1]
           $tag = if ("${{ github.ref_name }}" -match '^v') { "${{ github.ref_name }}" } else { "v$ver" }
-          $exeName = "browser-game-launcher-$tag.exe"
-          $dst = "target\release\$exeName"
-          Copy-Item "target\release\browser-game-launcher.exe" $dst -Force
-          $mb = (Get-Item $dst).Length / 1MB
+          $exe = "target\release\browser-game-launcher.exe"
+          $mb = (Get-Item $exe).Length / 1MB
           if ($mb -gt 3.0) { throw "exe size exceeds 3.0 MB ($mb MB)" }
-          $sha = (Get-FileHash -Algorithm SHA256 $dst).Hash.ToLower()
-          [System.IO.File]::WriteAllText("$dst.sha256", "$sha  $exeName`n")
           "tag=$tag" >> $env:GITHUB_OUTPUT
-          "exe=$dst" >> $env:GITHUB_OUTPUT
+          "ver=$ver" >> $env:GITHUB_OUTPUT
+          "exe=$exe" >> $env:GITHUB_OUTPUT
+
+      # 配布パターン B：公開版はインストーラー（-setup.exe）と .sha256 の 2 つだけを出す（exe 単体・zip は出さない）
+      - name: build installer (Inno Setup 6) & sha256
+        id: setup
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" }
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          $ver = "${{ steps.build.outputs.ver }}"
+          $exe = (Resolve-Path "${{ steps.build.outputs.exe }}").Path
+          & $iscc "/DAppVersion=$ver" "/DSourceExe=$exe" installer\browser-game-launcher.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          $name = "browser-game-launcher-v$ver-setup.exe"
+          $dst = "target\release\$name"
+          if (-not (Test-Path $dst)) { throw "$dst not found" }
+          $sha = (Get-FileHash -Algorithm SHA256 $dst).Hash.ToLower()
+          [System.IO.File]::WriteAllText("$dst.sha256", "$sha  $name`n")
+          $assets = @(Get-ChildItem "target\release\browser-game-launcher-v$ver-setup.exe*")
+          if ($assets.Count -ne 2) { throw "expected 2 release assets, found $($assets.Count)" }
+          "setup=$dst" >> $env:GITHUB_OUTPUT
           "sha=$dst.sha256" >> $env:GITHUB_OUTPUT
           "hash=$sha" >> $env:GITHUB_OUTPUT
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: "${{ steps.build.outputs.exe }}"
+          subject-path: "${{ steps.setup.outputs.setup }}"
 
       - name: Upload Draft Release (tag push)
         if: startsWith(github.ref, 'refs/tags/v')
@@ -60,11 +81,11 @@ jobs:
           append_body: true
           generate_release_notes: false
           files: |
-            ${{ steps.build.outputs.exe }}
-            ${{ steps.build.outputs.sha }}
+            ${{ steps.setup.outputs.setup }}
+            ${{ steps.setup.outputs.sha }}
           body: |
 
             ---
             ### CI Build Provenance
-            - **SHA-256 (GitHub Actions Build)**: `${{ steps.build.outputs.hash }}`
+            - **SHA-256 (GitHub Actions Build, setup)**: `${{ steps.setup.outputs.hash }}`
             > Note: Un-signed personal open-source build. Verify SHA-256 and build provenance before running.

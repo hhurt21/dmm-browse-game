@@ -307,8 +307,7 @@ mod tests {
 
     #[test]
     fn timer_store_persists_roundtrip() {
-        let tmp = std::env::temp_dir().join(format!("dmm_fast_timer_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_fast_timer_test");
         let mut st = TimerStore::default();
         st.add_countdown_ext("テスト", 15, 1000, "play.games.dmm.co.jp:aigis", true, "reload_game");
         st.add_daily_ext("日課", 4, 0, "", false, "reload_all");
@@ -322,6 +321,5 @@ mod tests {
         assert_eq!(loaded.items[0].action, "reload_game");
         assert_eq!(loaded.items[1].hour, 4);
         assert_eq!(loaded.items[1].action, "reload_all");
-        let _ = fs::remove_dir_all(&tmp);
     }
 }

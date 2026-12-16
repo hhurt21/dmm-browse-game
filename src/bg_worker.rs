@@ -94,12 +94,11 @@ pub fn flush(wait: Duration) {
 mod tests {
     #[test]
     fn writes_in_order_without_worker() {
-        let d = std::env::temp_dir().join(format!("dfp_bg_{}", std::process::id()));
+        let d = crate::test_util::TestTempDir::new("dfp_bg");
         let p = d.join("a.txt");
         super::write(p.clone(), b"1".to_vec());
         super::append(p.clone(), b"2".to_vec());
         super::flush(std::time::Duration::from_millis(100));
         assert_eq!(std::fs::read(&p).unwrap(), b"12");
-        let _ = std::fs::remove_dir_all(&d);
     }
 }

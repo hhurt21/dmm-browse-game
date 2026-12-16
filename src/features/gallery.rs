@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn resolve_rejects_traversal_and_unknown_types() {
-        let tmp = std::env::temp_dir().join(format!("dfp-gal-{}", std::process::id()));
+        let tmp = crate::test_util::TestTempDir::new("dfp-gal-");
         let d = dirs(&tmp);
         std::fs::create_dir_all(&d[3].dir).unwrap();
         std::fs::write(d[3].dir.join("a.png"), b"x").unwrap();
@@ -379,7 +379,6 @@ mod tests {
         let listed = list(&d, 10);
         assert_eq!(listed.as_array().unwrap().len(), 1);
         assert_eq!(listed[0]["url"], "https://shots.dfp-media/a.png");
-        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

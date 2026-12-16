@@ -1037,8 +1037,7 @@ mod tests {
 
     #[test]
     fn keeps_at_most_max_log_files() {
-        let tmp = std::env::temp_dir().join(format!("dfp_logcount_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dfp_logcount");
         fs::create_dir_all(&tmp).unwrap();
         for i in 0..5 {
             fs::write(tmp.join(format!("2026-01-0{}_00-00-00_1.jsonl", i + 1)), b"{}").unwrap();
@@ -1047,20 +1046,17 @@ mod tests {
         let left: Vec<String> = fs::read_dir(&tmp).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
         assert_eq!(left.len(), 2);
         assert!(left.iter().any(|n| n.starts_with("2026-01-05")));
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn cleanup_old_logs_keeps_today() {
-        let tmp = std::env::temp_dir().join(format!("dmm_fast_log_clean_test_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_fast_log_clean_test");
         let _ = fs::create_dir_all(&tmp);
         let (today, _) = now_local();
         let today_file = tmp.join(format!("{today}.jsonl"));
         let _ = fs::write(&today_file, "{}\n");
         assert_eq!(cleanup_old_logs(&tmp, 30), 0);
         assert!(today_file.exists());
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

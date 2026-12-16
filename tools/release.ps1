@@ -1,5 +1,7 @@
 ﻿# Cargo.toml の version を読み取り、リリース用のバージョン付きバイナリ
 # target\release\browser-game-launcher-v<version>.exe と .sha256 を生成する。
+# 配布パターン B：Inno Setup 6（ISCC.exe）があれば、配布用のインストーラー
+# target\release\browser-game-launcher-v<version>-setup.exe と .sha256 も作る。-Publish で出すのはこの 2 つだけ。
 #
 # 既定では AV 誤検知を抑えるため標準の stable ビルドを使用する。
 # 既定で nightly の build-std ビルド（小さく作る）を試みる。-Stable で通常ビルド（セクション結合・メタデータ除去等の過激な最適化は行わない）。
@@ -112,8 +114,28 @@ try {
   [System.IO.File]::WriteAllText($shaFile, "$sha  $binName`n")
   Write-Output "SHA256: $sha"
 
+  # 配布パターン B：インストーラー
+  $iscc = @(
+    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+  ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+  $setupName = "browser-game-launcher-$tag-setup.exe"
+  $setup = Join-Path $root "target\release\$setupName"
+  if ($iscc) {
+    & $iscc "/DAppVersion=$ver" "/DSourceExe=$src" (Join-Path $root "installer\browser-game-launcher.iss")
+    if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+    $setupSha = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLower()
+    [System.IO.File]::WriteAllText("$setup.sha256", "$setupSha  $setupName`n")
+    Write-Output "Setup: $setup"
+    Write-Output "SHA256 (setup): $setupSha"
+  } elseif ($Publish) {
+    throw "Inno Setup 6（ISCC.exe）が見つかりません。公開版はインストーラーだけを出すので、入れてからやり直してください"
+  } else {
+    Write-Warning "Inno Setup 6（ISCC.exe）が見つからないので、インストーラーは作っていません（exe だけ作りました）"
+  }
+
   if ($Publish) {
-    $args = @("release", "create", $tag, $dst, $shaFile, "--title", $tag, "--draft")
+    $args = @("release", "create", $tag, $setup, "$setup.sha256", "--title", $tag, "--draft")
     if ($NotesFile) { $args += @("--notes-file", $NotesFile) } else { $args += "--generate-notes" }
     & gh @args
     if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
