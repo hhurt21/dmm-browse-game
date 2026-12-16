@@ -770,6 +770,21 @@ impl Settings {
         if let Some(i) = c.choices(ui, "放置している時間がこれ以上のときだけ：", &["5 分", "10 分", "20 分", "30 分"], pick(&im, n(&fg["preventive_reload_idle_min"], 10))) {
             ui.send_kv("freeze_set", "preventive_reload_idle_min", json!(im[i]));
         }
+        c.h3(ui, "メモリが増えたとき・使っていないタブ（どれも最初は OFF）");
+        let mm = [0i64, 1536, 2048, 3072];
+        if let Some(i) = c.choices(ui, "1 本のメモリがこれを超えたら読み直す：", &["しない", "1.5 GB", "2 GB", "3 GB"], pick(&mm, n(&fg["mem_swap_mb"], 0))) {
+            ui.send_kv("freeze_set", "mem_swap_mb", json!(mm[i]));
+        }
+        c.note(ui, "録画中は読み直しません。表示中のゲームは、上の「放置している時間」より長く操作していないときだけ読み直します。");
+        let on = b(&fg["lazy_restore"]);
+        if c.chk(ui, "前回のゲームを開き直すとき、最後に見ていた 1 本だけ読み込む（ほかはゲーム一覧から開く）", on, None) {
+            ui.send_kv("freeze_set", "lazy_restore", json!(!on));
+        }
+        let tm = [0i64, 30, 45, 60];
+        if let Some(i) = c.choices(ui, "見ていないタブを閉じる：", &["しない", "30 分", "45 分", "60 分"], pick(&tm, n(&fg["idle_tab_close_min"], 0))) {
+            ui.send_kv("freeze_set", "idle_tab_close_min", json!(tm[i]));
+        }
+        c.note(ui, "録画中・タイマーを付けたゲーム・省メモリで保護中のゲームは閉じません。");
         if b(&s["in_game"]) {
             c.h3(ui, &format!("このゲーム（{}）の描画方式", s["game_name"].as_str().unwrap_or("")));
             game_runtime_rows(ui, c, &s["game_runtime_opt"], None);

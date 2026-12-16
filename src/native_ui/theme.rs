@@ -30,6 +30,8 @@ pub const CHIP_ON: Rgba = hex(0x16543A);
 
 /// ウィンドウクラスの背景（GDI の COLORREF: 0x00BBGGRR）
 pub const BG_COLORREF: u32 = 0x001D1714;
+/// 同じ背景色を tao の親ウィンドウ（with_background_color）用に RGBA で。起動直後や WebView の作り直し中に白く光らないようにする
+pub const BG_RGBA8: (u8, u8, u8, u8) = (0x14, 0x17, 0x1D, 255);
 /// EDIT（日本語入力）用の背景と文字色
 pub const EDIT_BG_COLORREF: u32 = 0x00342A23;
 pub const EDIT_TEXT_COLORREF: u32 = 0x00F7F2EE;
@@ -40,3 +42,16 @@ pub const FS: f32 = 13.0;
 pub const FS_MID: f32 = 14.5;
 pub const FS_BIG: f32 = 18.0;
 pub const FONT: &str = "Yu Gothic UI";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bg_rgba8_matches_bg_and_colorref() {
+        let (r, g, b, a) = BG_RGBA8;
+        assert_eq!(BG_COLORREF, ((b as u32) << 16) | ((g as u32) << 8) | r as u32);
+        assert_eq!(hex(((r as u32) << 16) | ((g as u32) << 8) | b as u32), BG);
+        assert_eq!(a, 255);
+    }
+}

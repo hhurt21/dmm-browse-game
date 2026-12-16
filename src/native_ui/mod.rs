@@ -978,9 +978,31 @@ pub(crate) fn ensure_edit(s: &mut Surface, id: u64, r: (i32, i32, i32, i32), ini
     e.hwnd
 }
 
+thread_local! {
+    /// IME で変換中（未確定の文字がある）入力欄。変換中の Enter・Esc・↑↓ は IME に任せる（#17）
+    static IME_COMPOSING: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// 変換中は Enter・Esc・↑↓ を画面側へ回さない（確定や候補選びのキーを横取りしない）
+fn edit_key_is_ours(k: u32, composing: bool) -> bool {
+    !composing && matches!(k, 0x0D | 0x1B | 0x26 | 0x28)
+}
+
 unsafe extern "system" fn edit_keys(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _d: usize) -> LRESULT {
+    const WM_IME_STARTCOMPOSITION: u32 = 0x010D;
+    const WM_IME_ENDCOMPOSITION: u32 = 0x010E;
+    match msg {
+        WM_IME_STARTCOMPOSITION => IME_COMPOSING.with(|c| c.set(hwnd.0 as isize)),
+        WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => IME_COMPOSING.with(|c| {
+            if c.get() == hwnd.0 as isize {
+                c.set(0)
+            }
+        }),
+        _ => {}
+    }
     let k = wp.0 as u32;
-    let ours = matches!(k, 0x0D | 0x1B | 0x26 | 0x28);
+    let composing = IME_COMPOSING.with(|c| c.get() == hwnd.0 as isize);
+    let ours = edit_key_is_ours(k, composing);
     if ours && msg == WM_KEYDOWN {
         if let Ok(p) = windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd) {
             SendMessageW(p, WM_KEYDOWN, Some(wp), Some(lp));
@@ -988,7 +1010,7 @@ unsafe extern "system" fn edit_keys(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
         return LRESULT(0);
     }
     // Enter・Esc で「ポン」と鳴らさない
-    if msg == WM_CHAR && matches!(k, 0x0D | 0x1B) {
+    if msg == WM_CHAR && !composing && matches!(k, 0x0D | 0x1B) {
         return LRESULT(0);
     }
     windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp)
@@ -1027,4 +1049,18 @@ pub fn client_size_px(h: isize) -> (i32, i32) {
 fn _iface_check(x: &ID2D1HwndRenderTarget) -> windows::core::Result<()> {
     let _ = x.cast::<windows::Win32::Graphics::Direct2D::ID2D1RenderTarget>()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod ime_tests {
+    use super::edit_key_is_ours;
+
+    #[test]
+    fn keys_go_to_ime_while_composing() {
+        for k in [0x0D, 0x1B, 0x26, 0x28] {
+            assert!(edit_key_is_ours(k, false));
+            assert!(!edit_key_is_ours(k, true));
+        }
+        assert!(!edit_key_is_ours(0x41, false));
+    }
 }
