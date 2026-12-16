@@ -535,6 +535,7 @@ fn main() -> wry::Result<()> {
         let mut prev_csj = false;
         let mut prev_recent = false;
         let mut prev_next_still = false;
+        let mut prev_summon = false;
         // v1.6.0（⑨）Alt を押し始めた時刻とルーペを出しているか
         let mut alt_since: Option<Instant> = None;
         let mut loupe_shown = false;
@@ -641,6 +642,10 @@ fn main() -> wry::Result<()> {
                 let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::NextStill));
             }
             prev_next_still = poll.next_still;
+            if poll.summon && !prev_summon {
+                let _ = key_proxy.send_event(UserEvent::Hotkey(HotkeyAction::Summon));
+            }
+            prev_summon = poll.summon;
             // Alt だけを 0.4 秒押し続けたらルーペ、離したら消す（ほかのキーと一緒なら出さない）
             if poll.alt_only {
                 let t0 = *alt_since.get_or_insert_with(Instant::now);
@@ -750,6 +755,8 @@ fn main() -> wry::Result<()> {
     let mut break_timer = features::BreakTimer::default();
     let mut yield_state = features::fs_yield::YieldState::default();
     let mut gpu_runtime_paused = false;
+    // #34：一時的に大きくする前の（並べ方, 大きく出していたゲーム, 呼び出したゲーム）
+    let mut summon_back: Option<(String, Option<usize>, usize)> = None;
     // 割り当て画面のあいだだけ超解像を止めた（閉じたら戻す）
     let mut pad_gpu_hold = false;
     // 割り当て画面を開いているゲーム（読み直し・停止で閉じた合図が来ないときに後始末する）
@@ -4416,6 +4423,27 @@ fn main() -> wry::Result<()> {
                         let target = app_layout::mru_previous(cur, |sid| sessions.iter().any(|s| s.sid == sid));
                         if let Some(idx) = target.and_then(|sid| sessions.iter().position(|s| s.sid == sid)) {
                             let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::JumpIndex(idx)));
+                        }
+                    }
+                    HotkeyAction::Summon => {
+                        // #34：全体管理ビューで選んでいるゲームを大きく出し、もう一度押すと元の並べ方へ戻す
+                        let back = summon_back.take().filter(|b| {
+                            view_mode == ViewMode::MultiView && settings.mv_layout == "spotlight" && spotlight_sid == Some(b.2)
+                        });
+                        if view_mode == ViewMode::MultiView {
+                            let body = match back {
+                                Some((layout, spot, _)) => match spot.filter(|sp| layout == "spotlight" && sessions.iter().any(|s| s.sid == *sp)) {
+                                    Some(sp) => Some(json!({ "t": "mv_spotlight", "sid": sp })),
+                                    None => Some(json!({ "t": "mv_layout", "layout": layout })),
+                                },
+                                None => focused_sid.filter(|f| sessions.iter().any(|s| s.sid == *f) && (spotlight_sid != Some(*f) || settings.mv_layout != "spotlight")).map(|f| {
+                                    summon_back = Some((settings.mv_layout.clone(), spotlight_sid, f));
+                                    json!({ "t": "mv_spotlight", "sid": f })
+                                }),
+                            };
+                            if let Some(b) = body {
+                                let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: b.to_string() });
+                            }
                         }
                     }
                     HotkeyAction::NextStill => {
