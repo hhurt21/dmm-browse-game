@@ -302,6 +302,7 @@ pub enum HotkeyAction {
     /// #60 Alt+Q：直前に遊んでいたゲームへ切り替える
     RecentGame,
     NextStill,
+    Summon,
 }
 
 pub enum WatchCmd {
