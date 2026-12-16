@@ -1093,7 +1093,7 @@ mod tests {
 
     #[test]
     fn mirror_copies_only_allowlisted_files() {
-        let d = std::env::temp_dir().join(format!("dfp_mirror_{}", std::process::id()));
+        let d = crate::test_util::TestTempDir::new("dfp_mirror");
         let src = d.join("src");
         std::fs::create_dir_all(src.join("laps")).unwrap();
         std::fs::write(src.join("settings.json"), b"{}").unwrap();
@@ -1107,12 +1107,11 @@ mod tests {
         assert!(!out.join("cookies.dpapi").exists());
         // 変わっていなければ写さない
         assert_eq!(mirror(&src, &dst), 0);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
     fn mirror_renames_old_backup_folder() {
-        let d = std::env::temp_dir().join(format!("dfp_mirror_old_{}", std::process::id()));
+        let d = crate::test_util::TestTempDir::new("dfp_mirror_old");
         let src = d.join("src");
         std::fs::create_dir_all(&src).unwrap();
         std::fs::write(src.join("settings.json"), b"{}").unwrap();
@@ -1125,7 +1124,6 @@ mod tests {
         assert!(out.join("settings.json").is_file());
         assert!(out.join("laps").join("old.csv").is_file(), "旧フォルダの中身も新しい名前で残る");
         assert!(!old.exists());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1145,7 +1143,7 @@ mod tests {
 
     #[test]
     fn event_notices_once_per_stage() {
-        let dir = std::env::temp_dir().join("dfp_kit_events_test");
+        let dir = crate::test_util::TestTempDir::new("dfp_kit_events_test");
         let _ = std::fs::create_dir_all(&dir);
         let mut k = KitData::load(&dir.join("none"));
         k.events.push(EventItem { id: 1, game: "g".into(), game_name: "ゲーム".into(), title: "冬イベ".into(), kind: 0, at: 100_000, notified: 0 });
@@ -1193,7 +1191,7 @@ mod tests {
 
     #[test]
     fn memo_checklist_roundtrip_works() {
-        let dir = std::env::temp_dir().join(format!("dfp_memo_test_{}", std::process::id()));
+        let dir = crate::test_util::TestTempDir::new("dfp_memo_test");
         let _ = std::fs::create_dir_all(&dir);
         let mut k = KitData::load(&dir);
         k.set_memo("g:aigis", "- [ ] 遠征／[ ] 結晶回収".into(), true);
@@ -1205,6 +1203,5 @@ mod tests {
         let _ = std::fs::write(dir.join("sidekit.json"), back);
         let loaded = KitData::load(&dir);
         assert_eq!(loaded.overlay_text("g:aigis"), k.overlay_text("g:aigis"));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
