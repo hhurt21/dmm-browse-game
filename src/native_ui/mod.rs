@@ -729,6 +729,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             BeginPaint(hwnd, &mut ps);
             let out = with_surface(hwnd, paint).unwrap_or_default();
             let _ = EndPaint(hwnd, &ps);
+            crate::bench_log::mark("launcher_first_paint");
             dispatch(out);
             return LRESULT(0);
         }

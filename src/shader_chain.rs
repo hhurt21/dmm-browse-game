@@ -998,7 +998,7 @@ void Pass2(uint2 blockStart, uint3 threadId) {
     #[test]
     fn compiles_magpie_files_from_env() {
         let Ok(dir) = std::env::var("DFP_MAGPIE_DIR") else { return };
-        let cache = std::env::temp_dir().join(format!("dfp_shader_test_cache_env_{}", std::process::id()));
+        let cache = crate::test_util::TestTempDir::new("dfp_shader_test_cache_env");
         let mut fails = Vec::new();
         for f in list_files(Path::new(&dir)) {
             let src = std::fs::read_to_string(Path::new(&dir).join(&f)).unwrap();
@@ -1026,7 +1026,7 @@ void Pass2(uint2 blockStart, uint3 threadId) {
     #[test]
     fn generated_passes_compile() {
         let e = parse(SAMPLE).unwrap();
-        let dir = std::env::temp_dir().join(format!("dfp_shader_test_cache_gen_{}", std::process::id()));
+        let dir = crate::test_util::TestTempDir::new("dfp_shader_test_cache_gen");
         for i in 0..e.passes.len() {
             let src = pass_source(&e, i);
             compile_cs(&src, &dir).unwrap_or_else(|err| panic!("pass {i}: {err}\n{src}"));

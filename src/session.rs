@@ -652,6 +652,7 @@ pub fn attach_webview2(
 ) -> Option<ICoreWebView2> {
     let controller = webview.controller();
     let core = unsafe { controller.CoreWebView2().ok()? };
+    crate::bench_log::mark("s2_env_ready");
 
     // JS からの連絡は WebView2 の連絡口（chrome.webview）で直接受ける。
     // wry の with_ipc_handler は全フレームに消せない window.ipc を置くため、同じ名前を使うゲーム
@@ -822,6 +823,7 @@ pub fn attach_webview2(
         }
     }
 
+    crate::bench_log::mark("s3_webview_ready");
     Some(core)
 }
 

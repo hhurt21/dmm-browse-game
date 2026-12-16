@@ -33,7 +33,11 @@ mod timer;
 mod upscale;
 mod watch;
 mod window_detach;
+mod bench_log;
+mod config_store;
 mod winutil;
+#[cfg(test)]
+mod test_util;
 mod app_layout;
 mod app_audio;
 mod app_notify;
@@ -219,6 +223,8 @@ struct Options {
 fn main() -> wry::Result<()> {
     let opt = options();
     let dir = app_dir();
+    // #58 --bench のときだけ起動の速さを残す（付けないときは何もしない）
+    bench_log::init("browser-game-launcher", env!("CARGO_PKG_VERSION"), &std::env::args().collect::<Vec<_>>(), &dir);
     let profile_name = opt.profile.clone();
     let (webview_dir, auth_path) = if let Some(ref p) = profile_name {
         let pdir = dir.join("profiles").join(p);
@@ -361,6 +367,7 @@ fn main() -> wry::Result<()> {
         .with_always_on_top(settings.always_on_top)
         .build(&event_loop)
         .expect("ウィンドウを作れませんでした");
+    bench_log::mark("s1_window_created");
 
     let main_hwnd = window.hwnd();
     winutil::prepare_parent_window(main_hwnd);
@@ -3585,6 +3592,7 @@ fn main() -> wry::Result<()> {
                         bg_worker::flush(Duration::from_millis(1500));
                         winutil::exit_after(500);
                         native_ui::shutdown();
+                        bench_log::flush();
                         *control_flow = ControlFlow::Exit;
                     }
                 },
@@ -7614,6 +7622,9 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         Some("page_ready") => {
+                            if matches!(from, WebViewId::Session(_)) {
+                                bench_log::mark("s4_dom_ready");
+                            }
                             features::padmap::set_typing(false);
                             if let WebViewId::Session(s) = &from {
                                 if pad_editor_sid == Some(*s) {
@@ -7644,6 +7655,7 @@ fn main() -> wry::Result<()> {
                         }
                         Some("size") => {
                             if let WebViewId::Session(sid) = from {
+                                bench_log::mark("s5_first_paint");
                                 if let (Some(w), Some(h)) = (v["w"].as_u64(), v["h"].as_u64()) {
                                     let nw = (w as u32).clamp(320, 2560);
                                     let nh = (h as u32).clamp(240, 1440);
@@ -9335,6 +9347,7 @@ fn main() -> wry::Result<()> {
                     bg_worker::flush(Duration::from_millis(1500));
                     winutil::exit_after(500);
                     native_ui::shutdown();
+                    bench_log::flush();
                     *control_flow = ControlFlow::Exit;
                 }
                 _ => {}

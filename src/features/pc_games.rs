@@ -1252,8 +1252,7 @@ mod tests {
 
     #[test]
     fn parse_dmm_cnf_detects_acl_gcl_and_filters_crash_handlers() {
-        let tmp = std::env::temp_dir().join(format!("dmm_gd_pc_scan_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_gd_pc_scan");
         let g1 = tmp.join("mist");
         fs::create_dir_all(&g1).unwrap();
         fs::write(g1.join("UnityCrashHandler64.exe"), b"1234567890").unwrap();
@@ -1287,7 +1286,6 @@ mod tests {
         assert!(!games[0].priority_boost);
         assert_eq!(games[1].id, "uninstalled_game");
         assert!(!games[1].installed);
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1356,8 +1354,7 @@ mod tests {
 
     #[test]
     fn store_roundtrip_and_groups() {
-        let tmp = std::env::temp_dir().join(format!("dmm_gd_pc_store_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
+        let tmp = crate::test_util::TestTempDir::new("dmm_gd_pc_store");
         let mut s = PcStore::default();
         s.games.push(PcGame::new_detected("gakumas".into(), "GCL".into(), "C:\\g".into(), "C:\\g\\gakumas.exe".into(), "1.0".into(), true));
         s.groups.push(PcGroup { name: "日課PC".into(), ids: vec!["gakumas".into()], delay_ms: 2500 });
@@ -1369,7 +1366,6 @@ mod tests {
         assert_eq!(loaded.groups.len(), 1);
         assert_eq!(loaded.groups[0].delay_ms, 2500);
         assert_eq!(loaded.external.args_template, "--run {product_id}");
-        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
