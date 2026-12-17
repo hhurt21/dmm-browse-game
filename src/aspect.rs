@@ -5,12 +5,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetWindowRect};
 
 /// 窓 → (ゲームの幅, 高さ, 下のキーバーの高さ px)
 static MAP: Mutex<Option<(HashMap<isize, (u32, u32, i32)>, HashSet<isize>)>> = Mutex::new(None);
 
+const WM_NCDESTROY: u32 = 0x0082;
 const WM_SIZING: u32 = 0x0214;
 
 /// 縦横比を決める（None で外す）。初めての窓にはサブクラスを付ける
@@ -59,6 +60,17 @@ pub fn fit(r: &mut RECT, edge: u32, frame: (i32, i32), ratio: (u32, u32, i32)) {
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _d: usize) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        if let Ok(mut g) = MAP.lock() {
+            if let Some((map, hooked)) = g.as_mut() {
+                let id = hwnd.0 as isize;
+                map.remove(&id);
+                hooked.remove(&id);
+            }
+        }
+        let _ = RemoveWindowSubclass(hwnd, Some(proc_), 0x4153);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
     if msg == WM_SIZING && lp.0 != 0 {
         let ratio = MAP.lock().ok().and_then(|g| g.as_ref().and_then(|(m, _)| m.get(&(hwnd.0 as isize)).copied()));
         if let Some(ratio) = ratio {

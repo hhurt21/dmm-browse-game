@@ -370,11 +370,7 @@ FPS の報告が無いゲームは確かめられない
 読み直したばかり	
 今は読み直せない	
 #@ icon_fetch.rs
-学園アイドルマスター	
-<meta property="og:title" content="【公式ゲーム】千年戦争アイギス R｜キャラ・ストーリー・X(旧Twitter)"/>"ExternalSite:aigisr_exe/game_player":{} src="https://media.games.dmm.co.jp/freegame/client/tskx/200.gif"	
 関連作品のサムネイルだけでは一致にしない	Thumbnails of related titles alone do not count as a match
-<title>読み込み中…</title>	
-\n            <meta content="千年戦争アイギス R - FANZA GAMES" property="og:title">\n            <title>Now Loading</title>\n        	
 #@ js/core.js
 ＋ マイゲームに追加	+ Add to My games
 🎮 「{}」をランチャーに登録しますか？	🎮 Add "{}" to the launcher?
@@ -1655,7 +1651,7 @@ Discord Webhook（任意）：	Discord webhook (optional):
 割り当て画面を開く（いま表示中のゲームの上に出ます）	Open the mapping screen (shown over the current game)
 📤 書き出す	📤 Export
 📥 読み込む	📥 Import
-書き出したファイルは別の PC や別のアプリ（GameDeck／ブラゲランチャー／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。	Exported files can be imported on another PC or in another app (GameDeck / BrowserGame Launcher / Aigis Player). Importing replaces only the mappings of the games in the file.
+書き出したファイルは別の PC や同じ形式対応のアプリでも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。	Exported files can be imported on another PC or in another compatible app. Importing replaces only the mappings of the games in the file.
 ホットキー設定（変更・衝突検知・無効化）	Hotkeys (change, conflict detection, disable)
 ⌨ 「{}」に割り当てるキーを押してください（Esc でキャンセル）	⌨ Press the key to assign to "{}" (Esc to cancel)
 [全体]	[Global]

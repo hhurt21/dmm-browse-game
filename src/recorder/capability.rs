@@ -5,11 +5,11 @@ use std::process::Command;
 use serde_json::Value;
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
-    IMFActivate, MFStartup, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264, MFT_CATEGORY_VIDEO_ENCODER,
+    IMFActivate, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute,
-    MFT_REGISTER_TYPE_INFO, MF_VERSION,
+    MFT_REGISTER_TYPE_INFO,
 };
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::CoTaskMemFree;
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -252,8 +252,7 @@ fn probe_ffmpeg_av1(exe: &Path) -> (Option<String>, bool) {
 pub fn probe_capabilities(app_dir: &Path, custom_ffmpeg: Option<&str>) -> EncoderCapabilities {
     let mut caps = EncoderCapabilities::default();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if MFStartup(MF_VERSION, 0).is_ok() {
+        if crate::recorder::encoder_mf::ensure_mf_started().is_ok() {
             let hw_h264 = enum_mf_encoders(MFVideoFormat_H264, MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER);
             caps.mf_hw_h264 = !hw_h264.is_empty();
             caps.mf_hw_h264_name = hw_h264.into_iter().next();

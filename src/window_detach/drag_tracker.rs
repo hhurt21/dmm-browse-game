@@ -4,7 +4,7 @@
 //! ドラッグ中は Rust 側で `GetCursorPos` を見回り、離した位置で
 //! 「メインウィンドウ（並び替え・戻す）」「別の分離ウィンドウ（タブとして合体）」「どこでもない（新しい窓へ分離）」を決める。
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tao::event_loop::EventLoopProxy;
@@ -66,26 +66,50 @@ pub fn cursor_pos() -> Option<(i32, i32)> {
 }
 
 static DRAGGING: AtomicBool = AtomicBool::new(false);
+static THREAD_RUNNING: AtomicBool = AtomicBool::new(false);
+static DRAG_GEN: AtomicU64 = AtomicU64::new(0);
 static DRAG_SID: AtomicUsize = AtomicUsize::new(0);
 
 /// ドラッグ開始。終わるまで 80ms ごとに `UserEvent::DragPoll` を送る（ゴースト表示の更新用）
 pub fn start(sid: usize, proxy: EventLoopProxy<UserEvent>) {
+    let gen = DRAG_GEN.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     DRAG_SID.store(sid, Ordering::Relaxed);
-    if DRAGGING.swap(true, Ordering::AcqRel) {
+    DRAGGING.store(true, Ordering::Release);
+    if THREAD_RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
     std::thread::spawn(move || {
-        // 取りこぼし（dragend が届かない）に備えて最長 60 秒で止める
-        for _ in 0..750 {
-            if !DRAGGING.load(Ordering::Acquire) {
-                break;
+        let mut cur_gen = gen;
+        loop {
+            let mut timed_out = true;
+            for _ in 0..750 {
+                if !DRAGGING.load(Ordering::Acquire) {
+                    timed_out = false;
+                    break;
+                }
+                let latest = DRAG_GEN.load(Ordering::Acquire);
+                if latest != cur_gen {
+                    cur_gen = latest;
+                    break;
+                }
+                if proxy.send_event(UserEvent::DragPoll).is_err() {
+                    timed_out = false;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(80));
             }
-            if proxy.send_event(UserEvent::DragPoll).is_err() {
-                break;
+            if timed_out && DRAG_GEN.load(Ordering::Acquire) == cur_gen {
+                DRAGGING.store(false, Ordering::Release);
+            } else if DRAG_GEN.load(Ordering::Acquire) != cur_gen && DRAGGING.load(Ordering::Acquire) {
+                continue;
             }
-            std::thread::sleep(Duration::from_millis(80));
+            THREAD_RUNNING.store(false, Ordering::Release);
+            if DRAGGING.load(Ordering::Acquire) && !THREAD_RUNNING.swap(true, Ordering::AcqRel) {
+                cur_gen = DRAG_GEN.load(Ordering::Acquire);
+                continue;
+            }
+            break;
         }
-        DRAGGING.store(false, Ordering::Release);
     });
 }
 

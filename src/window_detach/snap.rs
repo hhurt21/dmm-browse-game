@@ -6,9 +6,10 @@ use std::sync::Mutex;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
-use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOZORDER};
 
+const WM_NCDESTROY: u32 = 0x0082;
 const WM_MOVING: u32 = 0x0216;
 /// 吸い付く距離（物理 px）
 pub const SNAP_PX: i32 = 14;
@@ -73,6 +74,15 @@ pub fn snap_offset(r: [i32; 4], xs: &[i32], ys: &[i32], th: i32) -> (i32, i32) {
 }
 
 unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _d: usize) -> LRESULT {
+    if msg == WM_NCDESTROY {
+        if let Ok(mut g) = HOOKED.lock() {
+            if let Some(set) = g.as_mut() {
+                set.remove(&(hwnd.0 as isize));
+            }
+        }
+        let _ = RemoveWindowSubclass(hwnd, Some(proc_), 0x534E);
+        return DefSubclassProc(hwnd, msg, wp, lp);
+    }
     if msg == WM_MOVING && lp.0 != 0 && ENABLED.load(std::sync::atomic::Ordering::Relaxed) {
         let me = hwnd.0 as isize;
         let rc = &mut *(lp.0 as *mut RECT);

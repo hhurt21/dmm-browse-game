@@ -44,10 +44,10 @@ impl StorageRotConfig {
 const FAV_FILE: &str = "media_favorites.json";
 
 pub fn load_favorites(app_dir: &Path) -> BTreeSet<String> {
-    let Ok(s) = std::fs::read_to_string(app_dir.join(FAV_FILE)) else {
+    let Some(v) = crate::config::read_json(&app_dir.join(FAV_FILE)) else {
         return BTreeSet::new();
     };
-    serde_json::from_str::<Vec<String>>(&s).unwrap_or_default().into_iter().collect()
+    serde_json::from_value::<Vec<String>>(v).unwrap_or_default().into_iter().collect()
 }
 
 pub fn save_favorites(app_dir: &Path, favs: &BTreeSet<String>) {

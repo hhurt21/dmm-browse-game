@@ -460,8 +460,8 @@ impl Upscaler {
         color: [f32; 4],
         disabled_fkeys: u16,
     ) {
-        let sw = src_w.clamp(320, 2560);
-        let sh = src_h.clamp(240, 1440);
+        let sw = src_w.clamp(64, 2560);
+        let sh = src_h.clamp(64, 1440);
         let milli = (cap_zoom.clamp(0.25, 1.0) * 1000.0).round() as u32;
         OVERLAY_SRC_W.store(sw, Ordering::Relaxed);
         OVERLAY_SRC_H.store(sh, Ordering::Relaxed);
@@ -693,9 +693,10 @@ struct GpuPipeline {
     out_w: u32,
     out_h: u32,
     /// v1.1.0：フレーム遅延の待機オブジェクト（遅延 1 フレーム）。取れなかった環境では None
-    latency_wait: Option<HANDLE>,
+    latency_wait: Option<OwnedEvent>,
     frame_ev: Arc<OwnedEvent>,
     frame_ev_token: i64,
+    closed: bool,
 }
 
 /// スワップチェーンのフラグ（作成と ResizeBuffers で同じものを渡す）
@@ -809,7 +810,7 @@ impl GpuPipeline {
         let latency_wait = swap_chain.cast::<IDXGISwapChain2>().ok().and_then(|sc2| {
             let _ = sc2.SetMaximumFrameLatency(1);
             let h = sc2.GetFrameLatencyWaitableObject();
-            (!h.is_invalid() && !h.0.is_null()).then_some(h)
+            (!h.is_invalid() && !h.0.is_null()).then_some(OwnedEvent(h))
         });
 
         let shader_src = crate::codec::asset_str(crate::codec::ASSET_SHADER_HLSL);
@@ -836,8 +837,8 @@ impl GpuPipeline {
         device.CreatePixelShader(&up2x_bc, None, Some(&mut ps_up2x)).map_err(|e| step("CreatePixelShader(up2x)", e))?;
         device.CreatePixelShader(&fin_bc, None, Some(&mut ps_finish)).map_err(|e| step("CreatePixelShader(finish)", e))?;
 
-        let sw = src_w.clamp(320, 2560);
-        let sh = src_h.clamp(240, 1440);
+        let sw = src_w.clamp(64, 2560);
+        let sh = src_h.clamp(64, 1440);
         let src_rt = create_rt(&device, sw, sh, DXGI_FORMAT_B8G8R8A8_UNORM).map_err(|e| step("create_rt(src)", e))?;
         let up2x_rt = create_rt(&device, sw * 2, sh * 2, DXGI_FORMAT_B8G8R8A8_UNORM).map_err(|e| step("create_rt(up2x)", e))?;
 
@@ -898,12 +899,39 @@ impl GpuPipeline {
                 },
             ))
             .map_err(|e| step("FrameArrived", e))?;
-        let session = frame_pool
+        struct PoolGuard(Option<(Direct3D11CaptureFramePool, i64)>);
+        impl Drop for PoolGuard {
+            fn drop(&mut self) {
+                if let Some((pool, tok)) = self.0.take() {
+                    let _ = pool.RemoveFrameArrived(tok);
+                    let _ = pool.Close();
+                }
+            }
+        }
+        let mut pool_guard = PoolGuard(Some((frame_pool, frame_ev_token)));
+        let session = pool_guard
+            .0
+            .as_ref()
+            .unwrap()
+            .0
             .CreateCaptureSession(&item)
             .map_err(|e| step("CreateCaptureSession", e))?;
-        let _ = session.SetIsBorderRequired(false);
-        let _ = session.SetIsCursorCaptureEnabled(false);
-        session.StartCapture().map_err(|e| step("StartCapture", e))?;
+        struct SessionGuard(Option<GraphicsCaptureSession>);
+        impl Drop for SessionGuard {
+            fn drop(&mut self) {
+                if let Some(s) = self.0.take() {
+                    let _ = s.Close();
+                }
+            }
+        }
+        let mut sess_guard = SessionGuard(Some(session));
+        if let Some(s) = sess_guard.0.as_ref() {
+            let _ = s.SetIsBorderRequired(false);
+            let _ = s.SetIsCursorCaptureEnabled(false);
+            s.StartCapture().map_err(|e| step("StartCapture", e))?;
+        }
+        let (frame_pool, frame_ev_token) = pool_guard.0.take().unwrap();
+        let session = sess_guard.0.take().unwrap();
 
         let ts = make_ts(&device);
         let mut pipe = GpuPipeline {
@@ -938,14 +966,15 @@ impl GpuPipeline {
             latency_wait,
             frame_ev,
             frame_ev_token,
+            closed: false,
         };
         pipe.ensure_targets(w.max(2), h.max(2)).map_err(|e| step("ensure_targets", e))?;
         Ok(pipe)
     }
 
     unsafe fn ensure_src_targets(&mut self, sw: u32, sh: u32) -> windows::core::Result<()> {
-        let sw = sw.clamp(320, 2560);
-        let sh = sh.clamp(240, 1440);
+        let sw = sw.clamp(64, 2560);
+        let sh = sh.clamp(64, 1440);
         if self.src_w == sw && self.src_h == sh {
             return Ok(());
         }
@@ -991,9 +1020,13 @@ impl GpuPipeline {
         const DONOTFLUSH: u32 = 1;
         for t in self.ts.iter_mut().filter(|t| t.pending) {
             // 読めなかった（S_FALSE）ときは値が書かれないので、あり得ない値を入れておいて見分ける
-            let mut dj = D3D11_QUERY_DATA_TIMESTAMP_DISJOINT { Frequency: 0, Disjoint: true.into() };
+            let mut dj = D3D11_QUERY_DATA_TIMESTAMP_DISJOINT { Frequency: u64::MAX, Disjoint: false.into() };
             let _ = self.ctx.GetData(&t.disjoint, Some(&mut dj as *mut _ as *mut c_void), std::mem::size_of::<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>() as u32, DONOTFLUSH);
-            if dj.Frequency == 0 {
+            if dj.Frequency == u64::MAX {
+                continue;
+            }
+            if dj.Disjoint.as_bool() || dj.Frequency == 0 {
+                t.pending = false;
                 continue;
             }
             let (mut a, mut b) = (u64::MAX, u64::MAX);
@@ -1003,7 +1036,7 @@ impl GpuPipeline {
                 continue;
             }
             t.pending = false;
-            if !dj.Disjoint.as_bool() && b > a {
+            if b > a {
                 let us = (b - a) as u128 * 1_000_000 / dj.Frequency as u128;
                 if us < 1_000_000 {
                     self.ts_sum_us += us as u64;
@@ -1145,8 +1178,8 @@ impl GpuPipeline {
         }
 
         // 前のフレームの表示が終わるまで待ってから描く（最大 50ms・遅延 1 フレームに保つ）
-        if let Some(h) = self.latency_wait {
-            let _ = WaitForSingleObject(h, 50);
+        if let Some(h) = self.latency_wait.as_ref() {
+            let _ = WaitForSingleObject(h.0, 50);
         }
         self.ensure_src_targets(src_w, src_h)?;
         self.ensure_targets(out_w.max(2), out_h.max(2))?;
@@ -1429,14 +1462,20 @@ impl GpuPipeline {
     }
 
     fn close(&mut self) {
+        if self.closed {
+            return;
+        }
+        self.closed = true;
         let _ = self.frame_pool.RemoveFrameArrived(self.frame_ev_token);
         let _ = self.session.Close();
         let _ = self.frame_pool.Close();
-        if let Some(h) = self.latency_wait.take() {
-            unsafe {
-                let _ = CloseHandle(h);
-            }
-        }
+        self.latency_wait = None;
+    }
+}
+
+impl Drop for GpuPipeline {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -1506,7 +1545,7 @@ fn run_loop(
 
         while !stop.load(Ordering::Relaxed) {
             let mut msg = MSG::default();
-            while PeekMessageW(&mut msg, Some(overlay), 0, 0, PM_REMOVE).as_bool() {
+            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
@@ -1784,6 +1823,23 @@ fn sleep_precise(timer: Option<HANDLE>, dur: Duration) {
     std::thread::sleep(dur);
 }
 
+fn map_to_game_clamped(lparam: LPARAM) -> (f64, f64) {
+    let x = (lparam.0 & 0xFFFF) as i16 as f64;
+    let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f64;
+    let dx = OVERLAY_DEST_X.load(Ordering::Relaxed) as f64;
+    let dy = OVERLAY_DEST_Y.load(Ordering::Relaxed) as f64;
+    let dw = OVERLAY_DEST_W.load(Ordering::Relaxed).max(1) as f64;
+    let dh = OVERLAY_DEST_H.load(Ordering::Relaxed).max(1) as f64;
+    let sw = OVERLAY_SRC_W.load(Ordering::Relaxed).max(1) as f64;
+    let sh = OVERLAY_SRC_H.load(Ordering::Relaxed).max(1) as f64;
+    let zoom = (OVERLAY_CAP_ZOOM_MILLI.load(Ordering::Relaxed).clamp(250, 1000) as f64) / 1000.0;
+    let ox = CROP_OX.load(Ordering::Relaxed) as f64;
+    let oy = CROP_OY.load(Ordering::Relaxed) as f64;
+    let gx = (ox + ((x - dx) * sw / dw).clamp(0.0, sw - 0.1)) * zoom;
+    let gy = (oy + ((y - dy) * sh / dh).clamp(0.0, sh - 0.1)) * zoom;
+    (gx, gy)
+}
+
 fn map_to_game(lparam: LPARAM) -> Option<(f64, f64)> {
     let x = (lparam.0 & 0xFFFF) as i16 as f64;
     let y = ((lparam.0 >> 16) & 0xFFFF) as i16 as f64;
@@ -1794,15 +1850,7 @@ fn map_to_game(lparam: LPARAM) -> Option<(f64, f64)> {
     if x < dx || y < dy || x >= dx + dw || y >= dy + dh {
         return None;
     }
-    let sw = OVERLAY_SRC_W.load(Ordering::Relaxed).max(1) as f64;
-    let sh = OVERLAY_SRC_H.load(Ordering::Relaxed).max(1) as f64;
-    let zoom = (OVERLAY_CAP_ZOOM_MILLI.load(Ordering::Relaxed).clamp(250, 1000) as f64) / 1000.0;
-    // 切り抜き中は、その範囲の左上の分を足してゲーム全体の位置に戻す
-    let ox = CROP_OX.load(Ordering::Relaxed) as f64;
-    let oy = CROP_OY.load(Ordering::Relaxed) as f64;
-    let gx = (ox + ((x - dx) * sw / dw).clamp(0.0, sw - 0.1)) * zoom;
-    let gy = (oy + ((y - dy) * sh / dh).clamp(0.0, sh - 0.1)) * zoom;
-    Some((gx, gy))
+    Some(map_to_game_clamped(lparam))
 }
 
 fn current_cdp_modifiers() -> u32 {
@@ -1907,12 +1955,11 @@ unsafe extern "system" fn overlay_wnd_proc(
             if next == 0 {
                 let _ = ReleaseCapture();
             }
-            if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(json!({
-                    "type": "mouseReleased", "x": gx, "y": gy,
-                    "button": "left", "buttons": next, "clickCount": 1,
-                }));
-            }
+            let (gx, gy) = map_to_game_clamped(lparam);
+            send_mouse(json!({
+                "type": "mouseReleased", "x": gx, "y": gy,
+                "button": "left", "buttons": next, "clickCount": 1,
+            }));
             LRESULT(0)
         }
         WM_RBUTTONDOWN => {
@@ -1933,12 +1980,11 @@ unsafe extern "system" fn overlay_wnd_proc(
             if next == 0 {
                 let _ = ReleaseCapture();
             }
-            if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(json!({
-                    "type": "mouseReleased", "x": gx, "y": gy,
-                    "button": "right", "buttons": next, "clickCount": 1,
-                }));
-            }
+            let (gx, gy) = map_to_game_clamped(lparam);
+            send_mouse(json!({
+                "type": "mouseReleased", "x": gx, "y": gy,
+                "button": "right", "buttons": next, "clickCount": 1,
+            }));
             LRESULT(0)
         }
         WM_MBUTTONDOWN => {
@@ -1959,12 +2005,11 @@ unsafe extern "system" fn overlay_wnd_proc(
             if next == 0 {
                 let _ = ReleaseCapture();
             }
-            if let Some((gx, gy)) = map_to_game(lparam) {
-                send_mouse(json!({
-                    "type": "mouseReleased", "x": gx, "y": gy,
-                    "button": "middle", "buttons": next, "clickCount": 1,
-                }));
-            }
+            let (gx, gy) = map_to_game_clamped(lparam);
+            send_mouse(json!({
+                "type": "mouseReleased", "x": gx, "y": gy,
+                "button": "middle", "buttons": next, "clickCount": 1,
+            }));
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {

@@ -560,22 +560,25 @@ pub(crate) fn close_modals(
 }
 
 #[allow(clippy::too_many_arguments)]
-/// #60：1 本表示したゲームの新しい順（今・その前）
-static MRU: std::sync::Mutex<(Option<usize>, Option<usize>)> = std::sync::Mutex::new((None, None));
+/// #60：1 本表示したゲームの新しい順
+static MRU: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
 fn mru_note(sid: usize) {
     if let Ok(mut m) = MRU.lock() {
-        if m.0 != Some(sid) {
-            m.1 = m.0;
-            m.0 = Some(sid);
-        }
+        m.retain(|&x| x != sid);
+        m.insert(0, sid);
+        m.truncate(16);
     }
 }
 
 /// #60：今表示しているゲーム `cur` から見た「直前のゲーム」。もう閉じたゲームは選ばない
 pub(crate) fn mru_previous(cur: Option<usize>, alive: impl Fn(usize) -> bool) -> Option<usize> {
-    let (a, b) = MRU.lock().map(|m| *m).unwrap_or((None, None));
-    pick_previous(cur, a, b).filter(|&s| alive(s))
+    let list = MRU.lock().map(|m| m.clone()).unwrap_or_default();
+    pick_previous_in(&list, cur, alive)
+}
+
+fn pick_previous_in(history: &[usize], cur: Option<usize>, alive: impl Fn(usize) -> bool) -> Option<usize> {
+    history.iter().copied().find(|&s| Some(s) != cur && alive(s))
 }
 
 /// #33：`sids` の並びで `cur` の次から一周して、`waiting` が真の最初のゲーム。`cur` 自身は選ばない
@@ -584,13 +587,19 @@ pub(crate) fn next_waiting(sids: &[usize], cur: Option<usize>, waiting: impl Fn(
     (0..sids.len()).map(|k| sids[(start + k) % sids.len()]).find(|&s| Some(s) != cur && waiting(s))
 }
 
-fn pick_previous(cur: Option<usize>, newest: Option<usize>, older: Option<usize>) -> Option<usize> {
-    if cur.is_some() && cur == newest {
-        older
-    } else {
-        newest.filter(|&n| Some(n) != cur).or(older.filter(|&o| Some(o) != cur))
+#[cfg(test)]
+    fn pick_previous(cur: Option<usize>, newest: Option<usize>, older: Option<usize>) -> Option<usize> {
+        let mut h = Vec::new();
+        if let Some(n) = newest {
+            h.push(n);
+        }
+        if let Some(o) = older {
+            if !h.contains(&o) {
+                h.push(o);
+            }
+        }
+        pick_previous_in(&h, cur, |_| true)
     }
-}
 
 pub(crate) fn switch_view(
     window: &Window,
@@ -657,5 +666,7 @@ mod tests {
         assert_eq!(pick_previous(Some(1), Some(2), Some(1)), Some(2));
         assert_eq!(pick_previous(Some(2), Some(2), None), None);
         assert_eq!(pick_previous(None, None, None), None);
+        // 2 番目のタブが閉じていても、その前の生きているタブへ戻れる
+        assert_eq!(pick_previous_in(&[3, 2, 1], Some(3), |s| s != 2), Some(1));
     }
 }

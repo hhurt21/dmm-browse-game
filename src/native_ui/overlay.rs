@@ -33,9 +33,14 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 
 fn ensure_thread() {
     if !RUNNING.swap(true, Ordering::AcqRel) {
-        std::thread::spawn(|| {
+        std::thread::spawn(|| loop {
             unsafe { run() };
             RUNNING.store(false, Ordering::Release);
+            let retry = with(|s| s.memo_on && s.anchor != 0);
+            if retry && !RUNNING.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            break;
         });
     }
 }

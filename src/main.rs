@@ -2879,15 +2879,75 @@ fn main() -> wry::Result<()> {
                                 })
                                 .collect();
                             if let Some(sid) = mem_swap.pick(settings.freeze_guard.mem_swap_mb, &samples, Instant::now()) {
-                                if let Some(s) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                if let Some(idx) = sessions.iter().position(|s| s.sid == sid) {
                                     let mb = hud_stats.get(&sid).map(|x| x.private_mb).unwrap_or(0);
-                                    if let Some(c) = s.core.as_ref() {
-                                        unsafe {
-                                            let _ = c.Reload();
+                                    let (entry, url, nm, detached_win) = {
+                                        let s = &sessions[idx];
+                                        let entry = s.entry.as_ref().map(|e| {
+                                            games.iter().find(|g| g.id == e.id && g.host == e.host).cloned().unwrap_or_else(|| e.clone())
+                                        });
+                                        let url = entry
+                                            .as_ref()
+                                            .map(|g| g.url())
+                                            .or_else(|| s.webview.url().ok().filter(|u| u.starts_with("http")))
+                                            .unwrap_or_else(|| "https://games.dmm.co.jp/list/pc/".to_string());
+                                        (entry, url, s.label(), s.detached_win)
+                                    };
+                                    let _ = watch_tx.send(WatchCmd::RemoveSession(sid));
+                                    let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                    match spawn_session_webview(
+                                        &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
+                                        entry, &proxy, &watch_tx, disabled_fkeys.clone(),
+                                        fkey_edge, bar_height(settings.show_keybar), game_only_js(),
+                                        effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
+                                    ) {
+                                        Ok(sess) => {
+                                            let old = std::mem::replace(&mut sessions[idx], sess);
+                                            drop(old);
+                                            session_stalls.remove(&sid);
+                                            runtime_opt::forget(sid);
+                                            freeze_guard::forget_network(sid);
+                                            if let Some(wid) = detached_win {
+                                                if let Some(info) = window_detach::info(wid) {
+                                                    if window_detach::reparent::move_session(&sessions[idx], info.hwnd, info.inner.width, info.inner.height) {
+                                                        sessions[idx].detached_win = Some(wid);
+                                                    } else {
+                                                        window_detach::remove_tab(sid);
+                                                        window_detach::prune_empty();
+                                                    }
+                                                } else {
+                                                    window_detach::remove_tab(sid);
+                                                    window_detach::prune_empty();
+                                                }
+                                            }
+                                            if sessions[idx].detached_win.is_some() {
+                                                layout_detached_windows(&sessions, &settings);
+                                            } else {
+                                                layout_views(
+                                                    &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                                    view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                                );
+                                            }
+                                            apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                                            sync_display(
+                                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                            );
+                                            spawn_volume_apply(settings.volume, 700, settings.master_volume_internal);
+                                            std::thread::spawn(|| {
+                                                std::thread::sleep(Duration::from_millis(500));
+                                                let _ = mem::trim_process_tree_memory();
+                                            });
+                                            notice = Some((format!("「{nm}」のメモリが {mb} MB になったため WebView2 を作り直しました"), Instant::now() + Duration::from_secs(8)));
+                                        }
+                                        Err(_) => {
+                                            if let Some(c) = sessions[idx].core.as_ref() {
+                                                unsafe { let _ = c.Reload(); }
+                                            }
+                                            sessions[idx].fresh_at = Instant::now();
+                                            notice = Some((format!("「{nm}」のメモリが {mb} MB になったため読み直しました"), Instant::now() + Duration::from_secs(8)));
                                         }
                                     }
-                                    s.fresh_at = Instant::now();
-                                    notice = Some((format!("「{}」のメモリが {mb} MB になったため読み直しました", s.label()), Instant::now() + Duration::from_secs(8)));
                                     let _ = watch_tx.send(WatchCmd::Reload { sid, by: "mem_swap".into(), usage: json!({ "mb": mb, "limit_mb": settings.freeze_guard.mem_swap_mb }) });
                                 }
                             }
@@ -4881,7 +4941,7 @@ fn main() -> wry::Result<()> {
                                 let cur = env!("CARGO_PKG_VERSION");
                                 let seen = std::fs::read_to_string(&seen_p).unwrap_or_default();
                                 if seen.trim() != cur && !opt.child {
-                                    let _ = std::fs::write(&seen_p, cur);
+                                    let _ = crate::config_store::write_atomic(&seen_p, cur.as_bytes());
                                     if !first_run {
                                         let items = codec::whats_new(cur);
                                         let mut t = format!("ブラゲランチャー を v{cur} に更新しました");
@@ -9446,6 +9506,23 @@ fn main() -> wry::Result<()> {
                                 focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
                             );
                         }
+                    }
+                    sync_display(
+                        &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                        &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                    );
+                }
+                WindowEvent::ScaleFactorChanged { .. } => {
+                    layout_views(
+                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                        view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                    );
+                    refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
+                    if view_mode == ViewMode::MultiView {
+                        push_launcher(
+                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                        );
                     }
                     sync_display(
                         &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,

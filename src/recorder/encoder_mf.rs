@@ -17,7 +17,8 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
     MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_REGISTER_TYPE_INFO,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE, MF_EVENT_FLAG_NO_WAIT,
+    MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_E_TRANSFORM_STREAM_CHANGE,
+    MF_EVENT_FLAG_NO_WAIT,
     MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
     MF_MT_ALL_SAMPLES_INDEPENDENT, MF_MT_AUDIO_AVG_BYTES_PER_SECOND, MF_MT_AUDIO_BITS_PER_SAMPLE,
     MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND, MF_MT_AVG_BITRATE,
@@ -73,13 +74,18 @@ unsafe fn enum_activates(
     out
 }
 
+static MF_STARTUP: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+
 pub unsafe fn ensure_mf_started() -> Result<(), String> {
     let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    MFStartup(MF_VERSION, 0).map_err(|e| format!("MFStartup: {e}"))
+    MF_STARTUP
+        .get_or_init(|| MFStartup(MF_VERSION, 0).map_err(|e| format!("MFStartup: {e}")))
+        .clone()
 }
 
 pub struct MfVideoEncoder {
     mft: IMFTransform,
+    _act: Option<IMFActivate>,
     is_async: bool,
     event_gen: Option<IMFMediaEventGenerator>,
     uses_d3d: bool,
@@ -132,7 +138,10 @@ impl MfVideoEncoder {
                 continue;
             };
             match Self::configure_mft(mft, device, use_hw, is_av1, width, height, fps, video_kbps) {
-                Ok(enc) => return Ok(enc),
+                Ok(mut enc) => {
+                    enc._act = Some(act);
+                    return Ok(enc);
+                }
                 Err(e) => {
                     last_err = e;
                     let _ = act.ShutdownObject();
@@ -161,7 +170,10 @@ impl MfVideoEncoder {
                     .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
                     .map_err(|e| format!("MF_TRANSFORM_ASYNC_UNLOCK: {e}"))?;
                 is_async = true;
-                event_gen = mft.cast::<IMFMediaEventGenerator>().ok();
+                event_gen = Some(
+                    mft.cast::<IMFMediaEventGenerator>()
+                        .map_err(|e| format!("IMFMediaEventGenerator: {e}"))?,
+                );
             }
         }
 
@@ -257,6 +269,7 @@ impl MfVideoEncoder {
 
         Ok(MfVideoEncoder {
             mft,
+            _act: None,
             is_async,
             event_gen,
             uses_d3d,
@@ -354,7 +367,11 @@ impl MfVideoEncoder {
 
     unsafe fn feed_sample(&mut self, sample: IMFSample, out_packets: &mut Vec<EncodedPacket>) -> Result<(), String> {
         if self.is_async {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while self.pending_need_input == 0 {
+                if std::time::Instant::now() >= deadline {
+                    return Err("async MFT METransformNeedInput タイムアウト".into());
+                }
                 self.pump_async_events(out_packets, false)?;
             }
             self.pending_need_input = self.pending_need_input.saturating_sub(1);
@@ -396,14 +413,15 @@ impl MfVideoEncoder {
         non_blocking: bool,
     ) -> Result<bool, String> {
         let Some(gen) = self.event_gen.as_ref().cloned() else {
-            return Ok(false);
+            return Err("async MFT に IMFMediaEventGenerator がありません".into());
         };
         let mut any = false;
         loop {
             let flags = if non_blocking { MF_EVENT_FLAG_NO_WAIT.0 } else { 0 };
             let ev = match gen.GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(flags)) {
                 Ok(e) => e,
-                Err(_) => break,
+                Err(e) if non_blocking && e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                Err(e) => return Err(format!("async MFT GetEvent: {e}")),
             };
             any = true;
             let ty = ev.GetType().unwrap_or(0);
@@ -420,7 +438,13 @@ impl MfVideoEncoder {
     }
 
     unsafe fn drain_sync_output(&mut self, out_packets: &mut Vec<EncodedPacket>) -> Result<(), String> {
-        while self.pull_one_output(out_packets)? {}
+        let mut steps = 0usize;
+        while self.pull_one_output(out_packets)? {
+            steps += 1;
+            if steps > 4096 {
+                return Err("sync MFT ProcessOutput が終了しません".into());
+            }
+        }
         Ok(())
     }
 
@@ -462,13 +486,19 @@ impl MfVideoEncoder {
             }
             Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => Ok(false),
             Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                if let Ok(new_t) = self.mft.GetOutputAvailableType(0, 0) {
-                    let _ = self.mft.SetOutputType(0, &new_t, 0);
-                    if let Ok(cur) = self.mft.GetOutputCurrentType(0) {
-                        self.seq_header_injected = cur.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).is_ok();
-                        self.out_type = cur;
-                    }
-                }
+                let new_t = self
+                    .mft
+                    .GetOutputAvailableType(0, 0)
+                    .map_err(|e| format!("StreamChange GetOutputAvailableType: {e}"))?;
+                self.mft
+                    .SetOutputType(0, &new_t, 0)
+                    .map_err(|e| format!("StreamChange SetOutputType: {e}"))?;
+                let cur = self
+                    .mft
+                    .GetOutputCurrentType(0)
+                    .map_err(|e| format!("StreamChange GetOutputCurrentType: {e}"))?;
+                self.seq_header_injected = cur.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).is_ok();
+                self.out_type = cur;
                 Ok(true)
             }
             Err(e) => Err(format!("ProcessOutput: {e}")),
@@ -563,11 +593,34 @@ fn extract_h264_sps_pps(annex_b: &[u8]) -> Option<Vec<u8>> {
 
 pub struct MfAudioEncoder {
     mft: IMFTransform,
+    _act: Option<IMFActivate>,
     out_type: IMFMediaType,
     pcm_pending: Vec<u8>,
     next_pts_100ns: i64,
     allocates_output: bool,
     out_buf_size: u32,
+}
+
+impl Drop for MfVideoEncoder {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            if let Some(act) = &self._act {
+                let _ = act.ShutdownObject();
+            }
+        }
+    }
+}
+
+impl Drop for MfAudioEncoder {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            if let Some(act) = &self._act {
+                let _ = act.ShutdownObject();
+            }
+        }
+    }
 }
 
 impl MfAudioEncoder {
@@ -585,45 +638,59 @@ impl MfAudioEncoder {
             .ActivateObject()
             .map_err(|e| format!("AAC ActivateObject: {e}"))?;
 
-        let in_type = MFCreateMediaType().map_err(|e| format!("AAC in type: {e}"))?;
-        in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(|e| format!("AAC in major: {e}"))?;
-        in_type.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).map_err(|e| format!("AAC in sub: {e}"))?;
-        in_type.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000).map_err(|e| format!("AAC in sr: {e}"))?;
-        in_type.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).map_err(|e| format!("AAC in ch: {e}"))?;
-        in_type.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(|e| format!("AAC in bits: {e}"))?;
-        in_type.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48_000 * 4).map_err(|e| format!("AAC in bps: {e}"))?;
-        in_type.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).ok();
+        let init_res: Result<Self, String> = (|| {
+            let in_type = MFCreateMediaType().map_err(|e| format!("AAC in type: {e}"))?;
+            in_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(|e| format!("AAC in major: {e}"))?;
+            in_type.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_PCM).map_err(|e| format!("AAC in sub: {e}"))?;
+            in_type.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000).map_err(|e| format!("AAC in sr: {e}"))?;
+            in_type.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).map_err(|e| format!("AAC in ch: {e}"))?;
+            in_type.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(|e| format!("AAC in bits: {e}"))?;
+            in_type.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 48_000 * 4).map_err(|e| format!("AAC in bps: {e}"))?;
+            in_type.SetUINT32(&MF_MT_ALL_SAMPLES_INDEPENDENT, 1).ok();
 
-        let out_type = MFCreateMediaType().map_err(|e| format!("AAC out type: {e}"))?;
-        out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(|e| format!("AAC out major: {e}"))?;
-        out_type.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC).map_err(|e| format!("AAC out sub: {e}"))?;
-        out_type.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000).map_err(|e| format!("AAC out sr: {e}"))?;
-        out_type.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).map_err(|e| format!("AAC out ch: {e}"))?;
-        out_type.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(|e| format!("AAC out bits: {e}"))?;
-        out_type
-            .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (audio_kbps * 1000) / 8)
-            .map_err(|e| format!("AAC out bps: {e}"))?;
+            let out_type = MFCreateMediaType().map_err(|e| format!("AAC out type: {e}"))?;
+            out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).map_err(|e| format!("AAC out major: {e}"))?;
+            out_type.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_AAC).map_err(|e| format!("AAC out sub: {e}"))?;
+            out_type.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, 48_000).map_err(|e| format!("AAC out sr: {e}"))?;
+            out_type.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, 2).map_err(|e| format!("AAC out ch: {e}"))?;
+            out_type.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16).map_err(|e| format!("AAC out bits: {e}"))?;
+            out_type
+                .SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, (audio_kbps * 1000) / 8)
+                .map_err(|e| format!("AAC out bps: {e}"))?;
 
-        mft.SetInputType(0, &in_type, 0).map_err(|e| format!("AAC SetInputType: {e}"))?;
-        mft.SetOutputType(0, &out_type, 0).map_err(|e| format!("AAC SetOutputType: {e}"))?;
-        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
-            .map_err(|e| format!("AAC BEGIN: {e}"))?;
-        mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
-            .map_err(|e| format!("AAC START: {e}"))?;
+            mft.SetInputType(0, &in_type, 0).map_err(|e| format!("AAC SetInputType: {e}"))?;
+            mft.SetOutputType(0, &out_type, 0).map_err(|e| format!("AAC SetOutputType: {e}"))?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .map_err(|e| format!("AAC BEGIN: {e}"))?;
+            mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                .map_err(|e| format!("AAC START: {e}"))?;
 
-        let sinfo = mft.GetOutputStreamInfo(0).unwrap_or_default();
-        let allocates_output = (sinfo.dwFlags & 0x300) == 0;
-        let out_buf_size = sinfo.cbSize.max(16 * 1024);
-        let cur_out = mft.GetOutputCurrentType(0).unwrap_or(out_type);
+            let sinfo = mft.GetOutputStreamInfo(0).unwrap_or_default();
+            let allocates_output = (sinfo.dwFlags & 0x300) == 0;
+            let out_buf_size = sinfo.cbSize.max(16 * 1024);
+            let cur_out = mft.GetOutputCurrentType(0).unwrap_or(out_type);
 
-        Ok(MfAudioEncoder {
-            mft,
-            out_type: cur_out,
-            pcm_pending: Vec::with_capacity(8192),
-            next_pts_100ns: 0,
-            allocates_output,
-            out_buf_size,
-        })
+            Ok(MfAudioEncoder {
+                mft: mft.clone(),
+                _act: None,
+                out_type: cur_out,
+                pcm_pending: Vec::with_capacity(8192),
+                next_pts_100ns: 0,
+                allocates_output,
+                out_buf_size,
+            })
+        })();
+
+        match init_res {
+            Ok(mut enc) => {
+                enc._act = Some(act);
+                Ok(enc)
+            }
+            Err(e) => {
+                let _ = act.ShutdownObject();
+                Err(e)
+            }
+        }
     }
 
     pub fn output_media_type(&self) -> &IMFMediaType {
@@ -670,6 +737,7 @@ impl MfAudioEncoder {
     }
 
     unsafe fn pull_outputs(&mut self, out_packets: &mut Vec<EncodedPacket>) -> Result<(), String> {
+        let mut stream_changes = 0u32;
         loop {
             let alloc_sample = if self.allocates_output {
                 let s = MFCreateSample().map_err(|e| format!("AAC out sample: {e}"))?;
@@ -716,12 +784,21 @@ impl MfAudioEncoder {
                 }
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
                 Err(e) if e.code() == MF_E_TRANSFORM_STREAM_CHANGE => {
-                    if let Ok(nt) = self.mft.GetOutputAvailableType(0, 0) {
-                        let _ = self.mft.SetOutputType(0, &nt, 0);
-                        if let Ok(cur) = self.mft.GetOutputCurrentType(0) {
-                            self.out_type = cur;
-                        }
+                    stream_changes += 1;
+                    if stream_changes > 8 {
+                        return Err("AAC StreamChange が反復しました".into());
                     }
+                    let nt = self
+                        .mft
+                        .GetOutputAvailableType(0, 0)
+                        .map_err(|e| format!("AAC StreamChange GetOutputAvailableType: {e}"))?;
+                    self.mft
+                        .SetOutputType(0, &nt, 0)
+                        .map_err(|e| format!("AAC StreamChange SetOutputType: {e}"))?;
+                    self.out_type = self
+                        .mft
+                        .GetOutputCurrentType(0)
+                        .map_err(|e| format!("AAC StreamChange GetOutputCurrentType: {e}"))?;
                 }
                 Err(e) => return Err(format!("AAC ProcessOutput: {e}")),
             }

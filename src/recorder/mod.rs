@@ -756,7 +756,7 @@ impl ActiveSession {
         let pts_100ns = (self.next_frame_idx as i64) * frame_dur_100ns;
         self.next_frame_idx += 1;
 
-        let mut nv12_cpu: Option<Vec<u8>> = None;
+        let mut nv12_cpu: Vec<u8> = Vec::new();
         match &mut self.backend {
             ActiveBackend::Mf {
                 video,
@@ -767,12 +767,11 @@ impl ActiveSession {
                 replay,
             } => {
                 let mut packets: Vec<EncodedPacket> = Vec::with_capacity(8);
-                if video.uses_d3d_zero_copy() {
+                if video.uses_d3d_zero_copy() && !self.conv.last_frame_is_indirect_cs() {
                     video.encode_d3d(&nv12_tex, pts_100ns, &mut packets)?;
                 } else {
-                    let mut buf = Vec::new();
-                    self.conv.readback_nv12_bytes(&nv12_tex, &mut buf)?;
-                    video.encode_nv12_bytes(&buf, pts_100ns, &mut packets)?;
+                    self.conv.readback_nv12_bytes(&nv12_tex, &mut nv12_cpu)?;
+                    video.encode_nv12_bytes(&nv12_cpu, pts_100ns, &mut packets)?;
                 }
                 if let (Some(ac), Some(aenc)) = (&self.audio_cap, audio.as_mut()) {
                     while let Ok(chunk) = ac.rx.try_recv() {
@@ -1330,6 +1329,15 @@ fn run_worker_loop(
                     }
                     WorkerCmd::SetPaused(p) => {
                         if let Some(s) = session.as_mut() {
+                            if s.paused && !p {
+                                let mut now = 0i64;
+                                let _ = QueryPerformanceCounter(&mut now);
+                                let elapsed_ticks = (now - s.t0_qpc).max(0) as i128;
+                                let frame_ticks = (s.qpc_freq.max(1) as i128) / (s.fps.max(1) as i128);
+                                if frame_ticks > 0 {
+                                    s.next_frame_idx = (elapsed_ticks / frame_ticks) as u64;
+                                }
+                            }
                             s.paused = p;
                         }
                         publish_state(&session);
@@ -1375,6 +1383,16 @@ fn run_worker_loop(
                             continue;
                         }
                     }
+                }
+
+                if s.paused {
+                    let _ = s.step_frame(&frame_tap);
+                    std::thread::sleep(Duration::from_millis(50));
+                    if last_ui_push.elapsed() >= Duration::from_millis(500) {
+                        last_ui_push = Instant::now();
+                        publish_state(&session);
+                    }
+                    continue;
                 }
 
                 // CFR ペーシング（次のフレーム時刻まで高精度待機）

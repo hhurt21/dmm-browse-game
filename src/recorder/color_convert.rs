@@ -406,6 +406,9 @@ impl BgraToNv12Converter {
                     .VideoProcessorBlt(&vp_p.vp, &vp_p.vpovs[idx], 0, &streams);
                 std::mem::ManuallyDrop::drop(&mut streams[0].pInputSurface);
                 if blt_res.is_ok() {
+                    if let Some(cs) = self.cs_path.as_mut() {
+                        cs.last_cs_used = false;
+                    }
                     return Ok(out_tex);
                 }
             }
@@ -430,6 +433,10 @@ impl BgraToNv12Converter {
         let out_tex = self.pool[idx].clone();
         self.convert_via_cs(src_tex, sw, sh, letter, idx)?;
         Ok(out_tex)
+    }
+
+    pub fn last_frame_is_indirect_cs(&self) -> bool {
+        self.cs_path.as_ref().is_some_and(|cs| cs.last_cs_used)
     }
 
     unsafe fn convert_via_cs(

@@ -514,8 +514,8 @@ fn paint(s: &mut Surface) -> Vec<Action> {
         }
     } else if let Some(rt) = s.rt.as_ref() {
         unsafe {
-            let _ = rt.Resize(&D2D_SIZE_U { width: pw, height: ph });
             rt.SetDpi(96.0 * s.scale, 96.0 * s.scale);
+            let _ = rt.Resize(&D2D_SIZE_U { width: pw, height: ph });
         }
     }
     let Some(rt) = s.rt.clone() else { return Vec::new() };
@@ -989,8 +989,18 @@ fn edit_key_is_ours(k: u32, composing: bool) -> bool {
 }
 
 unsafe extern "system" fn edit_keys(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _d: usize) -> LRESULT {
+    const WM_NCDESTROY: u32 = 0x0082;
     const WM_IME_STARTCOMPOSITION: u32 = 0x010D;
     const WM_IME_ENDCOMPOSITION: u32 = 0x010E;
+    if msg == WM_NCDESTROY {
+        IME_COMPOSING.with(|c| {
+            if c.get() == hwnd.0 as isize {
+                c.set(0);
+            }
+        });
+        let _ = windows::Win32::UI::Shell::RemoveWindowSubclass(hwnd, Some(edit_keys), 0x4544);
+        return windows::Win32::UI::Shell::DefSubclassProc(hwnd, msg, wp, lp);
+    }
     match msg {
         WM_IME_STARTCOMPOSITION => IME_COMPOSING.with(|c| c.set(hwnd.0 as isize)),
         WM_IME_ENDCOMPOSITION | WM_KILLFOCUS => IME_COMPOSING.with(|c| {

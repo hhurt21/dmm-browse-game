@@ -154,6 +154,7 @@ const ID_PC_EXT_EXE: u64 = 0x1A19;
 const ID_PC_EXT_TPL: u64 = 0x1A1A;
 const SCROLL_MAIN: u64 = 0x5C01;
 const SCROLL_PRESET: u64 = 0x5C0A;
+const SCROLL_GRP: u64 = 0x5C0B;
 
 pub fn game_key(g: &Value) -> String {
     format!("{}:{}", g["host"].as_str().unwrap_or(""), g["id"].as_str().unwrap_or(""))
@@ -353,6 +354,15 @@ impl Launcher {
         42.0
     }
 
+    fn has_modal(&self) -> bool {
+        self.pc_edit.is_some()
+            || self.pc_group_edit.is_some()
+            || self.pc_ext_modal.is_some()
+            || self.group.is_some()
+            || self.preset_pick.is_some()
+            || self.gal_trim.is_some()
+    }
+
     fn my_games(&mut self, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
         let games = self.games();
         let running = self.running();
@@ -459,7 +469,12 @@ impl Launcher {
             0,
         );
         y += 34.0;
-        let q = ui.edit(ID_MYSEARCH, Rect::new(x, y, (w * 0.45).max(240.0), 30.0), "", "マイゲームを絞り込み（名前・タグ・メモ・ID）");
+        let q = if self.has_modal() {
+            ui.round(Rect::new(x, y, (w * 0.45).max(240.0), 30.0), 6.0, theme::hex(0x232A34));
+            String::new()
+        } else {
+            ui.edit(ID_MYSEARCH, Rect::new(x, y, (w * 0.45).max(240.0), 30.0), "", "マイゲームを絞り込み（名前・タグ・メモ・ID）")
+        };
         let sort = self.data["sort_mode"].as_str().unwrap_or("manual").to_string();
         let sorts = ["manual", "recent", "playtime", "name"];
         let (hit, _) = ui.choice_row(
@@ -862,7 +877,12 @@ impl Launcher {
             }
         }
         let er = hs.next(180.0);
-        let nm = ui.edit(ID_WS_NAME, er, "", "配置の名前（例：周回用）");
+        let nm = if self.has_modal() {
+            ui.round(er, 6.0, theme::hex(0x232A34));
+            String::new()
+        } else {
+            ui.edit(ID_WS_NAME, er, "", "配置の名前（例：周回用）")
+        };
         let bw = ui.btn_w("💾 今の配置を保存", theme::FS);
         if ui.button(hs.next(bw), "💾 今の配置を保存", Btn::Normal) {
             let n = nm.trim();
@@ -1188,7 +1208,7 @@ impl Launcher {
 
     fn pc_games(&mut self, ui: &mut Ui, x: f32, mut y: f32, w: f32, steam_only: bool) -> f32 {
         let pd = self.pc_data.clone();
-        let modal_open = self.pc_edit.is_some() || self.pc_group_edit.is_some() || self.pc_ext_modal.is_some() || self.group.is_some() || self.preset_pick.is_some();
+        let modal_open = self.has_modal();
         let games: Vec<Value> = pd["games"]
             .as_array()
             .cloned()
@@ -1703,12 +1723,14 @@ impl Launcher {
         if let Some(i) = dh {
             ge.delay_idx = i;
         }
-        let mut y = r.y + 88.0;
-        let cw = (r.w - 40.0) / 2.0;
+        let view = Rect::new(r.x + 8.0, r.y + 84.0, r.w - 16.0, (r.bottom() - 54.0 - (r.y + 84.0)).max(60.0));
+        let off = ui.scroll_begin(SCROLL_GRP, view);
+        let mut y = view.y + 4.0 - off;
+        let cw = (view.w - 24.0) / 2.0;
         for (i, g) in games.iter().enumerate() {
             let gid = g["id"].as_str().unwrap_or("").to_string();
             let on = ge.picked.contains(&gid);
-            let cx = r.x + 16.0 + (i % 2) as f32 * (cw + 8.0);
+            let cx = view.x + 8.0 + (i % 2) as f32 * (cw + 8.0);
             let (c, _) = ui.check(cx, y, cw, g["name"].as_str().unwrap_or(""), on, None);
             if c {
                 if on { ge.picked.remove(&gid); } else { ge.picked.insert(gid); }
@@ -1717,6 +1739,8 @@ impl Launcher {
                 y += 30.0;
             }
         }
+        let end_y = if games.len() % 2 == 1 { y + 30.0 } else { y };
+        ui.scroll_end(SCROLL_GRP, view, end_y + 6.0, off);
         let by = r.bottom() - 46.0;
         if ui.button(Rect::new(r.right() - 330.0, by, 200.0, 32.0), "💾 グループ保存", Btn::Primary) && !name.trim().is_empty() && !ge.picked.is_empty() {
             let ids: Vec<String> = ge.picked.iter().cloned().collect();
@@ -1912,12 +1936,14 @@ impl Launcher {
         if let Some(i) = l {
             ge.layout = i;
         }
-        let mut y = r.y + 84.0;
-        let cw = (r.w - 40.0) / 2.0;
+        let view = Rect::new(r.x + 8.0, r.y + 80.0, r.w - 16.0, (r.bottom() - 54.0 - (r.y + 80.0)).max(60.0));
+        let off = ui.scroll_begin(SCROLL_GRP, view);
+        let mut y = view.y + 4.0 - off;
+        let cw = (view.w - 24.0) / 2.0;
         for (i, g) in games.iter().enumerate() {
             let k = game_key(g);
             let on = ge.picked.contains(&k);
-            let cx = r.x + 16.0 + (i % 2) as f32 * (cw + 8.0);
+            let cx = view.x + 8.0 + (i % 2) as f32 * (cw + 8.0);
             let (c, _) = ui.check(cx, y, cw, g["name"].as_str().unwrap_or(""), on, None);
             if c {
                 if on {
@@ -1930,6 +1956,8 @@ impl Launcher {
                 y += 30.0;
             }
         }
+        let end_y = if games.len() % 2 == 1 { y + 30.0 } else { y };
+        ui.scroll_end(SCROLL_GRP, view, end_y + 6.0, off);
         let by = r.bottom() - 46.0;
         if ui.button(Rect::new(r.right() - 330.0, by, 200.0, 32.0), "💾 グループ保存", Btn::Primary) && !name.trim().is_empty() && !ge.picked.is_empty() {
             let keys: Vec<String> = ge.picked.iter().cloned().collect();
@@ -1951,7 +1979,7 @@ impl View for Launcher {
         }
         let full = ui.full();
         // 画面を覆う小窓（設定・プリセットなど）が開いている間は、後ろの画面にクリックを渡さない
-        let modal = self.pc_edit.is_some() || self.pc_group_edit.is_some() || self.pc_ext_modal.is_some() || self.group.is_some() || self.preset_pick.is_some();
+        let modal = self.has_modal();
         let held = modal.then(|| ui.hold_input());
         let bar_h = self.data["bar_h"].as_f64().unwrap_or(30.0) as f32;
         let area = Rect::new(0.0, 0.0, full.w, (full.h - bar_h).max(100.0)).pad(18.0, 12.0);
@@ -1963,10 +1991,7 @@ impl View for Launcher {
             ui.stroke(r, 8.0, theme::hex(0x3ECF8E), 1.0);
             let tag = rel.get("tag").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let url = rel.get("url").cloned().unwrap_or(Value::Null);
-            ui.text(Rect::new(r.x + 12.0, r.y, r.w - 540.0, 40.0), &format!("✨ 新バージョン {tag} が公開されています（今 v{}）", self.data["app_version"].as_str().unwrap_or("")), theme::FS, theme::hex(0xA8F5CF), true, 0);
-            if ui.button(Rect::new(r.right() - 520.0, r.y + 5.0, 182.0, 30.0), "⬇ 今すぐ更新", Btn::Green) {
-                ui.send_t("update_now");
-            }
+            ui.text(Rect::new(r.x + 12.0, r.y, r.w - 344.0, 40.0), &format!("✨ 新バージョン {tag} が公開されています（今 v{}）", self.data["app_version"].as_str().unwrap_or("")), theme::FS, theme::hex(0xA8F5CF), true, 0);
             if ui.button(Rect::new(r.right() - 330.0, r.y + 5.0, 220.0, 30.0), "ダウンロードページを開く", Btn::Primary) {
                 ui.send_kv("open_release_url", "url", json!(url));
             }

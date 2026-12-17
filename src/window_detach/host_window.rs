@@ -25,7 +25,24 @@ pub fn create(elwt: &EventLoopWindowTarget<UserEvent>, spec: &NewWindowSpec) -> 
         .with_inner_size(LogicalSize::new(spec.size.0.clamp(480, 3840) as f64, spec.size.1.clamp(320, 2160) as f64))
         .with_always_on_top(spec.always_on_top);
     if let Some((x, y)) = spec.pos {
-        if crate::winutil::is_pos_on_screen(x, y, spec.size.0 as i32, spec.size.1 as i32) {
+        let mut sx = 0u32;
+        let mut sy = 0u32;
+        unsafe {
+            let mon = windows::Win32::Graphics::Gdi::MonitorFromPoint(
+                windows::Win32::Foundation::POINT { x, y },
+                windows::Win32::Graphics::Gdi::MONITOR_DEFAULTTONEAREST,
+            );
+            let _ = windows::Win32::UI::HiDpi::GetDpiForMonitor(
+                mon,
+                windows::Win32::UI::HiDpi::MDT_EFFECTIVE_DPI,
+                &mut sx,
+                &mut sy,
+            );
+        }
+        let scale = if sx == 0 { 1.0 } else { (sx as f64 / 96.0).max(0.5) };
+        let pw = ((spec.size.0 as f64) * scale).round() as i32;
+        let ph = ((spec.size.1 as f64) * scale).round() as i32;
+        if crate::winutil::is_pos_on_screen(x, y, pw, ph) {
             b = b.with_position(PhysicalPosition::new(x, y));
         }
     }

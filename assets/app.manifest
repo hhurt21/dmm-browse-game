@@ -3,10 +3,10 @@
   <assemblyIdentity
     version="1.0.0.0"
     processorArchitecture="*"
-    name="hhurt21.PlayCockpit"
+    name="hhurt21.BrowserGameLauncher"
     type="win32"
   />
-  <description>PlayCockpit - Native Windows Launcher and Multi-View Cockpit for PC and Browser Games</description>
+  <description>BrowserGame Launcher - Native Windows Launcher and Multi-View Cockpit for PC and Browser Games</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>

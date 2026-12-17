@@ -374,7 +374,7 @@ pub fn mixer(data: Value) {
     let (cx, cy, cw, ch) = client_rect_screen(owner);
     let w = (volume_mixer::W * s) as i32;
     let ph = ((hh * s) as i32).min(ch.max(200));
-    let x = (pt.x - w / 2).clamp(cx, cx + cw - w);
+    let x = (pt.x - w / 2).clamp(cx, (cx + cw - w).max(cx));
     let y = (cy + ch - ph - (40.0 * s) as i32).max(cy);
     place(mx, (x, y, w, ph), owner);
     native_ui::show_active(mx);
@@ -408,7 +408,7 @@ pub fn mixer_at_cursor(data: Value) {
     };
     let w = (volume_mixer::W * s) as i32;
     let ph = ((hh * s) as i32).min((b - t).max(200));
-    let x = (pt.x - w / 2).clamp(l, r - w);
+    let x = (pt.x - w / 2).clamp(l, (r - w).max(l));
     let y = (b - ph - (8.0 * s) as i32).max(t);
     place(mx, (x, y, w, ph), owner);
     native_ui::show_active(mx);

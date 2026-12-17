@@ -39,9 +39,21 @@ pub struct AudioChunk {
     pub pcm_s16le: Vec<u8>,
 }
 
+struct SafeEvent(HANDLE);
+unsafe impl Send for SafeEvent {}
+unsafe impl Sync for SafeEvent {}
+
+impl Drop for SafeEvent {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
 #[implement(IActivateAudioInterfaceCompletionHandler, IAgileObject)]
 struct ActivationHandler {
-    event: HANDLE,
+    event: Arc<SafeEvent>,
 }
 
 impl IAgileObject_Impl for ActivationHandler_Impl {}
@@ -49,7 +61,7 @@ impl IAgileObject_Impl for ActivationHandler_Impl {}
 impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationHandler_Impl {
     fn ActivateCompleted(&self, _op: windows::core::Ref<IActivateAudioInterfaceAsyncOperation>) -> windows::core::Result<()> {
         unsafe {
-            let _ = SetEvent(self.event);
+            let _ = SetEvent(self.event.0);
         }
         Ok(())
     }
@@ -88,9 +100,18 @@ impl AudioCapture {
             );
         });
 
-        let used_system_fallback = init_rx
-            .recv_timeout(Duration::from_secs(3))
-            .map_err(|_| "WASAPI 音声初期化タイムアウト".to_string())??;
+        let used_system_fallback = match init_rx.recv_timeout(Duration::from_secs(3)) {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => {
+                stop.store(true, Ordering::Release);
+                let _ = join.join();
+                return Err(e);
+            }
+            Err(_) => {
+                stop.store(true, Ordering::Release);
+                return Err("WASAPI 音声初期化タイムアウト".to_string());
+            }
+        };
 
         Ok(AudioCapture {
             stop,
@@ -148,21 +169,18 @@ unsafe fn activate_process_loopback(target_pid: u32) -> Result<IAudioClient, Str
         };
     }
 
-    let ev = CreateEventW(None, false, false, None).map_err(|e| format!("CreateEventW: {e}"))?;
-    let handler: IActivateAudioInterfaceCompletionHandler = ActivationHandler { event: ev }.into();
+    let raw_ev = CreateEventW(None, false, false, None).map_err(|e| format!("CreateEventW: {e}"))?;
+    let ev = Arc::new(SafeEvent(raw_ev));
+    let handler: IActivateAudioInterfaceCompletionHandler = ActivationHandler { event: ev.clone() }.into();
     let op = ActivateAudioInterfaceAsync(
         VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
         &IAudioClient::IID,
         Some(&*pv),
         &handler,
     )
-    .map_err(|e| {
-        let _ = CloseHandle(ev);
-        format!("ActivateAudioInterfaceAsync: {e}")
-    })?;
+    .map_err(|e| format!("ActivateAudioInterfaceAsync: {e}"))?;
 
-    let wr = WaitForSingleObject(ev, 2000);
-    let _ = CloseHandle(ev);
+    let wr = WaitForSingleObject(ev.0, 2000);
     if wr != WAIT_OBJECT_0 {
         return Err("ActivateAudioInterfaceAsync wait timeout".into());
     }
@@ -418,10 +436,17 @@ fn run_audio_thread(
                         let out_frames = (pcm_s16le.len() / 4) as u64;
                         let pts_100ns = ((emitted_samples as i128 * 10_000_000) / (SAMPLE_RATE as i128)) as i64;
                         emitted_samples += out_frames;
-                        let _ = tx.send(AudioChunk { pts_100ns, pcm_s16le });
+                        if tx.send(AudioChunk { pts_100ns, pcm_s16le }).is_err() {
+                            let _ = c.cap_client.ReleaseBuffer(num_frames);
+                            stop.store(true, Ordering::Release);
+                            break;
+                        }
                     }
                     let _ = c.cap_client.ReleaseBuffer(num_frames);
                 }
+            }
+            if stop.load(Ordering::Acquire) {
+                break;
             }
             if lost {
                 if let Some(c) = cap.take() {
@@ -439,10 +464,15 @@ fn run_audio_thread(
                 if missing > 0 {
                     let pts_100ns = ((emitted_samples as i128 * 10_000_000) / (SAMPLE_RATE as i128)) as i64;
                     emitted_samples += missing;
-                    let _ = tx.send(AudioChunk {
-                        pts_100ns,
-                        pcm_s16le: vec![0u8; (missing as usize) * 4],
-                    });
+                    if tx
+                        .send(AudioChunk {
+                            pts_100ns,
+                            pcm_s16le: vec![0u8; (missing as usize) * 4],
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
                 }
             }
         }

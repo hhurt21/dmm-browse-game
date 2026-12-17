@@ -219,7 +219,7 @@ pub fn parse(src: &str) -> Result<Effect, String> {
                 let l = lines[i].trim();
                 if let Some(v) = dir_arg(l, "DEFAULT") {
                     def = v;
-                } else if is_dir(l) || l.is_empty() {
+                } else if is_dir(l) || l.is_empty() || l.starts_with("//") {
                 } else {
                     // `float name;` → 既定値で固定（MP_INLINE_PARAMS）
                     let decl = l.trim_end_matches(';').trim();
@@ -262,7 +262,7 @@ pub fn parse(src: &str) -> Result<Effect, String> {
         if p.outs.is_empty() {
             return Err(format!("パス {} に //!OUT がありません", p.index));
         }
-        if !p.ps_style && (p.block.0 == 0 || p.threads.0 == 0) {
+        if !p.ps_style && (p.block.0 == 0 || p.block.1 == 0 || p.threads.0 == 0 || p.threads.1 == 0 || p.threads.2 == 0) {
             return Err(format!("パス {} に //!BLOCK_SIZE か //!NUM_THREADS がありません", p.index));
         }
     }
@@ -354,13 +354,16 @@ pub fn eval(expr: &str, iw: u32, ih: u32, ow: u32, oh: u32) -> Result<u32, Strin
                 "INPUT_HEIGHT" => Ok(self.v[1]),
                 "OUTPUT_WIDTH" => Ok(self.v[2]),
                 "OUTPUT_HEIGHT" => Ok(self.v[3]),
-                n => n.parse::<u32>().map(|x| x as f64).map_err(|_| format!("式が読めません：{n}")),
+                n => n.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("式が読めません：{n}")),
             }
         }
     }
     let t = tokens(expr);
     let mut p = P { t: &t, i: 0, v: [iw as f64, ih as f64, ow as f64, oh as f64] };
     let v = p.expr()?;
+    if !v.is_finite() {
+        return Err(format!("式の値が不正です：{expr}"));
+    }
     Ok(v.round().max(1.0) as u32)
 }
 
@@ -1033,5 +1036,15 @@ void Pass2(uint2 blockStart, uint3 threadId) {
             let src16 = pass_source_ex(&e, i, true);
             compile_cs(&src16, &dir).unwrap_or_else(|err| panic!("pass {i} fp16: {err}\n{src16}"));
         }
+    }
+
+    #[test]
+    fn float_eval_zero_block_height_and_param_comments() {
+        assert_eq!(eval("INPUT_WIDTH * 0.5", 1280, 720, 1920, 1080).unwrap(), 640);
+        let bad_block = "//!MAGPIE EFFECT\n//!VERSION 4\n//!PASS 1\n//!IN INPUT\n//!OUT OUTPUT\n//!BLOCK_SIZE 16, 0\n//!NUM_THREADS 64, 1, 1\nvoid Pass1(uint2 pos) {}\n";
+        assert!(parse(bad_block).is_err());
+        let param_comment = "//!MAGPIE EFFECT\n//!VERSION 4\n//!PARAMETER\n// 強さ\n//!DEFAULT 0.5\nfloat strength;\n//!PASS 1\n//!IN INPUT\n//!OUT OUTPUT\n//!BLOCK_SIZE 16\n//!NUM_THREADS 64, 1, 1\nvoid Pass1(uint2 pos) {}\n";
+        let fx = parse(param_comment).unwrap();
+        assert!(fx.common.contains("static const float strength = 0.5;"));
     }
 }
