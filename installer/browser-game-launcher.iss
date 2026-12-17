@@ -56,8 +56,8 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
-japanese.DeleteDataPrompt=設定・ゲームの一覧・ログ・スクリーンショットなどのデータ%n%n%1%n%nも消しますか？%n%n「いいえ」を選ぶと残ります（もう一度入れたときにそのまま使えます）。GameDeck・aigis-player と共有しているログイン情報は消しません。
-english.DeleteDataPrompt=Also delete your settings, game list, logs and screenshots in%n%n%1%n%n?%n%nChoose "No" to keep them for a later reinstall. The sign-in data shared with GameDeck and aigis-player is never deleted.
+japanese.DeleteDataPrompt=設定・ゲームの一覧・ログ・スクリーンショットなどのデータ%n%n%1%n%nも消しますか？%n%n「いいえ」を選ぶと残ります（もう一度入れたときにそのまま使えます）。他の対応ランチャーと共有しているログイン情報は消しません。
+english.DeleteDataPrompt=Also delete your settings, game list, logs and screenshots in%n%n%1%n%n?%n%nChoose "No" to keep them for a later reinstall. The sign-in data shared with other compatible launchers is never deleted.
 japanese.LaunchApp=ブラゲランチャーを起動する
 english.LaunchApp=Launch BrowserGame Launcher
 

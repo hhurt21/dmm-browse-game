@@ -1,9 +1,8 @@
 #[allow(unused_imports)]
 use crate::ssort::SSort;
 use std::collections::VecDeque;
-use std::fs::{self, File};
-use std::io::{BufWriter, Write};
-use std::os::windows::io::FromRawHandle;
+use std::fs;
+use std::io::{BufWriter, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -12,21 +11,30 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use windows::core::HSTRING;
-use windows::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-use windows::Win32::Storage::FileSystem::PIPE_ACCESS_OUTBOUND;
+use windows::core::{HSTRING, HRESULT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+};
+use windows::Win32::Storage::FileSystem::{WriteFile, FILE_FLAG_OVERLAPPED, PIPE_ACCESS_OUTBOUND};
+use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_TYPE_BYTE, PIPE_WAIT};
+use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects, INFINITE};
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 static PIPE_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn spawn_audio_pipe_writer(pipe_name: &str, rx: Receiver<Vec<u8>>) -> JoinHandle<()> {
-    let name = pipe_name.to_string();
-    std::thread::spawn(move || unsafe {
-        let wname = HSTRING::from(&name);
+struct SendHandle(HANDLE);
+unsafe impl Send for SendHandle {}
+unsafe impl Sync for SendHandle {}
+
+fn prepare_audio_pipe_writer(
+    pipe_name: &str,
+) -> Result<(Sender<Vec<u8>>, SendHandle, JoinHandle<()>), String> {
+    unsafe {
+        let wname = HSTRING::from(pipe_name);
         let h = CreateNamedPipeW(
             &wname,
-            PIPE_ACCESS_OUTBOUND,
+            PIPE_ACCESS_OUTBOUND | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT,
             1,
             65536,
@@ -35,29 +43,126 @@ fn spawn_audio_pipe_writer(pipe_name: &str, rx: Receiver<Vec<u8>>) -> JoinHandle
             None,
         );
         if h == INVALID_HANDLE_VALUE || h.is_invalid() {
-            return;
+            return Err("CreateNamedPipeW failed".into());
         }
-        let _ = ConnectNamedPipe(h, None);
-        let mut file = File::from_raw_handle(h.0 as _);
-        while let Ok(chunk) = rx.recv() {
-            if chunk.is_empty() {
-                break;
+        let ov_ev = CreateEventW(None, true, false, None).map_err(|e| {
+            let _ = CloseHandle(h);
+            format!("CreateEventW ov: {e}")
+        })?;
+        let stop_ev = CreateEventW(None, true, false, None).map_err(|e| {
+            let _ = CloseHandle(ov_ev);
+            let _ = CloseHandle(h);
+            format!("CreateEventW stop: {e}")
+        })?;
+        let (tx, rx): (Sender<Vec<u8>>, Receiver<Vec<u8>>) = mpsc::channel();
+        let sh_pipe = SendHandle(h);
+        let sh_ov = SendHandle(ov_ev);
+        let sh_stop = SendHandle(stop_ev);
+        let th = std::thread::spawn(move || {
+            let (sh_pipe, sh_ov, sh_stop) = (sh_pipe, sh_ov, sh_stop);
+            let pipe = sh_pipe.0;
+            let ov_h = sh_ov.0;
+            let stop_h = sh_stop.0;
+            let mut ov = OVERLAPPED {
+                hEvent: ov_h,
+                ..Default::default()
+            };
+            let connected = match ConnectNamedPipe(pipe, Some(&mut ov)) {
+                Ok(()) => true,
+                Err(e) if e.code() == HRESULT::from_win32(ERROR_PIPE_CONNECTED.0) => true,
+                Err(e) if e.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
+                    let handles = [ov_h, stop_h];
+                    let wr = WaitForMultipleObjects(&handles, false, INFINITE);
+                    if wr == WAIT_OBJECT_0 {
+                        let mut dummy = 0u32;
+                        GetOverlappedResult(pipe, &ov, &mut dummy, false).is_ok()
+                    } else {
+                        let _ = CancelIoEx(pipe, Some(&ov));
+                        let mut dummy = 0u32;
+                        let _ = GetOverlappedResult(pipe, &ov, &mut dummy, true);
+                        false
+                    }
+                }
+                Err(_) => false,
+            };
+            if connected {
+                'outer: while let Ok(chunk) = rx.recv() {
+                    if chunk.is_empty() {
+                        break;
+                    }
+                    let mut off = 0usize;
+                    while off < chunk.len() {
+                        let mut wov = OVERLAPPED {
+                            hEvent: ov_h,
+                            ..Default::default()
+                        };
+                        let mut written = 0u32;
+                        match WriteFile(pipe, Some(&chunk[off..]), None, Some(&mut wov)) {
+                            Ok(()) => {
+                                if GetOverlappedResult(pipe, &wov, &mut written, true).is_err() || written == 0 {
+                                    break 'outer;
+                                }
+                                off += written as usize;
+                            }
+                            Err(e) if e.code() == HRESULT::from_win32(ERROR_IO_PENDING.0) => {
+                                let handles = [ov_h, stop_h];
+                                if WaitForMultipleObjects(&handles, false, INFINITE) != WAIT_OBJECT_0 {
+                                    let _ = CancelIoEx(pipe, Some(&wov));
+                                    let mut dummy = 0u32;
+                                    let _ = GetOverlappedResult(pipe, &wov, &mut dummy, true);
+                                    break 'outer;
+                                }
+                                if GetOverlappedResult(pipe, &wov, &mut written, false).is_err() || written == 0 {
+                                    break 'outer;
+                                }
+                                off += written as usize;
+                            }
+                            Err(_) => break 'outer,
+                        }
+                    }
+                }
             }
-            if file.write_all(&chunk).is_err() {
-                break;
-            }
+            let _ = CloseHandle(ov_h);
+            let _ = CloseHandle(pipe);
+        });
+        Ok((tx, SendHandle(stop_ev), th))
+    }
+}
+
+fn shutdown_audio_pipe(
+    tx: &mut Option<Sender<Vec<u8>>>,
+    stop_ev: &mut Option<SendHandle>,
+    th: &mut Option<JoinHandle<()>>,
+) {
+    if let Some(t) = tx.take() {
+        let _ = t.send(Vec::new());
+        drop(t);
+    }
+    if let Some(ev) = stop_ev.take() {
+        unsafe {
+            let _ = SetEvent(ev.0);
         }
-        let _ = file.flush();
-    })
+        if let Some(j) = th.take() {
+            let _ = j.join();
+        }
+        unsafe {
+            let _ = CloseHandle(ev.0);
+        }
+    } else if let Some(j) = th.take() {
+        let _ = j.join();
+    }
 }
 
 pub struct FfmpegRecorder {
     child: Child,
     video_stdin: Option<BufWriter<ChildStdin>>,
     audio_tx: Option<Sender<Vec<u8>>>,
+    audio_stop_ev: Option<SendHandle>,
     audio_thread: Option<JoinHandle<()>>,
+    stderr_thread: Option<JoinHandle<String>>,
     part_path: PathBuf,
     final_path: PathBuf,
+    finished: bool,
 }
 
 impl FfmpegRecorder {
@@ -82,12 +187,13 @@ impl FfmpegRecorder {
         let seq = PIPE_SEQ.fetch_add(1, Ordering::Relaxed);
         let pipe_name = format!(r"\\.\pipe\dfp_rec_aud_{}_{}", std::process::id(), seq);
 
-        let (audio_tx, audio_thread) = if with_audio {
-            let (tx, rx) = mpsc::channel();
-            let th = spawn_audio_pipe_writer(&pipe_name, rx);
-            (Some(tx), Some(th))
+        let (mut audio_tx, mut audio_stop_ev, mut audio_thread) = if with_audio {
+            match prepare_audio_pipe_writer(&pipe_name) {
+                Ok((tx, ev, th)) => (Some(tx), Some(ev), Some(th)),
+                Err(e) => return Err(format!("ffmpeg audio pipe: {e}")),
+            }
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let mut cmd = Command::new(ffmpeg_exe);
@@ -167,20 +273,38 @@ impl FfmpegRecorder {
         ]);
         cmd.arg(&part_path);
 
-        let mut child = cmd.spawn().map_err(|e| format!("ffmpeg 起動失敗: {e}"))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "ffmpeg stdin を取得できませんでした".to_string())?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                shutdown_audio_pipe(&mut audio_tx, &mut audio_stop_ev, &mut audio_thread);
+                return Err(format!("ffmpeg 起動失敗: {e}"));
+            }
+        };
+        let stderr_thread = child.stderr.take().map(|mut se| {
+            std::thread::spawn(move || {
+                let mut buf = String::new();
+                let _ = se.read_to_string(&mut buf);
+                buf
+            })
+        });
+        let Some(stdin) = child.stdin.take() else {
+            shutdown_audio_pipe(&mut audio_tx, &mut audio_stop_ev, &mut audio_thread);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("ffmpeg stdin を取得できませんでした".to_string());
+        };
         let video_stdin = Some(BufWriter::with_capacity(1024 * 1024, stdin));
 
         Ok(FfmpegRecorder {
             child,
             video_stdin,
             audio_tx,
+            audio_stop_ev,
             audio_thread,
+            stderr_thread,
             part_path,
             final_path,
+            finished: false,
         })
     }
 
@@ -202,13 +326,7 @@ impl FfmpegRecorder {
             let _ = w.flush();
             drop(w);
         }
-        if let Some(tx) = self.audio_tx.take() {
-            let _ = tx.send(Vec::new());
-            drop(tx);
-        }
-        if let Some(th) = self.audio_thread.take() {
-            let _ = th.join();
-        }
+        shutdown_audio_pipe(&mut self.audio_tx, &mut self.audio_stop_ev, &mut self.audio_thread);
 
         let deadline = Instant::now() + Duration::from_secs(12);
         let status = loop {
@@ -224,12 +342,13 @@ impl FfmpegRecorder {
             }
         }?;
 
+        let err_msg = self
+            .stderr_thread
+            .take()
+            .and_then(|th| th.join().ok())
+            .unwrap_or_default();
+
         if !status.success() {
-            let mut err_msg = String::new();
-            if let Some(mut se) = self.child.stderr.take() {
-                use std::io::Read;
-                let _ = se.read_to_string(&mut err_msg);
-            }
             let _ = fs::remove_file(&self.part_path);
             return Err(format!("ffmpeg 終了コード {}: {}", status.code().map(|c| c.to_string()).unwrap_or_else(|| "?".into()), err_msg.trim()));
         }
@@ -237,8 +356,26 @@ impl FfmpegRecorder {
         let _ = fs::remove_file(&self.final_path);
         fs::rename(&self.part_path, &self.final_path).map_err(|e| format!("ファイルリネーム失敗: {e}"))?;
         let sz = fs::metadata(&self.final_path).map(|m| m.len()).unwrap_or(0);
-        let _ = CloseHandle;
-        Ok((self.final_path, sz))
+        self.finished = true;
+        Ok((self.final_path.clone(), sz))
+    }
+}
+
+impl Drop for FfmpegRecorder {
+    fn drop(&mut self) {
+        if let Some(mut w) = self.video_stdin.take() {
+            let _ = w.flush();
+            drop(w);
+        }
+        shutdown_audio_pipe(&mut self.audio_tx, &mut self.audio_stop_ev, &mut self.audio_thread);
+        if !self.finished {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = fs::remove_file(&self.part_path);
+        }
+        if let Some(th) = self.stderr_thread.take() {
+            let _ = th.join();
+        }
     }
 }
 
@@ -249,6 +386,7 @@ pub struct FfmpegReplaySegments {
     child: Child,
     video_stdin: Option<BufWriter<ChildStdin>>,
     audio_tx: Option<Sender<Vec<u8>>>,
+    audio_stop_ev: Option<SendHandle>,
     audio_thread: Option<JoinHandle<()>>,
     max_keep_secs: u32,
     max_bytes: u64,
@@ -275,12 +413,16 @@ impl FfmpegReplaySegments {
         fs::create_dir_all(&temp_dir).map_err(|e| format!("replay temp dir: {e}"))?;
 
         let pipe_name = format!(r"\\.\pipe\dfp_rep_aud_{}_{}", std::process::id(), seq);
-        let (audio_tx, audio_thread) = if with_audio {
-            let (tx, rx) = mpsc::channel();
-            let th = spawn_audio_pipe_writer(&pipe_name, rx);
-            (Some(tx), Some(th))
+        let (mut audio_tx, mut audio_stop_ev, mut audio_thread) = if with_audio {
+            match prepare_audio_pipe_writer(&pipe_name) {
+                Ok((tx, ev, th)) => (Some(tx), Some(ev), Some(th)),
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&temp_dir);
+                    return Err(format!("ffmpeg replay audio pipe: {e}"));
+                }
+            }
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         let mut cmd = Command::new(ffmpeg_exe);
@@ -322,14 +464,28 @@ impl FfmpegReplaySegments {
         ]);
         cmd.arg(seg_pattern);
 
-        let mut child = cmd.spawn().map_err(|e| format!("ffmpeg replay spawn: {e}"))?;
-        let stdin = child.stdin.take().ok_or("ffmpeg replay stdin")?;
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(e) => {
+                shutdown_audio_pipe(&mut audio_tx, &mut audio_stop_ev, &mut audio_thread);
+                let _ = fs::remove_dir_all(&temp_dir);
+                return Err(format!("ffmpeg replay spawn: {e}"));
+            }
+        };
+        let Some(stdin) = child.stdin.take() else {
+            shutdown_audio_pipe(&mut audio_tx, &mut audio_stop_ev, &mut audio_thread);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err("ffmpeg replay stdin".into());
+        };
         Ok(FfmpegReplaySegments {
             ffmpeg_exe: ffmpeg_exe.to_path_buf(),
             temp_dir,
             child,
             video_stdin: Some(BufWriter::with_capacity(1024 * 1024, stdin)),
             audio_tx,
+            audio_stop_ev,
             audio_thread,
             max_keep_secs: max_keep_secs.clamp(10, 300),
             max_bytes: (max_memory_mb.clamp(64, 1024) as u64) * 1024 * 1024,
@@ -410,7 +566,11 @@ impl FfmpegReplaySegments {
         let want = ((target_secs.clamp(5, 300) as usize) / 2).max(1);
         let start = segs.len().saturating_sub(want);
         let mut copied = Vec::new();
-        let copy_dir = self.temp_dir.join(format!("snap_{}", PIPE_SEQ.fetch_add(1, Ordering::Relaxed)));
+        let copy_dir = std::env::temp_dir().join(format!(
+            "dfp_rec_snap_{}_{}",
+            std::process::id(),
+            PIPE_SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
         let _ = fs::create_dir_all(&copy_dir);
         for (idx, (src, _)) in segs[start..].iter().enumerate() {
             let dst = copy_dir.join(format!("s_{idx:04}.mkv"));
@@ -489,13 +649,7 @@ impl Drop for FfmpegReplaySegments {
             let _ = w.flush();
             drop(w);
         }
-        if let Some(tx) = self.audio_tx.take() {
-            let _ = tx.send(Vec::new());
-            drop(tx);
-        }
-        if let Some(th) = self.audio_thread.take() {
-            let _ = th.join();
-        }
+        shutdown_audio_pipe(&mut self.audio_tx, &mut self.audio_stop_ev, &mut self.audio_thread);
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = fs::remove_dir_all(&self.temp_dir);

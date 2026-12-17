@@ -261,13 +261,20 @@ fn save_cookies_to_path(path: &Path, cookies: &[SavedCookie]) -> bool {
             return false;
         }
     }
-    let tmp = path.with_extension(format!("dpapi.tmp.{}", std::process::id()));
+    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = path.with_extension(format!("dpapi.tmp.{}.{seq}", std::process::id()));
     if std::fs::write(&tmp, &cipher).is_err() {
         return false;
     }
     if std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::copy(&tmp, path);
+        let copied = std::fs::copy(&tmp, path).is_ok();
         let _ = std::fs::remove_file(&tmp);
+        if !copied {
+            return false;
+        }
     }
     true
 }
@@ -282,14 +289,26 @@ fn extract_cookie(cookie: &ICoreWebView2Cookie) -> Option<SavedCookie> {
         let mut val_ptr = PWSTR::null();
         let mut dom_ptr = PWSTR::null();
         let mut path_ptr = PWSTR::null();
-        cookie.Name(&mut name_ptr).ok()?;
-        cookie.Value(&mut val_ptr).ok()?;
-        cookie.Domain(&mut dom_ptr).ok()?;
-        cookie.Path(&mut path_ptr).ok()?;
+        let name_ok = cookie.Name(&mut name_ptr).is_ok();
         let name = take_pwstr(name_ptr);
+        if !name_ok {
+            return None;
+        }
+        let val_ok = cookie.Value(&mut val_ptr).is_ok();
         let value = take_pwstr(val_ptr);
+        if !val_ok {
+            return None;
+        }
+        let dom_ok = cookie.Domain(&mut dom_ptr).is_ok();
         let domain = take_pwstr(dom_ptr);
+        if !dom_ok {
+            return None;
+        }
+        let path_ok = cookie.Path(&mut path_ptr).is_ok();
         let path = take_pwstr(path_ptr);
+        if !path_ok {
+            return None;
+        }
         if name.is_empty() || domain.is_empty() {
             return None;
         }

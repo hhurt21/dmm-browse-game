@@ -85,7 +85,7 @@
 - ブラウザゲームが固まったら `F5`（再読込）、画質を元に戻すには `F6` を押してください。
 
 ### アンインストール・完全削除
-インストーラーで入れた場合は、Windows の「設定 → アプリ」からアンインストールできます。そのとき、下の 2. のデータフォルダも消すかを聞かれます（既定は残す。GameDeck・aigis-player と共有しているログイン情報 `%LOCALAPPDATA%\DmmSharedAuth` は消しません）。
+インストーラーで入れた場合は、Windows の「設定 → アプリ」からアンインストールできます。そのとき、下の 2. のデータフォルダも消すかを聞かれます（既定は残す。他の対応アプリと共有しているログイン情報 `%LOCALAPPDATA%\DmmSharedAuth` は消しません）。
 exe を置いて使っていた場合（旧版・ポータブル運用）は、以下を削除してください：
 1. 配置した `browser-game-launcher*.exe` 本体（旧版の `play-cockpit*.exe` も）（ポータブル運用時は同じフォルダの `data\` ごと削除）
 2. 通常運用時のデータ保存フォルダ：`%LOCALAPPDATA%\BrowserGameLauncher`（旧版を使っていた場合は `%LOCALAPPDATA%\PlayCockpit` も）

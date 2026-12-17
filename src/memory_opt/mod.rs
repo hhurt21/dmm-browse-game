@@ -129,12 +129,19 @@ impl Planner {
                     t.gen += 1;
                     let eco_pids = if want_soft { Vec::new() } else { std::mem::take(&mut t.eco_pids) };
                     out.push(Action::SoftEco { sid: v.sid, on: want_soft, gen: t.gen, eco_pids });
+                } else if !want_soft && !t.eco_pids.is_empty() {
+                    t.gen += 1;
+                    out.push(Action::SoftEco { sid: v.sid, on: false, gen: t.gen, eco_pids: std::mem::take(&mut t.eco_pids) });
                 }
                 continue;
             }
             if t.soft_eco {
-                // 非表示へ移ったらソフト EcoQoS の印だけ外す（PID は Stage 1 で使い回す）
+                // 非表示へ移ったらソフト EcoQoS の印だけ外す（Stage 1 に入らなければ後で戻す）
                 t.soft_eco = false;
+                if v.allow_suspend && !t.eco_pids.is_empty() {
+                    t.gen += 1;
+                    out.push(Action::SoftEco { sid: v.sid, on: false, gen: t.gen, eco_pids: std::mem::take(&mut t.eco_pids) });
+                }
             }
             let since = *t.hidden_since.get_or_insert(now);
             let hidden_for = now.duration_since(since);
@@ -159,6 +166,11 @@ impl Planner {
         let t = self.tracks.get_mut(&sid)?;
         if t.stage == Stage::Active {
             t.hidden_since = None;
+            t.soft_eco = false;
+            if !t.eco_pids.is_empty() {
+                t.gen += 1;
+                return Some(Action::SoftEco { sid, on: false, gen: t.gen, eco_pids: std::mem::take(&mut t.eco_pids) });
+            }
             return None;
         }
         t.restore(sid)

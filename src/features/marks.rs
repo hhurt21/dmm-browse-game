@@ -16,7 +16,9 @@ const KEEP_N: usize = 500;
 
 pub fn load(dir: &Path) {
     let p = dir.join("marks.json");
-    let v: Vec<i64> = std::fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    let v: Vec<i64> = crate::config::read_json(&p)
+        .and_then(|val| serde_json::from_value(val).ok())
+        .unwrap_or_default();
     if let Ok(mut g) = MARKS.lock() {
         *g = v;
     }

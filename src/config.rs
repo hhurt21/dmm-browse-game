@@ -516,22 +516,20 @@ pub fn merge_catalog(base: &mut Vec<Value>, extra: &Value) -> usize {
 /// 検索に出すカタログ：内蔵＋（あれば）catalog.json
 pub fn catalog_json(dir: &Path) -> Value {
     let mut base = preset_catalog_json().as_array().cloned().unwrap_or_default();
-    if let Some(v) = fs::read_to_string(dir.join("catalog.json")).ok().and_then(|t| serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')).ok()) {
+    if let Some(v) = read_json(&dir.join("catalog.json")) {
         merge_catalog(&mut base, &v);
     }
     Value::Array(base)
 }
 
 pub fn lookup_catalog_name(dir: &Path, id: &str, host: &str) -> Option<String> {
-    if let Ok(t) = fs::read_to_string(dir.join("catalog.json")) {
-        if let Ok(v) = serde_json::from_str::<Value>(t.trim_start_matches('\u{feff}')) {
-            if let Some(arr) = v["games"].as_array() {
-                for raw in arr {
-                    if let Some(e) = sanitize_catalog_entry(raw) {
-                        if e["id"].as_str() == Some(id) && e["host"].as_str() == Some(host) {
-                            if let Some(nm) = e["name"].as_str().filter(|s| !is_placeholder_title(s)) {
-                                return Some(nm.to_string());
-                            }
+    if let Some(v) = read_json(&dir.join("catalog.json")) {
+        if let Some(arr) = v["games"].as_array() {
+            for raw in arr {
+                if let Some(e) = sanitize_catalog_entry(raw) {
+                    if e["id"].as_str() == Some(id) && e["host"].as_str() == Some(host) {
+                        if let Some(nm) = e["name"].as_str().filter(|s| !is_placeholder_title(s)) {
+                            return Some(nm.to_string());
                         }
                     }
                 }
@@ -550,9 +548,7 @@ pub fn lookup_catalog_name(dir: &Path, id: &str, host: &str) -> Option<String> {
 /// 読み込んだ JSON を catalog.json に足して保存する。足した数（0 ならエラー）
 pub fn import_catalog(dir: &Path, text: &str) -> Result<usize, String> {
     let v: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| "JSON として読めませんでした".to_string())?;
-    let mut cur: Vec<Value> = fs::read_to_string(dir.join("catalog.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+    let mut cur: Vec<Value> = read_json(&dir.join("catalog.json"))
         .and_then(|v| v["games"].as_array().cloned())
         .unwrap_or_default();
     let n = merge_catalog(&mut cur, &v);
@@ -560,7 +556,7 @@ pub fn import_catalog(dir: &Path, text: &str) -> Result<usize, String> {
         return Err("使えるゲームが入っていませんでした（id・name・host が必要です）".into());
     }
     let out = serde_json::to_string_pretty(&json!({ "play_cockpit_catalog": 1, "games": cur })).unwrap_or_default();
-    fs::write(dir.join("catalog.json"), out).map_err(|e| e.to_string())?;
+    crate::config_store::write_atomic(&dir.join("catalog.json"), out.as_bytes()).map_err(|e| e.to_string())?;
     Ok(n)
 }
 

@@ -123,13 +123,10 @@ impl Workspace {
 }
 
 pub fn load(dir: &Path) -> Vec<Workspace> {
-    let Ok(text) = std::fs::read_to_string(dir.join("workspaces.json")) else {
+    let Some(v) = crate::config::read_json(&dir.join("workspaces.json")) else {
         return Vec::new();
     };
-    serde_json::from_str::<Value>(&text)
-        .ok()
-        .and_then(|v| v.as_array().map(|a| a.iter().filter_map(Workspace::from_json).take(20).collect()))
-        .unwrap_or_default()
+    v.as_array().map(|a| a.iter().filter_map(Workspace::from_json).take(20).collect()).unwrap_or_default()
 }
 
 pub fn save(dir: &Path, list: &[Workspace]) {
@@ -152,13 +149,12 @@ const LAST_SESSION_FILE: &str = "last_session.json";
 
 pub fn save_last_session(dir: &Path, ws: &Workspace) {
     if let Ok(text) = serde_json::to_string_pretty(&ws.to_value()) {
-        let _ = std::fs::write(dir.join(LAST_SESSION_FILE), text.as_bytes());
+        let _ = crate::config_store::write_atomic(&dir.join(LAST_SESSION_FILE), text.as_bytes());
     }
 }
 
 pub fn load_last_session(dir: &Path) -> Option<Workspace> {
-    let text = std::fs::read_to_string(dir.join(LAST_SESSION_FILE)).ok()?;
-    let v: Value = serde_json::from_str(&text).ok()?;
+    let v = crate::config::read_json(&dir.join(LAST_SESSION_FILE))?;
     Workspace::from_json(&v)
 }
 

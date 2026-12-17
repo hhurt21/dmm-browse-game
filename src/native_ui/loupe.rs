@@ -38,13 +38,17 @@ pub fn place(cur: (i32, i32), work: (i32, i32, i32, i32)) -> (i32, i32) {
 }
 
 pub fn show() {
-    ON.store(true, Ordering::Relaxed);
+    ON.store(true, Ordering::Release);
     if RUNNING.swap(true, Ordering::AcqRel) {
         return;
     }
-    std::thread::spawn(|| {
+    std::thread::spawn(|| loop {
         unsafe { run() };
         RUNNING.store(false, Ordering::Release);
+        if ON.load(Ordering::Acquire) && !RUNNING.swap(true, Ordering::AcqRel) {
+            continue;
+        }
+        break;
     });
 }
 

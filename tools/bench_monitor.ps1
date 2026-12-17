@@ -11,7 +11,7 @@
 
 .EXAMPLE
   # アプリを起動してから（PID はタスク マネージャーの「詳細」で見る）
-  pwsh -File tools\bench_monitor.ps1 -AppPid 12345 -UserDataDir "$env:LOCALAPPDATA\DmmGameDeck\WebView2"
+  pwsh -File tools\bench_monitor.ps1 -AppPid 12345 -UserDataDir "$env:LOCALAPPDATA\BrowserGameLauncher\WebView2"
 
 .EXAMPLE
   # 10 分だけ 10 秒ごと（動作確認用）

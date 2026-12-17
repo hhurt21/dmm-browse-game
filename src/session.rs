@@ -405,6 +405,9 @@ impl Drop for Session {
         if let Some(c) = &self.core {
             remove_hooks(c);
         }
+        unsafe {
+            let _ = self.webview.controller().Close();
+        }
     }
 }
 

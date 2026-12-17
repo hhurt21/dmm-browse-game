@@ -26,6 +26,7 @@ pub struct SidePanel {
     /// v1.6.0（⑧）表示中のゲーム用として足す
     bind: bool,
     memo_seeded: String,
+    memo_synced_text: String,
 }
 
 const ED_T_LABEL: u64 = 0x5D01;
@@ -451,9 +452,10 @@ impl SidePanel {
         let saved_text = entry.as_ref().and_then(|m| m["text"].as_str()).unwrap_or("").to_string();
         let overlay_on = entry.as_ref().and_then(|m| m["overlay"].as_bool()).unwrap_or(false);
         let txt = ui.edit(ED_MEMO, Rect::new(x, y, w, 28.0), &saved_text, "「／」で改行（例: - [ ] 遠征回収／- [ ] 結晶任務）");
-        if self.memo_seeded != cur_key {
+        if self.memo_seeded != cur_key || self.memo_synced_text != saved_text {
             ui.set_edit(ED_MEMO, &saved_text);
             self.memo_seeded = cur_key.clone();
+            self.memo_synced_text = saved_text.clone();
         }
         y += 34.0;
         let (bi, bh) = ui.button_row(x, y, w, &[("💾 メモを保存", Btn::Primary), ("＋ チェック行 ([ ])", Btn::Normal)], 26.0);

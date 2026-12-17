@@ -35,6 +35,7 @@ pub struct Settings {
     tm_act: usize,
     tm_focus: bool,
     edits_seeded: bool,
+    synced_vals: std::collections::HashMap<u64, String>,
     capturing_hk: Option<String>,
     /// 改善案：検索から飛ぶ先の見出し・もう 1 回描き直す
     jump: Option<String>,
@@ -43,7 +44,20 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { data: Value::Null, tab: 0, qual_scope: 0, purge_msg: String::new(), tm_game: 0, tm_act: 0, tm_focus: false, edits_seeded: false, capturing_hk: None, jump: None, again: false }
+        Settings {
+            data: Value::Null,
+            tab: 0,
+            qual_scope: 0,
+            purge_msg: String::new(),
+            tm_game: 0,
+            tm_act: 0,
+            tm_focus: false,
+            edits_seeded: false,
+            synced_vals: std::collections::HashMap::new(),
+            capturing_hk: None,
+            jump: None,
+            again: false,
+        }
     }
 }
 
@@ -57,6 +71,7 @@ impl Settings {
     pub fn reset_scope(&mut self) {
         self.qual_scope = 0;
         self.edits_seeded = false;
+        self.synced_vals.clear();
         self.capturing_hk = None;
     }
 }
@@ -546,7 +561,6 @@ impl Settings {
             if let Some(i) = c.buttons(ui, &[("自動検出", Btn::Normal), ("960×640", Btn::Normal), ("1136×640", Btn::Normal), ("1200×720", Btn::Normal), ("1280×720", Btn::Normal), ("1600×900", Btn::Normal)]) {
                 let (w, h, ox) = pres[i];
                 ui.send(json!({ "t": "game_metrics", "width": w, "height": h, "offset_x": ox, "offset_y": 0 }));
-                self.edits_seeded = false;
             }
             let mut hs = HStack::new(Rect::new(c.x, c.y, c.w, 28.0), 28.0, 6.0);
             let mut vals = [0i64; 4];
@@ -555,8 +569,9 @@ impl Settings {
                 ui.text(hs.next(lw), label, theme::FS, theme::TEXT, false, 0);
                 let init = n(&s[*key], 0).to_string();
                 let t = ui.edit(*id, hs.next(70.0), &init, "0");
-                if !self.edits_seeded {
+                if !self.edits_seeded || self.synced_vals.get(id).map(String::as_str) != Some(init.as_str()) {
                     ui.set_edit(*id, &init);
+                    self.synced_vals.insert(*id, init);
                 }
                 vals[i] = t.trim().parse().unwrap_or(0);
             }
@@ -899,7 +914,7 @@ impl Settings {
         if c.chk(ui, "AV1 エンコーダー未検出／初期化失敗時は H.264 へ安全に自動切替する", on, None) {
             ui.send_kv("recording_cfg", "fallback_to_h264", json!(!on));
         }
-        if let Some(v) = text_row(ui, c, E_FFMPEG, "外部 ffmpeg.exe：", rc["ffmpeg_path"].as_str().unwrap_or(""), "空欄で自動検出", &mut self.edits_seeded.clone()) {
+        if let Some(v) = text_row(ui, c, E_FFMPEG, "外部 ffmpeg.exe：", rc["ffmpeg_path"].as_str().unwrap_or(""), "空欄で自動検出", &mut self.synced_vals) {
             ui.send_kv("recording_cfg", "ffmpeg_path", json!(v));
         }
         if c.buttons(ui, &[("ffmpeg.exe を選ぶ…", Btn::Normal)]).is_some() {
@@ -922,7 +937,7 @@ impl Settings {
                 ui.send_kv("recording_cfg", k, json!(!on));
             }
         }
-        if let Some(v) = text_row(ui, c, E_RECDIR, "保存先：", rc["output_dir"].as_str().unwrap_or(""), s["recording_dir"].as_str().unwrap_or(""), &mut self.edits_seeded.clone()) {
+        if let Some(v) = text_row(ui, c, E_RECDIR, "保存先：", rc["output_dir"].as_str().unwrap_or(""), s["recording_dir"].as_str().unwrap_or(""), &mut self.synced_vals) {
             ui.send_kv("recording_cfg", "output_dir", json!(v));
         }
         match c.buttons(ui, &[("保存先を変更…", Btn::Normal), ("録画を開く", Btn::Normal), ("リプレイを開く", Btn::Normal)]) {
@@ -1079,7 +1094,7 @@ impl Settings {
             ui.send_kv("display", "discord_rpc", json!(!on));
         }
         c.note(ui, &format!("状態：{}", s["discord_status"].as_str().filter(|x| !x.is_empty()).unwrap_or(if on { "接続待機中" } else { "オフ" })));
-        if let Some(v) = text_row(ui, c, E_DISCORD, "Discord App ID：", s["discord_app_id"].as_str().unwrap_or(""), "Developer Portal の数値ID", &mut false) {
+        if let Some(v) = text_row(ui, c, E_DISCORD, "Discord App ID：", s["discord_app_id"].as_str().unwrap_or(""), "Developer Portal の数値ID", &mut self.synced_vals) {
             ui.send_kv("display", "discord_app_id", json!(v));
         }
         c.h3(ui, "起動方法・録画(GIF)・トレイ・スクショ＆ホットキー設定");
@@ -1201,7 +1216,7 @@ impl Settings {
         let det = s["detach"].clone();
         let ar = b(&s["auto_restore_last_session"]);
         if c.chk(ui, "起動時に前回のゲーム・配置・音量を自動で再開する（ワンクリック再開もランチャーに表示）", ar, None) {
-            ui.send_kv("display", "auto_restore_last_session", json!(!ar));
+            ui.send_kv("perf", "auto_restore_last_session", json!(!ar));
         }
         c.h3(ui, "Multi-View の分離ウィンドウ（タブ）");
         c.note(
@@ -1284,7 +1299,7 @@ impl Settings {
         if c.chk(ui, "タグに「毎日」か「日課」を付けたゲームを、決めた時刻までに開いていなければ知らせる（1 日 1 回）", on, Some(tag_now())) {
             ui.send_kv("v08_set", "daily_check", json!(!on));
         }
-        if let Some(v) = text_row(ui, c, E_DAILY_CHK, "知らせる時刻（例 21:00）：", v8["daily_check_time"].as_str().unwrap_or("21:00"), "21:00", &mut false) {
+        if let Some(v) = text_row(ui, c, E_DAILY_CHK, "知らせる時刻（例 21:00）：", v8["daily_check_time"].as_str().unwrap_or("21:00"), "21:00", &mut self.synced_vals) {
             if parse_hhmm(&v).is_some() {
                 ui.send_kv("v08_set", "daily_check_time", json!(v.trim()));
             }
@@ -1298,7 +1313,7 @@ impl Settings {
         if c.chk(ui, "放置中だけ、決めた時刻（または RAM 上限超え）にゲームを順に読み直してメモリを戻す", on, Some(tag_now())) {
             ui.send_nested("v08_set", "cold_reload_schedule", "enabled", json!(!on));
         }
-        if let Some(v) = text_row(ui, c, E_COLD_TIME, "時刻（例 04:00）：", cold["time_hhmm"].as_str().unwrap_or("04:00"), "04:00", &mut false) {
+        if let Some(v) = text_row(ui, c, E_COLD_TIME, "時刻（例 04:00）：", cold["time_hhmm"].as_str().unwrap_or("04:00"), "04:00", &mut self.synced_vals) {
             if parse_hhmm(&v).is_some() {
                 ui.send_nested("v08_set", "cold_reload_schedule", "time_hhmm", json!(v));
             }
@@ -1393,7 +1408,7 @@ impl Settings {
             }
             c.gap(30.0);
         }
-        if let Some(v) = text_row(ui, c, E_WEBHOOK, "Discord Webhook（任意）：", v8["alert_webhook_url"].as_str().unwrap_or(""), "https://discord.com/api/webhooks/...", &mut false) {
+        if let Some(v) = text_row(ui, c, E_WEBHOOK, "Discord Webhook（任意）：", v8["alert_webhook_url"].as_str().unwrap_or(""), "https://discord.com/api/webhooks/...", &mut self.synced_vals) {
             ui.send_kv("v08_set", "alert_webhook_url", json!(v));
         }
         let on = b_def(&v8["alert_save_replay"], true);
@@ -1473,7 +1488,7 @@ impl Settings {
             Some(2) => ui.send_t("pad_import"),
             _ => {}
         }
-        c.note(ui, "書き出したファイルは別の PC や別のアプリ（GameDeck／ブラゲランチャー／アイギス専用）でも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。");
+        c.note(ui, "書き出したファイルは別の PC や同じ形式対応のアプリでも読み込めます。読み込むと、ファイルに入っているゲームの割り当てだけ置き換わります。");
         // #2 ホットキー完全カスタマイズ
         c.h3(ui, "ホットキー設定（変更・衝突検知・無効化）");
         if let Some(target_id) = self.capturing_hk.clone() {
@@ -1528,10 +1543,14 @@ fn num_row(ui: &mut Ui, c: &mut Col, id: u64, label: &str, cur: i64) -> Option<i
 }
 
 /// 「見出し [文字] [保存]」。保存を押したら値
-fn text_row(ui: &mut Ui, c: &mut Col, id: u64, label: &str, cur: &str, ph: &str, _seed: &mut bool) -> Option<String> {
+fn text_row(ui: &mut Ui, c: &mut Col, id: u64, label: &str, cur: &str, ph: &str, synced: &mut std::collections::HashMap<u64, String>) -> Option<String> {
     let lw = (ui.measure(label, theme::FS, false) + 8.0).min(c.w * 0.4);
     ui.text(Rect::new(c.x, c.y, lw, 28.0), label, theme::FS, theme::TEXT, false, 0);
     let t = ui.edit(id, Rect::new(c.x + lw, c.y, c.w - lw - 72.0, 28.0), cur, ph);
+    if synced.get(&id).map(String::as_str) != Some(cur) {
+        ui.set_edit(id, cur);
+        synced.insert(id, cur.to_string());
+    }
     let hit = ui.button(Rect::new(c.x + c.w - 64.0, c.y, 64.0, 28.0), "保存", Btn::Normal);
     c.gap(34.0);
     if hit {
