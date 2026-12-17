@@ -8,9 +8,20 @@ use windows::Storage::Streams::DataWriter;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 
 const CF_UNICODETEXT: u32 = 13;
+
+/// WinRT（MTA）をプロセスが終わるまで生かしておく。
+/// これが無いと、ある呼び出しの RoUninitialize で MTA が最後の利用者を失って片付けられ、
+/// キャッシュ済みの OcrEngine ファクトリが解放済みの DLL を指したまま残り、次の OCR が 0xC0000005 で落ちる。
+fn keep_mta_alive() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let _ = CoIncrementMTAUsage();
+    });
+}
 
 /// RGB（幅×高さ×3）から文字を読む。小さい範囲は 2 倍に拡大してから読む（細かい数字の読み落とし対策）
 pub fn recognize_rgb(w: u32, h: u32, rgb: &[u8]) -> Result<String, String> {
@@ -22,6 +33,7 @@ pub fn recognize_rgb(w: u32, h: u32, rgb: &[u8]) -> Result<String, String> {
     for p in src.as_chunks::<3>().0 {
         bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
     }
+    keep_mta_alive();
     unsafe {
         let inited = RoInitialize(RO_INIT_MULTITHREADED).is_ok();
         let r = (|| -> windows::core::Result<String> {
@@ -103,6 +115,7 @@ pub fn languages_cached() -> &'static [String] {
 
 /// 使える OCR 言語（設定画面の表示用）
 pub fn available_languages() -> Vec<String> {
+    keep_mta_alive();
     unsafe {
         let inited = RoInitialize(RO_INIT_MULTITHREADED).is_ok();
         let r = (|| -> windows::core::Result<Vec<String>> {

@@ -4,3 +4,7 @@ target-slim/
 target-dbg/
 target-size/
 live_check/
+
+# Rust
+**/*.rs.bk
+*.pdb
