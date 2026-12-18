@@ -104,7 +104,7 @@ fn parse_json(bytes: &[u8]) -> Option<Value> {
     if body.iter().all(|b| b.is_ascii_whitespace()) {
         return None;
     }
-    serde_json::from_slice::<Value>(body).ok()
+    std::str::from_utf8(body).ok().and_then(|s| serde_json::from_str::<Value>(s).ok())
 }
 
 /// 設定ファイル・タイマー等の破損を防ぐためのアトミック保存（#28：書き出しを待ってから入れ替え、`.json` は 3 世代の控えを残す）
@@ -934,7 +934,7 @@ pub fn load_games(dir: &Path) -> Vec<GameEntry> {
 }
 
 pub fn save_games(dir: &Path, games: &[GameEntry]) {
-    let arr: Vec<Value> = games.iter().map(GameEntry::to_json).collect();
+    let arr = Value::Array(games.iter().map(GameEntry::to_json).collect());
     if let Ok(text) = serde_json::to_string_pretty(&arr) {
         crate::bg_worker::write(dir.join("games.json"), text.into_bytes());
     }
@@ -985,7 +985,7 @@ pub fn load_groups(dir: &Path) -> Vec<GameGroup> {
 }
 
 pub fn save_groups(dir: &Path, groups: &[GameGroup]) {
-    let arr: Vec<Value> = groups.iter().map(GameGroup::to_json).collect();
+    let arr = Value::Array(groups.iter().map(GameGroup::to_json).collect());
     if let Ok(text) = serde_json::to_string_pretty(&arr) {
         crate::bg_worker::write(dir.join("groups.json"), text.into_bytes());
     }

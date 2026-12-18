@@ -230,7 +230,8 @@ fn probe_region(core: &ICoreWebView2, sid: usize, rule: usize, rect: [f32; 4], p
         let Some(gr) = serde_json::from_str::<Value>(&json)
             .ok()
             .and_then(|v| v["result"]["value"].as_str().map(str::to_string))
-            .and_then(|s| serde_json::from_str::<Vec<f64>>(&s).ok())
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect::<Vec<f64>>()))
             .filter(|a| a.len() == 4 && a[2] > 8.0 && a[3] > 8.0)
         else {
             return Ok(());

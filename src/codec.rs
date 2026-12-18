@@ -77,7 +77,7 @@ pub const ASSET_I18N_EN: usize = 8;
 
 /// その版の変更点（無ければ空）
 pub fn whats_new(ver: &str) -> Vec<String> {
-    asset_str(ASSET_WHATS_NEW)
+    asset_slice(ASSET_WHATS_NEW)
         .lines()
         .filter_map(|l| l.split_once('\t'))
         .filter(|(v, _)| v.trim() == ver)
@@ -88,7 +88,8 @@ pub fn whats_new(ver: &str) -> Vec<String> {
 
 const ASSETS_PACK_LZMS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/assets_pack.lzms"));
 
-pub fn asset_str(idx: usize) -> String {
+/// 展開済みアセットパックからゼロコピーで `&'static str` を返す
+pub fn asset_slice(idx: usize) -> &'static str {
     static PACK: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
     let blob = PACK.get_or_init(|| lzms_decompress(ASSETS_PACK_LZMS));
     let mut pos = 0usize;
@@ -96,16 +97,23 @@ pub fn asset_str(idx: usize) -> String {
     while pos + 4 <= blob.len() {
         let len = u32::from_le_bytes([blob[pos], blob[pos + 1], blob[pos + 2], blob[pos + 3]]) as usize;
         pos += 4;
-        if pos + len > blob.len() {
+        let Some(end) = pos.checked_add(len) else {
+            break;
+        };
+        if end > blob.len() {
             break;
         }
         if cur == idx {
-            return String::from_utf8(blob[pos..pos + len].to_vec()).unwrap_or_default();
+            return core::str::from_utf8(&blob[pos..end]).unwrap_or("");
         }
-        pos += len;
+        pos = end;
         cur += 1;
     }
-    String::new()
+    ""
+}
+
+pub fn asset_str(idx: usize) -> String {
+    asset_slice(idx).to_owned()
 }
 
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
@@ -194,7 +202,8 @@ pub fn decode_png_rgb(png_bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 
 /// Windows 標準 WIC で 24-bit RGB を PNG バイト列へエンコードする
 pub fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Option<Vec<u8>> {
-    if w == 0 || h == 0 || rgb.len() < (w as usize) * (h as usize) * 3 {
+    let req = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+    if w == 0 || h == 0 || rgb.len() < req {
         return None;
     }
     let factory = wic_factory()?;
@@ -242,12 +251,18 @@ pub fn encode_png_rgb(w: u32, h: u32, rgb: &[u8]) -> Option<Vec<u8>> {
 
 /// 24-bit RGB フレームをアスペクト比維持のまま max_w 以下へバイリニア縮小する
 pub fn downscale_rgb_bilinear(w: u32, h: u32, rgb: &[u8], max_w: u32) -> (u32, u32, Vec<u8>) {
-    if w == 0 || h == 0 || w <= max_w || max_w == 0 || rgb.len() < (w as usize) * (h as usize) * 3 {
+    let Some(req) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(3)) else {
+        return (w, h, rgb.to_vec());
+    };
+    if w == 0 || h == 0 || w <= max_w || max_w == 0 || rgb.len() < req {
         return (w, h, rgb.to_vec());
     }
     let nw = max_w.max(2);
     let nh = (((h as u64) * (nw as u64)) / (w as u64)).max(2) as u32;
-    let mut out = Vec::with_capacity((nw as usize) * (nh as usize) * 3);
+    let Some(out_cap) = (nw as usize).checked_mul(nh as usize).and_then(|n| n.checked_mul(3)) else {
+        return (w, h, rgb.to_vec());
+    };
+    let mut out = Vec::with_capacity(out_cap);
     let sx = (w as f32) / (nw as f32);
     let sy = (h as f32) / (nh as f32);
     for ny in 0..nh {
@@ -289,17 +304,25 @@ fn rgb_to_gif_idx(r: u8, g: u8, b: u8) -> u8 {
     ri * 36 + gi * 6 + bi
 }
 
-fn lzw_compress_gif(indices: &[u8]) -> Vec<u8> {
+const LZW_HT_SIZE: usize = 8192;
+
+fn lzw_compress_gif_into(
+    indices: &[u8],
+    ht_keys: &mut [u32],
+    ht_vals: &mut [u16],
+    block: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) {
     const CLEAR: u16 = 256;
     const EOI: u16 = 257;
     const MAX_CODE: u16 = 4096;
 
-    let mut sub_out = Vec::with_capacity(indices.len() / 2 + 32);
-    sub_out.push(8u8); // LZW minimum code size
+    out.push(8u8); // LZW minimum code size
+    ht_keys.fill(u32::MAX);
+    block.clear();
 
     let mut bits: u32 = 0;
     let mut bit_cnt: u8 = 0;
-    let mut block = Vec::with_capacity(255);
     let flush_block = |blk: &mut Vec<u8>, dst: &mut Vec<u8>| {
         if !blk.is_empty() {
             dst.push(blk.len() as u8);
@@ -315,15 +338,11 @@ fn lzw_compress_gif(indices: &[u8]) -> Vec<u8> {
             bits >>= 8;
             bit_cnt -= 8;
             if block.len() == 255 {
-                flush_block(&mut block, &mut sub_out);
+                flush_block(block, out);
             }
         }
     };
 
-    // オープンアドレス法ハッシュ表でゼロアロケーション高速 LZW エンコード
-    const HT_SIZE: usize = 8192;
-    let mut ht_keys = vec![u32::MAX; HT_SIZE];
-    let mut ht_vals = vec![0u16; HT_SIZE];
     let mut next_code = EOI + 1;
     let mut code_width = 9u8;
 
@@ -332,14 +351,14 @@ fn lzw_compress_gif(indices: &[u8]) -> Vec<u8> {
         let mut prefix = indices[0] as u16;
         for &px in &indices[1..] {
             let k = ((prefix as u32) << 8) | (px as u32);
-            let mut slot = ((k.wrapping_mul(2654435761)) >> 19) as usize & (HT_SIZE - 1);
+            let mut slot = ((k.wrapping_mul(2654435761)) >> 19) as usize & (LZW_HT_SIZE - 1);
             let mut found = None;
             while ht_keys[slot] != u32::MAX {
                 if ht_keys[slot] == k {
                     found = Some(ht_vals[slot]);
                     break;
                 }
-                slot = (slot + 1) & (HT_SIZE - 1);
+                slot = (slot + 1) & (LZW_HT_SIZE - 1);
             }
             if let Some(c) = found {
                 prefix = c;
@@ -367,12 +386,11 @@ fn lzw_compress_gif(indices: &[u8]) -> Vec<u8> {
     if bit_cnt > 0 {
         block.push((bits & 0xFF) as u8);
         if block.len() == 255 {
-            flush_block(&mut block, &mut sub_out);
+            flush_block(block, out);
         }
     }
-    flush_block(&mut block, &mut sub_out);
-    sub_out.push(0u8); // block terminator
-    sub_out
+    flush_block(block, out);
+    out.push(0u8); // block terminator
 }
 
 /// 純 Rust・外部依存なしの軽量アニメーション GIF89a エンコーダ（24-bit RGB フレーム列 → GIF バイト列）
@@ -418,6 +436,9 @@ pub fn encode_gif_rgb(w: u32, h: u32, frames: &[Vec<u8>], delay_cs: u16) -> Opti
     ]);
 
     let mut idx_buf = vec![0u8; px_count];
+    let mut ht_keys = vec![u32::MAX; LZW_HT_SIZE];
+    let mut ht_vals = vec![0u16; LZW_HT_SIZE];
+    let mut block = Vec::with_capacity(255);
     for frame in frames {
         out.extend_from_slice(&[0x21, 0xF9, 0x04, 0x04]);
         out.extend_from_slice(&delay_cs.to_le_bytes());
@@ -432,7 +453,7 @@ pub fn encode_gif_rgb(w: u32, h: u32, frames: &[Vec<u8>], delay_cs: u16) -> Opti
         for (dst, px) in idx_buf.iter_mut().zip(frame[..frame_bytes].as_chunks::<3>().0) {
             *dst = rgb_to_gif_idx(px[0], px[1], px[2]);
         }
-        out.extend_from_slice(&lzw_compress_gif(&idx_buf));
+        lzw_compress_gif_into(&idx_buf, &mut ht_keys, &mut ht_vals, &mut block, &mut out);
     }
     out.push(0x3B);
     Some(out)

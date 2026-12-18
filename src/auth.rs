@@ -186,7 +186,11 @@ pub fn dpapi_protect(plain: &[u8]) -> Option<Vec<u8>> {
             &mut out_blob,
         )
         .ok()?;
-        if out_blob.pbData.is_null() || out_blob.cbData == 0 {
+        if out_blob.pbData.is_null() {
+            return None;
+        }
+        if out_blob.cbData == 0 {
+            let _ = LocalFree(Some(HLOCAL(out_blob.pbData as *mut core::ffi::c_void)));
             return None;
         }
         let res = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec();
@@ -219,7 +223,11 @@ pub fn dpapi_unprotect(cipher: &[u8]) -> Option<Vec<u8>> {
             &mut out_blob,
         )
         .ok()?;
-        if out_blob.pbData.is_null() || out_blob.cbData == 0 {
+        if out_blob.pbData.is_null() {
+            return None;
+        }
+        if out_blob.cbData == 0 {
+            let _ = LocalFree(Some(HLOCAL(out_blob.pbData as *mut core::ffi::c_void)));
             return None;
         }
         let res = std::slice::from_raw_parts(out_blob.pbData, out_blob.cbData as usize).to_vec();
@@ -235,7 +243,7 @@ fn load_cookies_from_path(path: &Path) -> Vec<SavedCookie> {
     let Some(plain) = dpapi_unprotect(&cipher) else {
         return Vec::new();
     };
-    let Ok(val) = serde_json::from_slice::<Value>(&plain) else {
+    let Some(val) = std::str::from_utf8(&plain).ok().and_then(|s| serde_json::from_str::<Value>(s).ok()) else {
         return Vec::new();
     };
     let Some(arr) = val["cookies"].as_array() else {
@@ -244,7 +252,9 @@ fn load_cookies_from_path(path: &Path) -> Vec<SavedCookie> {
     arr.iter().filter_map(SavedCookie::from_json).collect()
 }
 
-fn save_cookies_to_path(path: &Path, cookies: &[SavedCookie]) -> bool {
+static AUTH_STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn save_cookies_to_path_unlocked(path: &Path, cookies: &[SavedCookie]) -> bool {
     let payload = json!({
         "ver": 1,
         "saved_at": now_unix_secs().round() as i64,
@@ -262,8 +272,6 @@ fn save_cookies_to_path(path: &Path, cookies: &[SavedCookie]) -> bool {
         }
     }
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    static SAVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = SAVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp = path.with_extension(format!("dpapi.tmp.{}.{seq}", std::process::id()));
     if std::fs::write(&tmp, &cipher).is_err() {
@@ -414,10 +422,11 @@ pub fn save_dmm_cookies_async_at(core: &ICoreWebView2, path: PathBuf) {
             return Ok(());
         }
         std::thread::spawn(move || {
+            let _guard = AUTH_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let existing = load_cookies_from_path(&path);
             let merged = merge_cookies(existing, incoming, now_unix_secs());
             if !merged.is_empty() {
-                let _ = save_cookies_to_path(&path, &merged);
+                let _ = save_cookies_to_path_unlocked(&path, &merged);
             }
         });
         Ok(())
@@ -434,7 +443,10 @@ pub fn save_dmm_cookies_async(core: &ICoreWebView2) {
 
 /// 指定ストアのログイン情報を削除し、現在の WebView2 の DMM / FANZA Cookie も消去する。
 pub fn clear_saved_auth_at(core: Option<&ICoreWebView2>, path: &Path) {
-    let _ = std::fs::remove_file(path);
+    {
+        let _guard = AUTH_STORE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _ = std::fs::remove_file(path);
+    }
     let Some(core) = core else {
         return;
     };

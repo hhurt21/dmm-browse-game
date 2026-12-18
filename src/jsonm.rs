@@ -5,13 +5,138 @@
 use serde_json::{Map, Value};
 
 #[inline(never)]
-pub fn ins<K: Into<String>>(m: &mut Map<String, Value>, k: K, v: Value) {
-    m.insert(k.into(), v);
+pub fn ins_str(m: &mut Map<String, Value>, k: &str, v: Value) {
+    m.insert(k.to_owned(), v);
 }
 
 #[inline(never)]
-pub fn val<T: serde::Serialize + ?Sized>(v: &T) -> Value {
-    serde_json::to_value(v).unwrap_or(Value::Null)
+pub fn val_str(s: &str) -> Value {
+    Value::String(s.to_owned())
+}
+
+#[inline(never)]
+pub fn val_i64(n: i64) -> Value {
+    Value::Number(n.into())
+}
+
+#[inline(never)]
+pub fn val_u64(n: u64) -> Value {
+    Value::Number(n.into())
+}
+
+#[inline(never)]
+pub fn val_f64(n: f64) -> Value {
+    serde_json::Number::from_f64(n).map(Value::Number).unwrap_or(Value::Null)
+}
+
+/// serde_json::to_value（汎用 Serializer の単相化肥大）を使わずに Value へ変換する
+pub trait ToJsonVal {
+    fn to_json_val(&self) -> Value;
+}
+
+impl ToJsonVal for Value {
+    fn to_json_val(&self) -> Value { self.clone() }
+}
+impl ToJsonVal for Map<String, Value> {
+    fn to_json_val(&self) -> Value { Value::Object(self.clone()) }
+}
+impl ToJsonVal for bool {
+    fn to_json_val(&self) -> Value { Value::Bool(*self) }
+}
+impl ToJsonVal for str {
+    fn to_json_val(&self) -> Value { val_str(self) }
+}
+impl ToJsonVal for String {
+    fn to_json_val(&self) -> Value { val_str(self) }
+}
+impl ToJsonVal for std::borrow::Cow<'_, str> {
+    fn to_json_val(&self) -> Value { val_str(self) }
+}
+impl ToJsonVal for i8 {
+    fn to_json_val(&self) -> Value { val_i64(*self as i64) }
+}
+impl ToJsonVal for i16 {
+    fn to_json_val(&self) -> Value { val_i64(*self as i64) }
+}
+impl ToJsonVal for i32 {
+    fn to_json_val(&self) -> Value { val_i64(*self as i64) }
+}
+impl ToJsonVal for i64 {
+    fn to_json_val(&self) -> Value { val_i64(*self) }
+}
+impl ToJsonVal for isize {
+    fn to_json_val(&self) -> Value { val_i64(*self as i64) }
+}
+impl ToJsonVal for u8 {
+    fn to_json_val(&self) -> Value { val_u64(*self as u64) }
+}
+impl ToJsonVal for u16 {
+    fn to_json_val(&self) -> Value { val_u64(*self as u64) }
+}
+impl ToJsonVal for u32 {
+    fn to_json_val(&self) -> Value { val_u64(*self as u64) }
+}
+impl ToJsonVal for u64 {
+    fn to_json_val(&self) -> Value { val_u64(*self) }
+}
+impl ToJsonVal for usize {
+    fn to_json_val(&self) -> Value { val_u64(*self as u64) }
+}
+impl ToJsonVal for f32 {
+    fn to_json_val(&self) -> Value { val_f64(*self as f64) }
+}
+impl ToJsonVal for f64 {
+    fn to_json_val(&self) -> Value { val_f64(*self) }
+}
+impl ToJsonVal for std::path::Path {
+    fn to_json_val(&self) -> Value { val_str(&self.to_string_lossy()) }
+}
+impl ToJsonVal for std::path::PathBuf {
+    fn to_json_val(&self) -> Value { val_str(&self.to_string_lossy()) }
+}
+impl<T: ToJsonVal + ?Sized> ToJsonVal for &T {
+    fn to_json_val(&self) -> Value { (**self).to_json_val() }
+}
+impl<T: ToJsonVal> ToJsonVal for Option<T> {
+    fn to_json_val(&self) -> Value {
+        match self {
+            Some(v) => v.to_json_val(),
+            None => Value::Null,
+        }
+    }
+}
+impl<T: ToJsonVal> ToJsonVal for [T] {
+    fn to_json_val(&self) -> Value {
+        Value::Array(self.iter().map(ToJsonVal::to_json_val).collect())
+    }
+}
+impl<T: ToJsonVal, const N: usize> ToJsonVal for [T; N] {
+    fn to_json_val(&self) -> Value {
+        self.as_slice().to_json_val()
+    }
+}
+impl<T: ToJsonVal> ToJsonVal for Vec<T> {
+    fn to_json_val(&self) -> Value {
+        self.as_slice().to_json_val()
+    }
+}
+impl<T: ToJsonVal> ToJsonVal for std::collections::BTreeMap<String, T> {
+    fn to_json_val(&self) -> Value {
+        let mut m = Map::new();
+        for (k, v) in self {
+            ins_str(&mut m, k, v.to_json_val());
+        }
+        Value::Object(m)
+    }
+}
+impl<T: ToJsonVal> ToJsonVal for std::collections::HashMap<String, T> {
+    fn to_json_val(&self) -> Value {
+        let mut m = Map::new();
+        for (k, v) in self {
+            ins_str(&mut m, k, v.to_json_val());
+        }
+        Value::Object(m)
+    }
 }
 
 macro_rules! json {
@@ -98,7 +223,7 @@ macro_rules! jx {
 
     // Insert the current entry followed by trailing comma.
     (@object $object:ident [$($key:tt)+] ($value:expr) , $($rest:tt)*) => {
-        crate::jsonm::ins(&mut $object, ($($key)+), $value);
+        crate::jsonm::ins_str(&mut $object, ::std::convert::AsRef::<str>::as_ref(&($($key)+)), $value);
         jx!(@object $object () ($($rest)*) ($($rest)*));
     };
 
@@ -109,7 +234,7 @@ macro_rules! jx {
 
     // Insert the last entry without trailing comma.
     (@object $object:ident [$($key:tt)+] ($value:expr)) => {
-        crate::jsonm::ins(&mut $object, ($($key)+), $value);
+        crate::jsonm::ins_str(&mut $object, ::std::convert::AsRef::<str>::as_ref(&($($key)+)), $value);
     };
 
     // Next value is `null`.
@@ -229,7 +354,7 @@ macro_rules! jx {
     // Any Serialize type: numbers, strings, struct literals, variables etc.
     // Must be below every other rule.
     ($other:expr) => {
-        crate::jsonm::val(&$other)
+        crate::jsonm::ToJsonVal::to_json_val(&$other)
     };
 }
 

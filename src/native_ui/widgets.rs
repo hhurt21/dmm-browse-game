@@ -55,8 +55,29 @@ fn rf(r: Rect) -> D2D_RECT_F {
     D2D_RECT_F { left: r.x, top: r.y, right: r.x + r.w, bottom: r.y + r.h }
 }
 
-pub fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().collect()
+fn with_wide<R>(s: &str, f: impl FnOnce(&[u16]) -> R) -> R {
+    thread_local! {
+        static BUF: std::cell::RefCell<Vec<u16>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    BUF.with(|cell| {
+        if let Ok(mut b) = cell.try_borrow_mut() {
+            b.clear();
+            b.extend(s.encode_utf16());
+            f(&b)
+        } else {
+            let v: Vec<u16> = s.encode_utf16().collect();
+            f(&v)
+        }
+    })
+}
+
+fn fnv1a_str(seed: u64, s: &str) -> u64 {
+    let mut h = seed ^ (s.len() as u64);
+    for &b in s.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
 }
 
 impl<'a> Ui<'a> {
@@ -150,17 +171,16 @@ impl<'a> Ui<'a> {
         let s = &*crate::i18n::tr(s);
         let Some(f) = self.g.format(size, bold, align.min(2)) else { return };
         let Some(b) = self.brush(c) else { return };
-        let w = wide(s);
-        unsafe {
+        with_wide(s, |w| unsafe {
             self.rt.DrawText(
-                &w,
+                w,
                 &f,
                 &rf(r),
                 &b,
                 D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
                 DWRITE_MEASURING_MODE_NATURAL,
             )
-        };
+        });
     }
 
     /// 折り返す文。使った高さを返す
@@ -169,10 +189,9 @@ impl<'a> Ui<'a> {
         let h = self.measure_wrap(s, size, bold, w);
         if !s.is_empty() {
             if let (Some(f), Some(b)) = (self.g.format(size, bold, 3), self.brush(c)) {
-                let ws = wide(s);
-                unsafe {
-                    self.rt.DrawText(&ws, &f, &rf(Rect::new(x, y, w, h + 2.0)), &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL)
-                };
+                with_wide(s, |ws| unsafe {
+                    self.rt.DrawText(ws, &f, &rf(Rect::new(x, y, w, h + 2.0)), &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL)
+                });
             }
         }
         h
@@ -180,15 +199,27 @@ impl<'a> Ui<'a> {
 
     pub fn measure(&self, s: &str, size: f32, bold: bool) -> f32 {
         let s = &*crate::i18n::tr(s);
+        let key = (fnv1a_str(0xcbf29ce484222325, s), (size * 10.0) as u32, bold);
+        if let Some(&v) = self.g.measure_cache.borrow().get(&key) {
+            return v;
+        }
         let Some(f) = self.g.format(size, bold, 3) else { return s.chars().count() as f32 * size };
-        let ws = wide(s);
-        unsafe {
-            if let Ok(l) = self.g.dw.CreateTextLayout(&ws, &f, 4096.0, 200.0) {
+        let measured = with_wide(s, |ws| unsafe {
+            if let Ok(l) = self.g.dw.CreateTextLayout(ws, &f, 4096.0, 200.0) {
                 let mut m = DWRITE_TEXT_METRICS::default();
                 if l.GetMetrics(&mut m).is_ok() {
-                    return m.widthIncludingTrailingWhitespace.ceil();
+                    return Some(m.widthIncludingTrailingWhitespace.ceil());
                 }
             }
+            None
+        });
+        if let Some(v) = measured {
+            let mut cache = self.g.measure_cache.borrow_mut();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(key, v);
+            return v;
         }
         s.chars().count() as f32 * size
     }
@@ -198,15 +229,28 @@ impl<'a> Ui<'a> {
             return 0.0;
         }
         let s = &*crate::i18n::tr(s);
+        let wb = w.max(10.0);
+        let key = (fnv1a_str(0x84222325cbf29ce4 ^ ((wb.round() as u64) << 1), s), (size * 10.0) as u32, bold);
+        if let Some(&v) = self.g.measure_cache.borrow().get(&key) {
+            return v;
+        }
         let Some(f) = self.g.format(size, bold, 3) else { return size * 1.4 };
-        let ws = wide(s);
-        unsafe {
-            if let Ok(l) = self.g.dw.CreateTextLayout(&ws, &f, w.max(10.0), 10000.0) {
+        let measured = with_wide(s, |ws| unsafe {
+            if let Ok(l) = self.g.dw.CreateTextLayout(ws, &f, wb, 10000.0) {
                 let mut m = DWRITE_TEXT_METRICS::default();
                 if l.GetMetrics(&mut m).is_ok() {
-                    return m.height.ceil();
+                    return Some(m.height.ceil());
                 }
             }
+            None
+        });
+        if let Some(v) = measured {
+            let mut cache = self.g.measure_cache.borrow_mut();
+            if cache.len() >= 512 {
+                cache.clear();
+            }
+            cache.insert(key, v);
+            return v;
         }
         size * 1.4
     }

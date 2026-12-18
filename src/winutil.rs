@@ -366,10 +366,11 @@ pub fn poll_foreground_keys(main_hwnd: isize, disabled_fkeys: u16) -> Option<Key
         if native_top {
             FG_DETACHED.store(0, std::sync::atomic::Ordering::Relaxed);
         } else if fg != main && !IsChild(main, fg).as_bool() {
-            let tops = DETACHED_TOPS.lock().map(|g| g.clone()).unwrap_or_default();
-            let hit = tops.into_iter().find(|&h| {
-                let hw = HWND(h as *mut _);
-                fg == hw || IsChild(hw, fg).as_bool()
+            let hit = DETACHED_TOPS.lock().ok().and_then(|g| {
+                g.iter().copied().find(|&h| {
+                    let hw = HWND(h as *mut _);
+                    fg == hw || IsChild(hw, fg).as_bool()
+                })
             });
             {
                 let h = hit?;

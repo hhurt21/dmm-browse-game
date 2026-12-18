@@ -17,7 +17,7 @@ const KEEP_N: usize = 500;
 pub fn load(dir: &Path) {
     let p = dir.join("marks.json");
     let v: Vec<i64> = crate::config::read_json(&p)
-        .and_then(|val| serde_json::from_value(val).ok())
+        .and_then(|val| val.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()))
         .unwrap_or_default();
     if let Ok(mut g) = MARKS.lock() {
         *g = v;
@@ -41,7 +41,8 @@ pub fn add(now: i64) {
     g.push(now);
     prune(&mut g, now);
     if let Some(p) = FILE.lock().ok().and_then(|f| f.clone()) {
-        if let Ok(t) = serde_json::to_string(&*g) {
+        let val = crate::jsonm::ToJsonVal::to_json_val(&*g);
+        if let Ok(t) = serde_json::to_string(&val) {
             crate::bg_worker::write(p, t.into_bytes());
         }
     }

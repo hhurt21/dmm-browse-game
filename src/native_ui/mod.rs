@@ -94,6 +94,7 @@ pub struct Gfx {
     pub d2d: ID2D1Factory1,
     pub dw: IDWriteFactory,
     formats: RefCell<HashMap<(u32, bool, u8), IDWriteTextFormat>>,
+    pub(crate) measure_cache: RefCell<HashMap<(u64, u32, bool), f32>>,
     edit_brush: HBRUSH,
     edit_fonts: RefCell<HashMap<i32, HFONT>>,
 }
@@ -134,6 +135,7 @@ pub fn gfx() -> Option<std::rc::Rc<Gfx>> {
                         d2d,
                         dw,
                         formats: RefCell::new(HashMap::new()),
+                        measure_cache: RefCell::new(HashMap::new()),
                         edit_brush: CreateSolidBrush(COLORREF(theme::EDIT_BG_COLORREF)),
                         edit_fonts: RefCell::new(HashMap::new()),
                     })
@@ -256,6 +258,8 @@ pub(crate) struct Scroll {
 pub struct Surface {
     pub hwnd: HWND,
     rt: Option<ID2D1HwndRenderTarget>,
+    rt_size: (u32, u32),
+    rt_scale: f32,
     pub view: Box<dyn View>,
     pub input: Input,
     pub scale: f32,
@@ -379,6 +383,8 @@ fn create(parent: isize, style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, r: (i32, i32,
     let s = Surface {
         hwnd,
         rt: None,
+        rt_size: (0, 0),
+        rt_scale: 0.0,
         view,
         input: Input::default(),
         scale: dpi_scale(hwnd),
@@ -507,15 +513,21 @@ fn paint(s: &mut Surface) -> Vec<Action> {
         };
         let hp = D2D1_HWND_RENDER_TARGET_PROPERTIES { hwnd: s.hwnd, pixelSize: D2D_SIZE_U { width: pw, height: ph }, presentOptions: D2D1_PRESENT_OPTIONS_IMMEDIATELY };
         s.rt = unsafe { g.d2d.CreateHwndRenderTarget(&props, &hp).ok() };
+        s.rt_size = (pw, ph);
+        s.rt_scale = s.scale;
         s.brushes.clear();
         s.bitmaps.clear();
         if let Some(rt) = s.rt.as_ref() {
             unsafe { rt.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
         }
     } else if let Some(rt) = s.rt.as_ref() {
-        unsafe {
-            rt.SetDpi(96.0 * s.scale, 96.0 * s.scale);
-            let _ = rt.Resize(&D2D_SIZE_U { width: pw, height: ph });
+        if (s.scale - s.rt_scale).abs() > 0.001 {
+            unsafe { rt.SetDpi(96.0 * s.scale, 96.0 * s.scale) };
+            s.rt_scale = s.scale;
+        }
+        if (pw, ph) != s.rt_size {
+            unsafe { let _ = rt.Resize(&D2D_SIZE_U { width: pw, height: ph }); }
+            s.rt_size = (pw, ph);
         }
     }
     let Some(rt) = s.rt.clone() else { return Vec::new() };
@@ -542,6 +554,8 @@ fn paint(s: &mut Surface) -> Vec<Action> {
             // D2DERR_RECREATE_TARGET：作り直しは次の WM_PAINT で
             if e.code().0 as u32 == 0x8899000C {
                 s.rt = None;
+                s.rt_size = (0, 0);
+                s.rt_scale = 0.0;
                 redraw = true;
             }
         }

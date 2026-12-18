@@ -1543,6 +1543,8 @@ fn run_loop(
         )
         .ok();
 
+        let mut last_idle_reason: Option<u8> = None;
+
         while !stop.load(Ordering::Relaxed) {
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -1581,9 +1583,12 @@ fn run_loop(
 
             if !want {
                 let r = if mode == GpuMode::Off { R_OFF } else { BLOCK_REASON.load(Ordering::Relaxed) };
-                let (long, short) = reason_text(r);
-                set_status(format!("超解像: 停止中（理由: {long}）"));
-                set_pill(false, short);
+                if last_idle_reason != Some(r) {
+                    let (long, short) = reason_text(r);
+                    set_status(format!("超解像: 停止中（理由: {long}）"));
+                    set_pill(false, short);
+                    last_idle_reason = Some(r);
+                }
                 if shown {
                     let _ = ShowWindow(overlay, SW_HIDE);
                     shown = false;
@@ -1593,22 +1598,26 @@ fn run_loop(
                     p.close();
                 }
                 init_retries = 0;
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(150));
                 continue;
             }
 
             let mut rc = RECT::default();
             if GetClientRect(main_hwnd, &mut rc).is_err() || rc.right <= 10 || rc.bottom <= 10 {
-                set_status("超解像: 停止中（理由: 窓が最小化・非表示）".into());
-                set_pill(false, "最小化");
+                if last_idle_reason != Some(0xFE) {
+                    set_status("超解像: 停止中（理由: 窓が最小化・非表示）".into());
+                    set_pill(false, "最小化");
+                    last_idle_reason = Some(0xFE);
+                }
                 if shown {
                     let _ = ShowWindow(overlay, SW_HIDE);
                     shown = false;
                 }
                 positioned = false;
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(150));
                 continue;
             }
+            last_idle_reason = None;
             let mut pt = POINT { x: 0, y: 0 };
             let _ = ClientToScreen(main_hwnd, &mut pt);
             let (ov_x, ov_y, cw, ch, src_offset) = if let Some((rx, ry, rw, rh)) = target_rect {

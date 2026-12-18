@@ -4,7 +4,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -24,6 +24,7 @@ struct Desired {
 
 pub struct DiscordRpc {
     desired: Arc<Mutex<Desired>>,
+    wake: Arc<Condvar>,
     status: Arc<Mutex<String>>,
     stop: Arc<AtomicBool>,
 }
@@ -36,22 +37,29 @@ impl DiscordRpc {
             details: "ブラゲランチャー".to_string(),
             state_text: "ランチャー待機中".to_string(),
         }));
+        let wake = Arc::new(Condvar::new());
         let status = Arc::new(Mutex::new(if enabled { "接続待機中".into() } else { "オフ".into() }));
         let stop = Arc::new(AtomicBool::new(false));
         let d = desired.clone();
+        let w = wake.clone();
         let st = status.clone();
         let fl = stop.clone();
-        std::thread::spawn(move || run_worker(d, st, fl));
-        DiscordRpc { desired, status, stop }
+        std::thread::spawn(move || run_worker(d, w, st, fl));
+        DiscordRpc { desired, wake, status, stop }
     }
 
     pub fn configure(&self, enabled: bool, app_id: &str, details: &str, state_text: &str) {
         if let Ok(mut d) = self.desired.lock() {
+            let trimmed = app_id.trim();
+            if d.enabled == enabled && d.app_id == trimmed && d.details == details && d.state_text == state_text {
+                return;
+            }
             d.enabled = enabled;
-            d.app_id = app_id.trim().to_string();
+            d.app_id = trimmed.to_string();
             d.details = details.to_string();
             d.state_text = state_text.to_string();
         }
+        self.wake.notify_all();
     }
 
     pub fn status_text(&self) -> String {
@@ -60,6 +68,7 @@ impl DiscordRpc {
 
     pub fn shutdown(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        self.wake.notify_all();
     }
 }
 
@@ -146,7 +155,18 @@ fn set_status(slot: &Arc<Mutex<String>>, msg: &str) {
     }
 }
 
-fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) {
+fn wait_wake(desired: &Mutex<Desired>, wake: &Condvar, stop: &AtomicBool, cur: &Desired, timeout: Option<Duration>) {
+    let Ok(g) = desired.lock() else { return };
+    if stop.load(Ordering::Relaxed) || *g != *cur {
+        return;
+    }
+    match timeout {
+        Some(dur) => drop(wake.wait_timeout(g, dur)),
+        None => drop(wake.wait(g)),
+    }
+}
+
+fn run_worker(desired: Arc<Mutex<Desired>>, wake: Arc<Condvar>, status: Arc<Mutex<String>>, stop: Arc<AtomicBool>) {
     let pid = std::process::id();
     let start_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -166,7 +186,7 @@ fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Ar
             details: String::new(),
             state_text: String::new(),
         });
-        let app_id = cur.app_id.trim().to_string();
+        let app_id = cur.app_id.trim();
 
         if !cur.enabled {
             if let Some(mut f) = pipe.take() {
@@ -177,7 +197,7 @@ fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Ar
             connected_id.clear();
             last_key = (String::new(), String::new());
             set_status(&status, "オフ");
-            std::thread::sleep(Duration::from_millis(500));
+            wait_wake(&desired, &wake, &stop, &cur, None);
             continue;
         }
 
@@ -187,7 +207,7 @@ fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Ar
             }
             connected_id.clear();
             set_status(&status, "Discord Application ID を入力してください");
-            std::thread::sleep(Duration::from_millis(600));
+            wait_wake(&desired, &wake, &stop, &cur, None);
             continue;
         }
 
@@ -200,33 +220,35 @@ fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Ar
         }
 
         if pipe.is_none() {
-            if last_try.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
-                std::thread::sleep(Duration::from_millis(500));
-                continue;
+            if let Some(t) = last_try {
+                let elapsed = t.elapsed();
+                if elapsed < Duration::from_secs(10) {
+                    wait_wake(&desired, &wake, &stop, &cur, Some(Duration::from_secs(10) - elapsed));
+                    continue;
+                }
             }
             last_try = Some(Instant::now());
-            match connect_discord(&app_id) {
+            match connect_discord(app_id) {
                 Some(f) => {
                     pipe = Some(f);
-                    connected_id = app_id.clone();
+                    connected_id = app_id.to_string();
                     last_key = (String::new(), String::new());
                     set_status(&status, "Discord に表示中");
                 }
                 None => {
                     set_status(&status, "Discord 未起動（起動すると自動で表示します）");
-                    std::thread::sleep(Duration::from_millis(500));
+                    wait_wake(&desired, &wake, &stop, &cur, Some(Duration::from_secs(10)));
                     continue;
                 }
             }
         }
 
         if let Some(f) = pipe.as_mut() {
-            let want = (cur.details.clone(), cur.state_text.clone());
-            if last_key != want {
+            if last_key.0 != cur.details || last_key.1 != cur.state_text {
                 nonce += 1;
                 let payload = build_set_activity(pid, start_epoch, Some(&cur.details), Some(&cur.state_text), nonce);
                 if send_frame(f, OP_FRAME, &payload).is_ok() && read_frame(f).is_ok() {
-                    last_key = want;
+                    last_key = (cur.details.clone(), cur.state_text.clone());
                     last_ping = Instant::now();
                     set_status(&status, "Discord に表示中");
                 } else {
@@ -234,6 +256,7 @@ fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Ar
                     connected_id.clear();
                     last_key = (String::new(), String::new());
                     set_status(&status, "Discord 再接続待ち");
+                    continue;
                 }
             } else if last_ping.elapsed() >= Duration::from_secs(25) {
                 last_ping = Instant::now();
@@ -242,11 +265,13 @@ fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Ar
                     connected_id.clear();
                     last_key = (String::new(), String::new());
                     set_status(&status, "Discord 再接続待ち");
+                    continue;
                 }
             }
         }
 
-        std::thread::sleep(Duration::from_millis(500));
+        let next_ping = Duration::from_secs(25).saturating_sub(last_ping.elapsed()).max(Duration::from_millis(500));
+        wait_wake(&desired, &wake, &stop, &cur, Some(next_ping));
     }
 
     if let Some(mut f) = pipe.take() {

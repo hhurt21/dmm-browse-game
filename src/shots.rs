@@ -20,18 +20,23 @@ pub fn crop_and_encode_shot(
     if iw == 0 || ih == 0 {
         return None;
     }
-    let sx = if css_w > 1.0 { iw as f64 / css_w } else { 1.0 };
-    let sy = if css_h > 1.0 { ih as f64 / css_h } else { 1.0 };
-    let x0 = (origin.0 * sx).round().clamp(0.0, (iw.saturating_sub(1)) as f64) as u32;
-    let y0 = (origin.1 * sy).round().clamp(0.0, (ih.saturating_sub(1)) as f64) as u32;
+    let sx = if css_w.is_finite() && css_w > 1.0 { iw as f64 / css_w } else { 1.0 };
+    let sy = if css_h.is_finite() && css_h > 1.0 { ih as f64 / css_h } else { 1.0 };
+    let ox = if origin.0.is_finite() { origin.0 } else { 0.0 };
+    let oy = if origin.1.is_finite() { origin.1 } else { 0.0 };
+    let x0 = (ox * sx).round().clamp(0.0, (iw - 1) as f64) as u32;
+    let y0 = (oy * sy).round().clamp(0.0, (ih - 1) as f64) as u32;
     let cw = ((game_w as f64) * sx).round().clamp(1.0, (iw - x0) as f64) as u32;
     let ch = ((game_h as f64) * sy).round().clamp(1.0, (ih - y0) as f64) as u32;
 
-    let mut rgb = Vec::with_capacity((cw * ch * 3) as usize);
+    let row_bytes = (cw as usize).checked_mul(3)?;
+    let total_bytes = (ch as usize).checked_mul(row_bytes)?;
+    let mut rgb = Vec::with_capacity(total_bytes);
     for y in y0..(y0 + ch) {
-        let row = (y as usize) * (iw as usize) * 3;
-        let start = row + (x0 as usize) * 3;
-        rgb.extend_from_slice(&raw[start..start + (cw as usize) * 3]);
+        let row = (y as usize).checked_mul(iw as usize)?.checked_mul(3)?;
+        let start = row.checked_add((x0 as usize).checked_mul(3)?)?;
+        let end = start.checked_add(row_bytes)?;
+        rgb.extend_from_slice(raw.get(start..end)?);
     }
     let out_png = codec::encode_png_rgb(cw, ch, &rgb)?;
     Some((cw, ch, rgb, out_png))
@@ -78,17 +83,24 @@ pub fn save_png_async(
         let shot_dir = shot_subdir(&shot_dir, &folder, by_game, &stamp);
         let _ = std::fs::create_dir_all(&shot_dir);
         let clean_stamp = stamp.replace([' ', ':'], "-");
-        let path = shot_dir.join(format!("{prefix}-{clean_stamp}.png"));
-        let _ = std::fs::write(&path, &png_bytes);
+        let safe_prefix: String = prefix
+            .chars()
+            .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+            .collect();
+        let safe_prefix = safe_prefix.trim().trim_end_matches('.');
+        let safe_prefix = if safe_prefix.is_empty() { "shot" } else { safe_prefix };
+        let path = shot_dir.join(format!("{safe_prefix}-{clean_stamp}.png"));
+        let saved = std::fs::write(&path, &png_bytes).is_ok();
         let copied = if to_clipboard && cw > 0 && ch > 0 && !rgb.is_empty() {
             winutil::copy_rgb_to_clipboard(cw, ch, &rgb)
         } else {
             false
         };
-        let msg = if copied {
-            "スクショを保存＋クリップボードにコピーしました"
-        } else {
-            "スクショを保存しました"
+        let msg = match (saved, copied) {
+            (true, true) => "スクショを保存＋クリップボードにコピーしました",
+            (true, false) => "スクショを保存しました",
+            (false, true) => "スクショの保存に失敗しました（クリップボードにはコピー済み）",
+            (false, false) => "スクショの保存に失敗しました",
         };
         let _ = proxy.send_event(UserEvent::Notice(msg.into()));
     });
