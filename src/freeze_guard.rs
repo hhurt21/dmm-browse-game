@@ -155,7 +155,7 @@ impl HangWatch {
         if !net_known {
             return None;
         }
-        if now.duration_since(t0) >= timeout && !self.fired.contains(&sid) {
+        if now.saturating_duration_since(t0) >= timeout && !self.fired.contains(&sid) {
             self.fired.insert(sid);
             self.armed = None;
             return Some(sid);
@@ -376,7 +376,7 @@ pub fn pick_preventive(
     let need = Duration::from_secs(cfg.preventive_reload_hours * 3600);
     sessions_fresh_at
         .iter()
-        .filter(|(_, t)| now.duration_since(*t) >= need)
+        .filter(|(_, t)| now.saturating_duration_since(*t) >= need)
         .min_by_key(|(_, t)| *t)
         .map(|(sid, _)| *sid)
 }

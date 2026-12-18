@@ -87,7 +87,7 @@ impl Default for GameRuntimeOpt {
 static VRAM_HIGH: AtomicBool = AtomicBool::new(false);
 
 pub fn set_vram_usage(used_mb: u64, budget_mb: u64) {
-    VRAM_HIGH.store(budget_mb > 0 && used_mb * 100 > budget_mb * 80, Ordering::Relaxed);
+    VRAM_HIGH.store(budget_mb > 0 && used_mb.saturating_mul(100) > budget_mb.saturating_mul(80), Ordering::Relaxed);
 }
 
 /// ゲームの描画倍率（OS の倍率に対する倍数）。0.0 = 1.0 固定（省メモリ）・1.0 = OS の倍率・1.5 / 2.0 = SSAA。
@@ -191,7 +191,7 @@ pub fn initial_gpu_mode(vram_mb: Option<u64>) -> (&'static str, &'static str) {
 
 // ---- ① Job Object の CPU 上限 ----
 
-static CAP_ENABLED: AtomicBool = AtomicBool::new(true);
+static CAP_ENABLED: AtomicBool = AtomicBool::new(false);
 static CAP_PERCENT: AtomicU32 = AtomicU32::new(20);
 
 pub fn set_cap_config(cfg: &RuntimeOptConfig) {

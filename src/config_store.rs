@@ -116,13 +116,16 @@ fn swap_in(tmp: &Path, path: &Path, backup: Option<&Path>) -> io::Result<()> {
     fs::rename(tmp, path)
 }
 
-fn write_inner(path: &Path, bytes: &[u8], keep_backup: bool) -> io::Result<()> {
+fn write_inner(path: &Path, bytes: &[u8], keep_backup: bool, skip_if_unchanged: bool) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
         }
     }
     let _guard = WRITE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if skip_if_unchanged && unchanged(path, bytes) {
+        return Ok(());
+    }
     let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = path.with_file_name(format!("{}.tmp.{}.{seq}", file_name(path), std::process::id()));
     let res = (|| {
@@ -145,10 +148,7 @@ fn write_inner(path: &Path, bytes: &[u8], keep_backup: bool) -> io::Result<()> {
 /// 書きかけで本体が壊れないように保存する（`.json` は 3 世代の控えも残す）
 /// #09：中身が今のファイルと同じなら書かない（SSD への書き込みと、同じ控えで古い控えを押し出すのを避ける）
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if unchanged(path, bytes) {
-        return Ok(());
-    }
-    write_inner(path, bytes, keeps_backups(path))
+    write_inner(path, bytes, keeps_backups(path), true)
 }
 
 fn unchanged(path: &Path, bytes: &[u8]) -> bool {
@@ -175,7 +175,7 @@ pub fn read_with_rollback<T>(path: &Path, parse: impl Fn(&[u8]) -> Option<T>) ->
         let Ok(b) = fs::read(backup_path(path, g)) else { continue };
         if let Some(v) = parse(&b) {
             // 戻すときは控えを送らない（壊れた本体で良い控えを押し出さないため）
-            let _ = write_inner(path, &b, false);
+            let _ = write_inner(path, &b, false, false);
             return Some(v);
         }
     }

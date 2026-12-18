@@ -69,13 +69,19 @@ pub fn is_game_host(host: &str) -> bool {
 
 fn split_url(url: &str) -> (String, String) {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
-    let (host, path) = match rest.find('/') {
+    let (authority, path_raw) = match rest.find(['/', '?', '#']) {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    let path = path.split(['?', '#']).next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority.split(']').next().map(|h| format!("{h}]")).unwrap_or_else(|| authority.to_string())
+    } else {
+        authority.split(':').next().unwrap_or(authority).to_string()
+    };
+    let path = path_raw.split(['?', '#']).next().unwrap_or("");
+    let path = if path.is_empty() { "/" } else { path };
     let path: String = path.chars().take(120).collect();
-    (host.to_string(), path)
+    (host, path)
 }
 
 struct Req {
