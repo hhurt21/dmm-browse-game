@@ -1144,7 +1144,7 @@ pub fn create_pc_shortcut(g: &PcGame) -> Result<PathBuf, String> {
         .map(|c| if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
         .take(80)
         .collect();
-    let stem = safe_name.trim();
+    let stem = safe_name.trim().trim_end_matches('.');
     let file_stem = if stem.is_empty() { g.id.as_str() } else { stem };
 
     unsafe {
@@ -1152,8 +1152,9 @@ pub fn create_pc_shortcut(g: &PcGame) -> Result<PathBuf, String> {
         let res = (|| -> Result<PathBuf, String> {
             let desk_pwstr = SHGetKnownFolderPath(&FOLDERID_Desktop, KNOWN_FOLDER_FLAG(0), None)
                 .map_err(|e| format!("デスクトップ取得失敗: {e}"))?;
-            let desk_str = desk_pwstr.to_string().map_err(|e| format!("パス変換失敗: {e}"))?;
+            let desk_res = desk_pwstr.to_string().map_err(|e| format!("パス変換失敗: {e}"));
             CoTaskMemFree(Some(desk_pwstr.0 as *const core::ffi::c_void));
+            let desk_str = desk_res?;
 
             let lnk_path = PathBuf::from(desk_str).join(format!("{file_stem}.lnk"));
             let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_ALL)

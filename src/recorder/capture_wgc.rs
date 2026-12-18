@@ -97,12 +97,14 @@ impl WgcWindowCapture {
                         if content_size.Width != cap_desc.Width as i32
                             || content_size.Height != cap_desc.Height as i32
                         {
-                            let _ = self.frame_pool.Recreate(
-                                &self.winrt_dev,
-                                DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                                2,
-                                content_size,
-                            );
+                            if content_size.Width > 0 && content_size.Height > 0 {
+                                let _ = self.frame_pool.Recreate(
+                                    &self.winrt_dev,
+                                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                                    2,
+                                    content_size,
+                                );
+                            }
                         } else if cap_desc.Width > 0 && cap_desc.Height > 0 {
                             let crop = compute_capture_crop(
                                 self.hwnd,
@@ -131,7 +133,7 @@ impl WgcWindowCapture {
                                         self.last_h = ch;
                                     }
                                 }
-                                if let Some(dst) = &self.last_frame {
+                                if let Some(dst) = self.last_frame.as_ref().filter(|_| self.last_w == cw && self.last_h == ch) {
                                     let src_box = D3D11_BOX {
                                         left: cx,
                                         top: cy,

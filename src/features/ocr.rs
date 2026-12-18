@@ -5,7 +5,7 @@ use windows::core::HSTRING;
 use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
 use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::DataWriter;
-use windows::Win32::Foundation::{HANDLE, HGLOBAL};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows::Win32::System::Com::CoIncrementMTAUsage;
@@ -25,11 +25,21 @@ fn keep_mta_alive() {
 
 /// RGB（幅×高さ×3）から文字を読む。小さい範囲は 2 倍に拡大してから読む（細かい数字の読み落とし対策）
 pub fn recognize_rgb(w: u32, h: u32, rgb: &[u8]) -> Result<String, String> {
-    if w < 4 || h < 4 || rgb.len() < (w * h * 3) as usize {
+    let Some(min_bytes) = (w as usize).checked_mul(h as usize).and_then(|n| n.checked_mul(3)) else {
+        return Err("画像サイズが大きすぎます".into());
+    };
+    if w < 4 || h < 4 || rgb.len() < min_bytes {
         return Err("範囲が小さすぎます".into());
     }
-    let (w2, h2, src) = if w < 600 { upscale2(w, h, rgb) } else { (w, h, rgb.to_vec()) };
-    let mut bgra = Vec::with_capacity((w2 * h2 * 4) as usize);
+    let (w2, h2, src) = if w < 600 {
+        upscale2_checked(w, h, rgb).ok_or_else(|| "画像サイズが大きすぎます".to_string())?
+    } else {
+        (w, h, rgb[..min_bytes].to_vec())
+    };
+    let Some(bgra_len) = (w2 as usize).checked_mul(h2 as usize).and_then(|n| n.checked_mul(4)) else {
+        return Err("画像サイズが大きすぎます".into());
+    };
+    let mut bgra = Vec::with_capacity(bgra_len);
     for p in src.as_chunks::<3>().0 {
         bgra.extend_from_slice(&[p[2], p[1], p[0], 255]);
     }
@@ -70,17 +80,24 @@ pub fn join_words(s: &str) -> String {
     out
 }
 
-fn upscale2(w: u32, h: u32, rgb: &[u8]) -> (u32, u32, Vec<u8>) {
-    let (w2, h2) = (w * 2, h * 2);
-    let mut out = vec![0u8; (w2 * h2 * 3) as usize];
+fn upscale2_checked(w: u32, h: u32, rgb: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let w2 = w.checked_mul(2)?;
+    let h2 = h.checked_mul(2)?;
+    let out_len = (w2 as usize).checked_mul(h2 as usize)?.checked_mul(3)?;
+    let mut out = vec![0u8; out_len];
     for y in 0..h2 {
         for x in 0..w2 {
-            let s = (((y / 2) * w + x / 2) * 3) as usize;
-            let d = ((y * w2 + x) * 3) as usize;
+            let s = ((y / 2) as usize * w as usize + (x / 2) as usize) * 3;
+            let d = (y as usize * w2 as usize + x as usize) * 3;
             out[d..d + 3].copy_from_slice(&rgb[s..s + 3]);
         }
     }
-    (w2, h2, out)
+    Some((w2, h2, out))
+}
+
+#[cfg(test)]
+fn upscale2(w: u32, h: u32, rgb: &[u8]) -> (u32, u32, Vec<u8>) {
+    upscale2_checked(w, h, rgb).expect("upscale2 overflow")
 }
 
 pub fn copy_text_to_clipboard(text: &str) -> bool {
@@ -94,11 +111,15 @@ pub fn copy_text_to_clipboard(text: &str) -> bool {
             let h: HGLOBAL = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2).ok()?;
             let p = GlobalLock(h) as *mut u16;
             if p.is_null() {
+                let _ = GlobalFree(Some(h));
                 return None;
             }
             std::ptr::copy_nonoverlapping(wide.as_ptr(), p, wide.len());
             let _ = GlobalUnlock(h);
-            SetClipboardData(CF_UNICODETEXT, Some(HANDLE(h.0))).ok()?;
+            if SetClipboardData(CF_UNICODETEXT, Some(HANDLE(h.0))).is_err() {
+                let _ = GlobalFree(Some(h));
+                return None;
+            }
             Some(())
         })()
         .is_some();
@@ -150,15 +171,23 @@ pub fn capture_and_recognize(
                 let v: serde_json::Value = serde_json::from_str(&json).map_err(|_| "撮影結果を読めませんでした".to_string())?;
                 let bytes = crate::codec::base64_decode(v["data"].as_str().unwrap_or("")).ok_or("撮影結果を読めませんでした")?;
                 let (iw, ih, rgb) = crate::codec::decode_png_rgb(&bytes).ok_or("撮影結果を読めませんでした")?;
+                let expected = (iw as usize).checked_mul(ih as usize).and_then(|n| n.checked_mul(3)).ok_or("撮影結果を読めませんでした")?;
+                if iw == 0 || ih == 0 || rgb.len() < expected {
+                    return Err("撮影結果を読めませんでした".into());
+                }
                 let k = if view_w > 1.0 { iw as f64 / view_w } else { 1.0 };
-                let x0 = ((view_rect[0] * k).max(0.0) as u32).min(iw.saturating_sub(1));
-                let y0 = ((view_rect[1] * k).max(0.0) as u32).min(ih.saturating_sub(1));
-                let w = ((view_rect[2] * k) as u32).clamp(1, iw - x0);
-                let h = ((view_rect[3] * k) as u32).clamp(1, ih - y0);
-                let mut crop = Vec::with_capacity((w * h * 3) as usize);
+                let x0 = ((view_rect[0] * k).max(0.0) as u32).min(iw - 1);
+                let y0 = ((view_rect[1] * k).max(0.0) as u32).min(ih - 1);
+                let w = ((view_rect[2] * k).max(0.0) as u32).clamp(1, iw - x0);
+                let h = ((view_rect[3] * k).max(0.0) as u32).clamp(1, ih - y0);
+                let row_bytes = (w as usize).checked_mul(3).ok_or("撮影結果を読めませんでした")?;
+                let crop_len = (h as usize).checked_mul(row_bytes).ok_or("撮影結果を読めませんでした")?;
+                let mut crop = Vec::with_capacity(crop_len);
                 for y in y0..y0 + h {
-                    let st = ((y * iw + x0) * 3) as usize;
-                    crop.extend_from_slice(&rgb[st..st + (w * 3) as usize]);
+                    let st = (y as usize * iw as usize + x0 as usize) * 3;
+                    let end = st.checked_add(row_bytes).ok_or("撮影結果を読めませんでした")?;
+                    let slice = rgb.get(st..end).ok_or("撮影結果を読めませんでした")?;
+                    crop.extend_from_slice(slice);
                 }
                 recognize_rgb(w, h, &crop)
             })();
@@ -231,8 +260,9 @@ pub fn lookup_links(text: &str, game_name: &str, wiki_search: &str) -> Vec<(Stri
         return Vec::new();
     }
     let q = url_q(&t);
-    let wiki = if wiki_search.contains("{q}") {
-        wiki_search.replace("{q}", &q)
+    let clean_wiki = sanitize_search_url(wiki_search);
+    let wiki = if clean_wiki.contains("{q}") {
+        clean_wiki.replace("{q}", &q)
     } else {
         format!("https://www.google.com/search?q={}+{}+wiki", url_q(game_name), q)
     };

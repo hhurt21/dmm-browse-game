@@ -155,7 +155,7 @@ fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Ar
     let mut pipe: Option<File> = None;
     let mut connected_id = String::new();
     let mut last_key = (String::new(), String::new());
-    let mut last_try = Instant::now() - Duration::from_secs(60);
+    let mut last_try: Option<Instant> = None;
     let mut last_ping = Instant::now();
     let mut nonce = 1u64;
 
@@ -200,11 +200,11 @@ fn run_worker(desired: Arc<Mutex<Desired>>, status: Arc<Mutex<String>>, stop: Ar
         }
 
         if pipe.is_none() {
-            if last_try.elapsed() < Duration::from_secs(10) {
+            if last_try.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
                 std::thread::sleep(Duration::from_millis(500));
                 continue;
             }
-            last_try = Instant::now();
+            last_try = Some(Instant::now());
             match connect_discord(&app_id) {
                 Some(f) => {
                     pipe = Some(f);

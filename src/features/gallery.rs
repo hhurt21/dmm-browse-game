@@ -242,7 +242,9 @@ pub fn spawn_trim(ffmpeg: PathBuf, src: PathBuf, start: f64, end: f64, proxy: Ev
         let dir = src.parent().map(Path::to_path_buf).unwrap_or_default();
         let stem = src.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_else(|| "clip".into());
         clean_stale_parts(&dir);
-        let dst = unique_path(&dir, &format!("{stem}_cut_{:.0}-{:.0}s", start.max(0.0), end.max(0.0)), "mp4");
+        let safe_start = if start.is_finite() { start.max(0.0) } else { 0.0 };
+        let safe_end = if end.is_finite() { end.max(0.0) } else { 0.0 };
+        let dst = unique_path(&dir, &format!("{stem}_cut_{safe_start:.0}-{safe_end:.0}s"), "mp4");
         let r = run_to_part(&ffmpeg, trim_args(&src, &dst, start, end), &dst);
         send_done(&proxy, "trim", r.map(|_| dst));
     });
@@ -271,6 +273,9 @@ pub fn spawn_compress(ffmpeg: PathBuf, src: PathBuf, duration: f64, proxy: Event
 /// スクショを縦に並べて 1 枚にする（幅は一番狭い画像に合わせて縮小）
 pub fn stitch_vertical(images: &[(u32, u32, Vec<u8>)]) -> Option<(u32, u32, Vec<u8>)> {
     let min_w = images.iter().map(|i| i.0).min()?;
+    if min_w == 0 {
+        return None;
+    }
     let mut parts: Vec<(u32, u32, Vec<u8>)> = Vec::new();
     for (w, h, rgb) in images {
         if *w == min_w {
@@ -279,16 +284,21 @@ pub fn stitch_vertical(images: &[(u32, u32, Vec<u8>)]) -> Option<(u32, u32, Vec<
             parts.push(crate::codec::downscale_rgb_bilinear(*w, *h, rgb, min_w));
         }
     }
-    let total_h: u32 = parts.iter().map(|p| p.1).sum();
+    let total_h = parts.iter().try_fold(0u32, |acc, p| acc.checked_add(p.1))?;
     if total_h == 0 || total_h > 30000 {
         return None;
     }
-    let mut out = Vec::with_capacity((min_w * total_h * 3) as usize);
+    let total_bytes = (min_w as usize).checked_mul(total_h as usize)?.checked_mul(3)?;
+    let mut out = Vec::with_capacity(total_bytes);
     for (w, h, rgb) in parts {
         if w != min_w {
             return None;
         }
-        out.extend_from_slice(&rgb[..(w * h * 3) as usize]);
+        let needed = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+        if rgb.len() < needed {
+            return None;
+        }
+        out.extend_from_slice(&rgb[..needed]);
     }
     Some((min_w, total_h, out))
 }
