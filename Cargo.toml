@@ -1,6 +1,6 @@
 [package]
 name = "browser-game-launcher"
-version = "0.6.2"
+version = "0.6.3"
 edition = "2021"
 license = "MIT"
 description = "Native Windows launcher & multi-view cockpit for PC games and browser games with D3D11 GPU upscaling and MP4 recording"
@@ -10,7 +10,6 @@ repository = "https://github.com/hhurt21/dmm-browse-game"
 wry = { version = "0.57", default-features = false, features = ["os-webview"] }
 tao = { version = "0.37", default-features = false, features = ["rwh_06"] }
 webview2-com = "0.39"
-serde = { version = "1", default-features = false }
 serde_json = { version = "1", default-features = false, features = ["std"] }
 windows-core = "0.62"
 windows = { version = "0.62", features = [

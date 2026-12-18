@@ -621,6 +621,7 @@
             return txt.length > 0 ? false : null;
           };
           const darkIv = setInterval(() => {
+            if (document.hidden) return;
             darkTicks += 1;
             const want = decideDarkBg();
             const next = want === null ? true : want;

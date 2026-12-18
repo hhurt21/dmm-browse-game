@@ -47,12 +47,14 @@ pub fn load_favorites(app_dir: &Path) -> BTreeSet<String> {
     let Some(v) = crate::config::read_json(&app_dir.join(FAV_FILE)) else {
         return BTreeSet::new();
     };
-    serde_json::from_value::<Vec<String>>(v).unwrap_or_default().into_iter().collect()
+    v.as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 pub fn save_favorites(app_dir: &Path, favs: &BTreeSet<String>) {
-    let list: Vec<&String> = favs.iter().collect();
-    if let Ok(t) = serde_json::to_string_pretty(&list) {
+    let val = serde_json::Value::Array(favs.iter().map(|s| serde_json::Value::String(s.clone())).collect());
+    if let Ok(t) = serde_json::to_string_pretty(&val) {
         crate::bg_worker::write(app_dir.join(FAV_FILE), t.into_bytes());
     }
 }

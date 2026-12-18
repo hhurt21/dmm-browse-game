@@ -8,7 +8,7 @@
 //! - 押す場所はゲーム画面（ページ側が知らせる表示範囲）に対する割合（0〜1）で持つので、窓の大きさが変わってもずれない。
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -236,6 +236,7 @@ pub fn input_label(input: &str) -> String {
 
 static ACTIVE: Mutex<Option<PadMap>> = Mutex::new(None);
 static GAME: Mutex<String> = Mutex::new(String::new());
+static STATE_VER: AtomicU64 = AtomicU64::new(1);
 static CAPTURE: AtomicBool = AtomicBool::new(false);
 static PAD_CONNECTED: AtomicBool = AtomicBool::new(false);
 static TYPING: AtomicBool = AtomicBool::new(false);
@@ -243,6 +244,7 @@ static TYPING: AtomicBool = AtomicBool::new(false);
 pub fn set_active(m: &PadMap) {
     if let Ok(mut g) = ACTIVE.lock() {
         *g = Some(m.clone());
+        STATE_VER.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -251,6 +253,7 @@ pub fn set_game(key: &str) {
     if let Ok(mut g) = GAME.lock() {
         if *g != key {
             *g = key.to_string();
+            STATE_VER.fetch_add(1, Ordering::Release);
         }
     }
 }
@@ -471,29 +474,44 @@ pub fn spawn(out: impl Fn(PadOut) -> bool + Send + 'static) {
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     std::thread::spawn(move || {
         let mut prev: HashSet<String> = HashSet::new();
+        let mut cur: HashSet<String> = HashSet::new();
+        let mut map = PadMap::default();
+        let mut game = String::new();
+        let mut seen_ver = 0u64;
         let mut held_mouse: [bool; 2] = [false, false];
         let mut carry = (0.0, 0.0);
         let mut wheel_carry = 0.0f64;
-        let mut miss = 0u32;
+        let mut pad_present = false;
+        let mut last_pad_probe: Option<std::time::Instant> = None;
         let mut last = std::time::Instant::now();
         loop {
-            let map = ACTIVE.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
-            let game = GAME.lock().map(|g| g.clone()).unwrap_or_default();
+            let ver = STATE_VER.load(Ordering::Acquire);
+            if ver != seen_ver {
+                map = ACTIVE.lock().ok().and_then(|g| g.clone()).unwrap_or_default();
+                game = GAME.lock().map(|g| g.clone()).unwrap_or_default();
+                seen_ver = ver;
+            }
             let capture = CAPTURE.load(Ordering::Relaxed);
             let fg = our_window_is_foreground();
-            // つながっていないときは XInput を 1 秒に 1 回だけ見る（つなぐまで CPU を使わない）
-            let pad = if miss > 0 && !miss.is_multiple_of(125) { None } else { read_pad() };
-            if pad.is_some() {
-                miss = 0;
-            } else {
-                miss = miss.saturating_add(1).max(1);
-            }
-            PAD_CONNECTED.store(pad.is_some(), Ordering::Relaxed);
             let now = std::time::Instant::now();
-            let dt = now.duration_since(last).as_secs_f64().min(0.05);
+            // つながっていないときは XInput を 1 秒に 1 回だけ見る（つなぐまで CPU を使わない）
+            let should_probe = pad_present || last_pad_probe.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
+            let pad = if should_probe {
+                let p = read_pad();
+                pad_present = p.is_some();
+                if !pad_present {
+                    last_pad_probe = Some(now);
+                }
+                p
+            } else {
+                None
+            };
+            PAD_CONNECTED.store(pad_present, Ordering::Relaxed);
+            let dt = now.saturating_duration_since(last).as_secs_f64().min(0.05);
             last = now;
 
-            let mut cur: HashSet<String> = HashSet::new();
+            cur.clear();
+            let binds = map.binds(&game);
             if fg && (map.enabled || capture) {
                 if let Some(st) = pad.as_ref() {
                     for n in pressed_pad(st) {
@@ -505,13 +523,15 @@ pub fn spawn(out: impl Fn(PadOut) -> bool + Send + 'static) {
                 if capture {
                     // 割り当て画面：押されたキーをそのまま知らせる（ゲームの枠に入力が向いていても拾えるように）
                     for vk in 0x08..=0xDEi32 {
-                        let name = format!("key:{vk}");
-                        if valid_input(&name) && unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 } != 0 {
-                            cur.insert(name);
+                        if unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 } != 0 {
+                            let name = format!("key:{vk}");
+                            if valid_input(&name) {
+                                cur.insert(name);
+                            }
                         }
                     }
-                } else if !ctrl_alt && !typing_now() {
-                    for b in map.binds(&game) {
+                } else if !ctrl_alt && !binds.is_empty() && !typing_now() {
+                    for b in binds {
                         if let Some(vk) = b.input.strip_prefix("key:").and_then(|k| k.parse::<i32>().ok()) {
                             if unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 } != 0 {
                                 cur.insert(b.input.clone());
@@ -520,7 +540,6 @@ pub fn spawn(out: impl Fn(PadOut) -> bool + Send + 'static) {
                     }
                 }
             }
-            let binds = map.binds(&game);
             for inp in cur.difference(&prev) {
                 if capture {
                     if !out(PadOut::Captured(inp.clone())) {
@@ -536,7 +555,6 @@ pub fn spawn(out: impl Fn(PadOut) -> bool + Send + 'static) {
             }
 
             // スティックでカーソル・A / B でクリック・右スティックでスクロール（割り当てがあるボタンは割り当て優先）
-            let free = |n: &str| !binds.iter().any(|b| b.input == format!("pad:{n}"));
             let cursor_on = fg && map.enabled && map.cursor && !capture;
             if let (true, Some(st)) = (cursor_on, pad.as_ref()) {
                 let (sx, sy) = (stick(st.lx), stick(st.ly));
@@ -558,15 +576,19 @@ pub fn spawn(out: impl Fn(PadOut) -> bool + Send + 'static) {
                     wheel_carry = 0.0;
                 }
             }
-            for (i, (name, left)) in [("A", true), ("B", false)].into_iter().enumerate() {
-                let down = cursor_on && cur.contains(&format!("pad:{name}")) && free(name);
+            let free_a = !binds.iter().any(|b| b.input == "pad:A");
+            let free_b = !binds.iter().any(|b| b.input == "pad:B");
+            for (i, (key, left, free_btn)) in [("pad:A", true, free_a), ("pad:B", false, free_b)].into_iter().enumerate() {
+                let down = cursor_on && free_btn && cur.contains(key);
                 if down != held_mouse[i] {
                     held_mouse[i] = down;
                     send_mouse_button(left, down);
                 }
             }
-            prev = cur;
-            std::thread::sleep(Duration::from_millis(if fg { 8 } else { 120 }));
+            std::mem::swap(&mut prev, &mut cur);
+            let active = fg && (capture || (map.enabled && (pad_present || !binds.is_empty())));
+            let sleep_ms = if active { 8 } else if fg { 120 } else { 150 };
+            std::thread::sleep(Duration::from_millis(sleep_ms));
         }
     });
 }

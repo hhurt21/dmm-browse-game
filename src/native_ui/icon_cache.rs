@@ -19,7 +19,7 @@ use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 pub type Pixels = (u32, u32, Vec<u8>);
 
 const MAX_SIDE: u32 = 256;
-const MAX_ENTRIES: usize = 400;
+const MAX_ENTRIES: usize = 200;
 
 struct Store {
     done: HashMap<String, Option<Pixels>>,

@@ -184,7 +184,7 @@ unsafe fn read(h: HANDLE) -> (u64, u64) {
     };
     let (mut a, mut b, mut k, mut u) = Default::default();
     let cpu = if GetProcessTimes(h, &mut a, &mut b, &mut k, &mut u).is_ok() {
-        ft(k) + ft(u)
+        ft(k).saturating_add(ft(u))
     } else {
         0
     };
@@ -245,7 +245,7 @@ impl Sampler {
             unsafe {
                 if let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
                     let (m, c) = read(h);
-                    total += m;
+                    total = total.saturating_add(m);
                     cpu_now.insert(pid, c);
                     let _ = CloseHandle(h);
                 } else {
@@ -276,15 +276,22 @@ impl Sampler {
         let mut cpu_percent = 0.0;
         let mut top_core_percent = 0.0;
         if let Some((t0, prev)) = &self.last {
-            let deltas: Vec<u64> = cpu_now
-                .iter()
-                .filter_map(|(pid, c)| prev.get(pid).map(|p| c.saturating_sub(*p)))
-                .collect();
-            let wall = now.duration_since(*t0).as_secs_f32();
+            let wall = now.saturating_duration_since(*t0).as_secs_f32();
             if wall > 0.0 {
+                let mut sum_delta = 0u64;
+                let mut max_delta = 0u64;
+                for (pid, c) in &cpu_now {
+                    if let Some(p) = prev.get(pid) {
+                        let d = c.saturating_sub(*p);
+                        sum_delta = sum_delta.saturating_add(d);
+                        if d > max_delta {
+                            max_delta = d;
+                        }
+                    }
+                }
                 let core = |d: u64| (d as f32 / 1e7) / wall * 100.0;
-                cpu_percent = core(deltas.iter().sum()) / self.cores.max(1.0);
-                top_core_percent = deltas.iter().map(|d| core(*d)).fold(0.0, f32::max);
+                cpu_percent = core(sum_delta) / self.cores.max(1.0);
+                top_core_percent = core(max_delta);
             }
         }
         let processes = cpu_now.len();

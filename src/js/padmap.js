@@ -47,10 +47,17 @@
     // 割り当て画面を開いている間に置き方が変わったら（超解像を止めたときなど）描き直す
     if (st && st.step !== "range") render();
   };
+  let rectTicks = 0;
+  let rectResizeTimer = null;
   setInterval(() => {
-    if (!document.hidden) reportRect();
+    if (document.hidden) return;
+    rectTicks += 1;
+    if (st || rectTicks <= 10 || (rectTicks % 4) === 0) reportRect();
   }, 1000);
-  window.addEventListener("resize", () => setTimeout(reportRect, 200));
+  window.addEventListener("resize", () => {
+    if (rectResizeTimer) clearTimeout(rectResizeTimer);
+    rectResizeTimer = setTimeout(() => { rectResizeTimer = null; reportRect(); }, 200);
+  });
 
   // ---- 割り当て画面 ----
   let st = null; // { game, title, binds, cursor, enabled, pad, actions, padNames, step, kind, pending, panelLeft, msg }

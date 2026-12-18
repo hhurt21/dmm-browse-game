@@ -1,7 +1,6 @@
 //! 内蔵タイマー＆リマインダー管理（timers.json）。
 //! 遠征・スタミナ回復などのカウントダウン通知や、デイリー更新時刻の毎日通知を提供する。
 
-use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,7 +36,7 @@ pub fn norm_timer_action(raw: &str) -> String {
 impl TimerItem {
     pub fn to_json(&self, now_unix: i64) -> Value {
         let remaining_secs = if self.kind == "countdown" && self.enabled {
-            (self.fire_at_unix - now_unix).max(0)
+            self.fire_at_unix.saturating_sub(now_unix).max(0)
         } else {
             0
         };
@@ -105,13 +104,11 @@ impl TimerStore {
     pub fn load(dir: &Path) -> Self {
         let p = dir.join("timers.json");
         let mut store = TimerStore { items: Vec::new(), next_id: 1 };
-        if let Ok(text) = fs::read_to_string(&p) {
-            if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&text) {
-                for v in arr {
-                    if let Some(item) = TimerItem::from_json(&v) {
-                        store.next_id = store.next_id.max(item.id + 1);
-                        store.items.push(item);
-                    }
+        if let Some(Value::Array(arr)) = crate::config::read_json(&p) {
+            for v in arr {
+                if let Some(item) = TimerItem::from_json(&v) {
+                    store.next_id = store.next_id.max(item.id.saturating_add(1));
+                    store.items.push(item);
                 }
             }
         }
@@ -138,7 +135,7 @@ impl TimerStore {
                 })
             })
             .collect();
-        if let Ok(text) = serde_json::to_string_pretty(&arr) {
+        if let Ok(text) = serde_json::to_string_pretty(&Value::Array(arr)) {
             crate::bg_worker::write(dir.join("timers.json"), text.into_bytes());
         }
     }
@@ -154,7 +151,7 @@ impl TimerStore {
     ) -> TimerItem {
         let mins = mins.clamp(1, 24 * 60);
         let id = self.next_id.max(1);
-        self.next_id = id + 1;
+        self.next_id = id.saturating_add(1);
         let clean = label.trim();
         let item = TimerItem {
             id,
@@ -194,7 +191,7 @@ impl TimerStore {
         let hour = hour.min(23);
         let minute = minute.min(59);
         let id = self.next_id.max(1);
-        self.next_id = id + 1;
+        self.next_id = id.saturating_add(1);
         let clean = label.trim();
         let item = TimerItem {
             id,

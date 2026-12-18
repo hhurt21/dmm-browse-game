@@ -261,6 +261,9 @@ unsafe fn open_capture(target_pid: u32, prefer_process_loopback: bool, no_fallba
     {
         // AUTOCONVERTPCM が使えない環境向けにミックスフォーマットで初期化を試みる
         let mix_ptr = client.GetMixFormat().map_err(|_| "IAudioClient::Initialize failed".to_string())?;
+        if mix_ptr.is_null() {
+            return Err("GetMixFormat returned null".to_string());
+        }
         let mix = *mix_ptr;
         native_channels = mix.nChannels.max(1);
         native_rate = mix.nSamplesPerSec.max(8000);
@@ -378,7 +381,7 @@ fn run_audio_thread(
 
             let mut now_qpc = 0i64;
             let _ = QueryPerformanceCounter(&mut now_qpc);
-            let elapsed_100ns = (((now_qpc - t0_qpc).max(0) as i128 * 10_000_000) / (qpc_freq.max(1) as i128)) as i64;
+            let elapsed_100ns = (((now_qpc.saturating_sub(t0_qpc)).max(0) as i128 * 10_000_000) / (qpc_freq.max(1) as i128)) as i64;
             let mut got_packet = false;
             let mut lost = false;
 
@@ -504,11 +507,11 @@ unsafe fn convert_native_to_48k_s16(
         let ch_idx = ch.min(channels - 1);
         if is_float && bits == 32 {
             let fptr = ptr as *const f32;
-            let v = *fptr.add(frame_idx * channels + ch_idx);
+            let v = std::ptr::read_unaligned(fptr.add(frame_idx * channels + ch_idx));
             (v.clamp(-1.0, 1.0) * 32767.0).round() as i16
         } else if bits == 16 {
             let iptr = ptr as *const i16;
-            *iptr.add(frame_idx * channels + ch_idx)
+            std::ptr::read_unaligned(iptr.add(frame_idx * channels + ch_idx))
         } else {
             0
         }

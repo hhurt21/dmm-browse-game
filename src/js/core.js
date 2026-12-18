@@ -922,7 +922,7 @@ ${frameCss}`;
       });
     }
     if (!pollTimer && (!target || !cfg.hide_outer_dom)) {
-      pollTimer = setInterval(apply, 2000);
+      pollTimer = setInterval(() => { if (!document.hidden) apply(); }, 2000);
     }
   };
 
@@ -947,7 +947,7 @@ ${frameCss}`;
     }
     if (isDmmBrowsePage) {
       setInterval(() => {
-        if (location.pathname !== detailPath || isPlaceholderTitle(detailTitle)) syncDetailAddBar();
+        if (!document.hidden && (location.pathname !== detailPath || isPlaceholderTitle(detailTitle))) syncDetailAddBar();
       }, 1500);
     }
   };

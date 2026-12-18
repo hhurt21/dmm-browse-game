@@ -566,7 +566,7 @@ pub fn check_latest_github_release(current_ver: &str) -> Option<(String, String)
         Some("Accept: application/vnd.github+json\r\n"),
         256 * 1024,
     )?;
-    let v: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let v: serde_json::Value = std::str::from_utf8(&bytes).ok().and_then(|s| serde_json::from_str(s).ok())?;
     let tag = v["tag_name"].as_str()?.trim().to_string();
     let html_url = v["html_url"].as_str()?.trim().to_string();
     if is_newer_version(current_ver, &tag) {

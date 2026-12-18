@@ -92,21 +92,31 @@ unsafe fn run() {
     let _ = RegisterClassW(&wc);
     let Some(memo_w) = make(cls, 200) else { return };
     let mut memo_shown = false;
+    let mut last_memo: Option<(i32, i32, String)> = None;
     let mut idle = 0u32;
     loop {
         let s = with(|s| s.clone());
         if s.memo_on && s.anchor != 0 {
             let mut wr = RECT::default();
             if windows::Win32::UI::WindowsAndMessaging::GetWindowRect(HWND(s.anchor as *mut _), &mut wr).is_ok() {
-                let lines = s.memo.lines().count().clamp(1, 14) as i32;
-                let (mw, mh) = (310, 16 + lines * 20);
-                let _ = SetWindowPos(memo_w, Some(HWND_TOPMOST), wr.right - mw - 16, wr.top + 40, mw, mh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                paint_text(memo_w, &s.memo, 0x00201810, 0x00F0F0F0, 0x00FFC66B);
+                let changed = !memo_shown
+                    || last_memo
+                        .as_ref()
+                        .map(|(rx, ry, t)| *rx != wr.right || *ry != wr.top || t != &s.memo)
+                        .unwrap_or(true);
+                if changed {
+                    let lines = s.memo.lines().count().clamp(1, 14) as i32;
+                    let (mw, mh) = (310, 16 + lines * 20);
+                    let _ = SetWindowPos(memo_w, Some(HWND_TOPMOST), wr.right - mw - 16, wr.top + 40, mw, mh, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    paint_text(memo_w, &s.memo, 0x00201810, 0x00F0F0F0, 0x00FFC66B);
+                    last_memo = Some((wr.right, wr.top, s.memo.clone()));
+                }
                 memo_shown = true;
             }
         } else if memo_shown {
             let _ = ShowWindow(memo_w, SW_HIDE);
             memo_shown = false;
+            last_memo = None;
         }
         let mut msg = MSG::default();
         while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {

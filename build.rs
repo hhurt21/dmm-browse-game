@@ -14,33 +14,138 @@ extern "system" {
     fn CloseCompressor(handle: usize) -> i32;
 }
 
-fn minify_text_asset(data: &[u8], is_hlsl: bool) -> Vec<u8> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AssetKind {
+    Plain,
+    Hlsl,
+    Js,
+}
+
+fn js_prev_allows_regex(out: &str) -> bool {
+    let trimmed = out.trim_end_matches([' ', '\t', '\r']);
+    let Some(last) = trimmed.chars().next_back() else {
+        return true;
+    };
+    if matches!(last, '=' | '(' | '[' | '{' | ',' | ';' | ':' | '!' | '&' | '|' | '?' | '+' | '-' | '*' | '%' | '^' | '~' | '<' | '>' | '\n') {
+        return true;
+    }
+    if last.is_ascii_alphanumeric() || last == '_' || last == '$' {
+        let word_start = trimmed
+            .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        return matches!(&trimmed[word_start..], "return" | "case" | "throw" | "in" | "of" | "typeof" | "void" | "delete" | "new" | "else" | "do" | "yield" | "await");
+    }
+    false
+}
+
+/// 文字列・テンプレートリテラル・正規表現リテラルを壊さずに JS のコメントを除去する
+fn strip_js_comments(src: &str) -> String {
+    let b = src.as_bytes();
+    let n = b.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        let c = b[i];
+        if c == b'\'' || c == b'"' || c == b'`' {
+            let q = c;
+            let start = i;
+            i += 1;
+            while i < n {
+                if b[i] == b'\\' && i + 1 < n {
+                    i += 2;
+                    continue;
+                }
+                if b[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            out.push_str(&src[start..i]);
+            continue;
+        }
+        if c == b'/' && i + 1 < n {
+            if b[i + 1] == b'/' {
+                i += 2;
+                while i < n && b[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if b[i + 1] == b'*' {
+                i += 2;
+                while i + 1 < n && !(b[i] == b'*' && b[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(n);
+                if !out.ends_with([' ', '\t', '\n']) {
+                    out.push(' ');
+                }
+                continue;
+            }
+            if js_prev_allows_regex(&out) {
+                let start = i;
+                i += 1;
+                let mut in_class = false;
+                while i < n && b[i] != b'\n' {
+                    if b[i] == b'\\' && i + 1 < n {
+                        i += 2;
+                        continue;
+                    }
+                    if b[i] == b'[' {
+                        in_class = true;
+                    } else if b[i] == b']' {
+                        in_class = false;
+                    } else if b[i] == b'/' && !in_class {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                out.push_str(&src[start..i]);
+                continue;
+            }
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn minify_text_asset(data: &[u8], kind: AssetKind) -> Vec<u8> {
     let Ok(text) = std::str::from_utf8(data) else {
         return data.to_vec();
     };
-    let mut cleaned = String::with_capacity(text.len());
-    if is_hlsl {
-        let mut rest = text;
-        while let Some(start) = rest.find("/*") {
-            cleaned.push_str(&rest[..start]);
-            if let Some(end) = rest[start + 2..].find("*/") {
-                rest = &rest[start + 2 + end + 2..];
-            } else {
-                rest = "";
-                break;
+    let cleaned = match kind {
+        AssetKind::Hlsl => {
+            let mut c = String::with_capacity(text.len());
+            let mut rest = text;
+            while let Some(start) = rest.find("/*") {
+                c.push_str(&rest[..start]);
+                if let Some(end) = rest[start + 2..].find("*/") {
+                    rest = &rest[start + 2 + end + 2..];
+                } else {
+                    rest = "";
+                    break;
+                }
             }
+            c.push_str(rest);
+            c
         }
-        cleaned.push_str(rest);
-    }
-    let src = if is_hlsl { cleaned.as_str() } else { text };
+        AssetKind::Js => strip_js_comments(text),
+        AssetKind::Plain => String::new(),
+    };
+    let src = if kind == AssetKind::Plain { text } else { cleaned.as_str() };
     let mut out = String::with_capacity(src.len());
     for line in src.lines() {
-        let s = if is_hlsl { line.split("//").next().unwrap_or("") } else { line };
+        let s = if kind == AssetKind::Hlsl { line.split("//").next().unwrap_or("") } else { line };
         let trimmed = s.trim();
-        if trimmed.is_empty() || (!is_hlsl && trimmed.starts_with("//")) {
+        if trimmed.is_empty() {
             continue;
         }
-        if is_hlsl && !trimmed.starts_with('#') {
+        if kind == AssetKind::Hlsl && !trimmed.starts_with('#') {
             let mut prev_ws = false;
             for ch in trimmed.chars() {
                 if ch.is_ascii_whitespace() {
@@ -79,8 +184,8 @@ fn lzms_compress_bytes(data: &[u8], out_name: &str) {
     }
 }
 
-fn push_packed_chunk(pack: &mut Vec<u8>, raw: &[u8], is_hlsl: bool) {
-    let min = minify_text_asset(raw, is_hlsl);
+fn push_packed_chunk(pack: &mut Vec<u8>, raw: &[u8], kind: AssetKind) {
+    let min = minify_text_asset(raw, kind);
     pack.extend_from_slice(&(min.len() as u32).to_le_bytes());
     pack.extend_from_slice(&min);
 }
@@ -131,25 +236,25 @@ fn main() {
         js_combined.extend_from_slice(&std::fs::read(p).expect("JS 分割アセットを読み込めませんでした"));
         js_combined.push(b'\n');
     }
-    push_packed_chunk(&mut pack, &js_combined, false);
-    for (p, is_hlsl) in [
-        ("src/shader.hlsl", true),
-        ("src/anime4k_cnn.hlsl", true),
-        ("src/recorder/bgra_to_nv12.hlsl", true),
-        ("src/shader_prelude.hlsl", true),
-        ("src/preset_catalog.tsv", false),
+    push_packed_chunk(&mut pack, &js_combined, AssetKind::Js);
+    for (p, kind) in [
+        ("src/shader.hlsl", AssetKind::Hlsl),
+        ("src/anime4k_cnn.hlsl", AssetKind::Hlsl),
+        ("src/recorder/bgra_to_nv12.hlsl", AssetKind::Hlsl),
+        ("src/shader_prelude.hlsl", AssetKind::Hlsl),
+        ("src/preset_catalog.tsv", AssetKind::Plain),
     ] {
         println!("cargo:rerun-if-changed={p}");
         let raw = std::fs::read(p).expect("アセットを読み込めませんでした");
-        push_packed_chunk(&mut pack, &raw, is_hlsl);
+        push_packed_chunk(&mut pack, &raw, kind);
     }
     println!("cargo:rerun-if-changed=src/native_ui/settings_f9.rs");
-    push_packed_chunk(&mut pack, f9_index("src/native_ui/settings_f9.rs").as_bytes(), false);
+    push_packed_chunk(&mut pack, f9_index("src/native_ui/settings_f9.rs").as_bytes(), AssetKind::Plain);
     println!("cargo:rerun-if-changed=src/whats_new.txt");
-    push_packed_chunk(&mut pack, &std::fs::read("src/whats_new.txt").expect("whats_new.txt を読めませんでした"), false);
+    push_packed_chunk(&mut pack, &std::fs::read("src/whats_new.txt").expect("whats_new.txt を読めませんでした"), AssetKind::Plain);
     // 英語の画面の表（src/i18n.rs）
     println!("cargo:rerun-if-changed=src/i18n_en.txt");
-    push_packed_chunk(&mut pack, &std::fs::read("src/i18n_en.txt").expect("i18n_en.txt を読めませんでした"), false);
+    push_packed_chunk(&mut pack, &std::fs::read("src/i18n_en.txt").expect("i18n_en.txt を読めませんでした"), AssetKind::Plain);
     lzms_compress_bytes(&pack, "assets_pack.lzms");
 }
 
