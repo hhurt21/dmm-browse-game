@@ -22,10 +22,12 @@ jobs:
         run: cargo clippy --all-targets -- -D warnings
       - name: テスト
         run: cargo test
-      - name: 配布ファイルの大きさ（上限 3.0 MB・stable ビルドでの目安）
+      - name: 小さい exe を作る道具（nightly・標準ライブラリのソース。版は固定）
+        run: rustup toolchain install nightly-2026-11-28 --profile minimal --component rust-src
+      - name: 配布ファイルの大きさ（上限 3.0 MB・公開するものと同じ作り方）
         shell: pwsh
         run: |
-          cargo build --release
-          $mb = (Get-Item target\release\browser-game-launcher.exe).Length / 1MB
+          .\tools\build_slim.ps1 -TargetDir "$PWD\target\slim" -Toolchain nightly-2026-11-28
+          $mb = (Get-Item target\slim\x86_64-pc-windows-msvc\release\browser-game-launcher.exe).Length / 1MB
           Write-Output ("exe: {0:N3} MB" -f $mb)
-          if ($mb -gt 3.0) { throw "exe が大きすぎます（stable ビルドで 3.0 MB 超）" }
+          if ($mb -gt 3.0) { throw "exe が大きすぎます（3.0 MB 超）" }

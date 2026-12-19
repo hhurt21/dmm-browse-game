@@ -26,16 +26,18 @@ jobs:
           cargo clippy --all-targets -- -D warnings
           cargo test --release
 
+      - name: 小さい exe を作る道具（nightly・標準ライブラリのソース。版は固定）
+        run: rustup toolchain install nightly-2026-11-28 --profile minimal --component rust-src
       - name: build release binary
         id: build
         shell: pwsh
         run: |
-          cargo build --release
+          .\tools\build_slim.ps1 -TargetDir "$PWD\target\slim" -Toolchain nightly-2026-11-28
           $cargo = Get-Content Cargo.toml -Raw
           if ($cargo -notmatch '(?m)^version\s*=\s*"([^"]+)"') { throw "Cargo.toml version not found" }
           $ver = $Matches[1]
           $tag = if ("${{ github.ref_name }}" -match '^v') { "${{ github.ref_name }}" } else { "v$ver" }
-          $exe = "target\release\browser-game-launcher.exe"
+          $exe = "target\slim\x86_64-pc-windows-msvc\release\browser-game-launcher.exe"
           $mb = (Get-Item $exe).Length / 1MB
           if ($mb -gt 3.0) { throw "exe size exceeds 3.0 MB ($mb MB)" }
           "tag=$tag" >> $env:GITHUB_OUTPUT
