@@ -79,8 +79,20 @@ pub fn is_favorite(favs: &BTreeSet<String>, name: &str) -> bool {
 struct MediaEntry {
     path: PathBuf,
     name: String,
+    /// ギャラリーと同じ「ゲーム/年-月/ファイル」の形。お気に入りはこの名前で覚えている
+    rel: String,
     size: u64,
     mtime: SystemTime,
+}
+
+impl MediaEntry {
+    fn protected(&self, favs: &BTreeSet<String>) -> bool {
+        is_favorite(favs, &self.name) || favs.contains(&self.rel)
+    }
+}
+
+fn rel_name(root: &Path, p: &Path) -> String {
+    p.strip_prefix(root).unwrap_or(p).to_string_lossy().replace('\\', "/")
 }
 
 fn is_media_file(name: &str) -> bool {
@@ -104,7 +116,7 @@ fn collect_media(app_dir: &Path, rec_dir: &Path) -> Vec<MediaEntry> {
     let mut out = Vec::new();
     for root in ["shots", "recordings", "clips"] {
         let base = app_dir.join(root);
-        let mut stack = vec![base];
+        let mut stack = vec![base.clone()];
         while let Some(dir) = stack.pop() {
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for e in rd.flatten() {
@@ -119,7 +131,8 @@ fn collect_media(app_dir: &Path, rec_dir: &Path) -> Vec<MediaEntry> {
                 }
                 if let Ok(meta) = e.metadata() {
                     let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                    out.push(MediaEntry { path: p, name, size: meta.len(), mtime });
+                    let rel = rel_name(&base, &p);
+                    out.push(MediaEntry { path: p, name, rel, size: meta.len(), mtime });
                 }
             }
         }
@@ -139,7 +152,9 @@ fn collect_media(app_dir: &Path, rec_dir: &Path) -> Vec<MediaEntry> {
                         continue;
                     }
                     let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-                    out.push(MediaEntry { path: e.path(), name, size: meta.len(), mtime });
+                    let path = e.path();
+                    let rel = rel_name(rec_dir, &path);
+                    out.push(MediaEntry { path, name, rel, size: meta.len(), mtime });
                 }
             }
         }
@@ -165,7 +180,7 @@ fn run_cleanup_at(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig, now: S
 
     let mut kept = Vec::with_capacity(entries.len());
     for e in entries {
-        let protected = is_favorite(&favs, &e.name);
+        let protected = e.protected(&favs);
         let expired = !protected
             && max_age
                 .and_then(|lim| now.duration_since(e.mtime).ok().map(|age| age > lim))
@@ -185,7 +200,7 @@ fn run_cleanup_at(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig, now: S
             if total <= limit_bytes {
                 break;
             }
-            if is_favorite(&favs, &e.name) {
+            if e.protected(&favs) {
                 continue;
             }
             if std::fs::remove_file(&e.path).is_ok() {
@@ -262,6 +277,23 @@ mod tests {
         assert!(!old_p.exists());
         assert!(!new_p.exists());
         assert!(fav_p.exists());
+    }
+
+    /// ギャラリーの ★ は「ゲーム/年-月/ファイル」で覚える
+    #[test]
+    fn favorite_in_game_folder_is_kept() {
+        let dir = crate::test_util::TestTempDir::new("dfp_rot_fav");
+        let month = dir.join("shots").join("aigis").join("2026-12");
+        std::fs::create_dir_all(&month).unwrap();
+        for n in ["star.png", "plain.png"] {
+            std::fs::write(month.join(n), vec![0u8; 8]).unwrap();
+        }
+        std::fs::write(dir.join(FAV_FILE), br#"["aigis/2026-12/star.png"]"#).unwrap();
+        let cfg = StorageRotConfig { enabled: true, max_gb: 0, max_days: 7 };
+        let future = SystemTime::now() + Duration::from_secs(10 * 86400);
+        assert_eq!(run_cleanup_at(&dir, &dir.join("recordings"), &cfg, future).0, 1);
+        assert!(month.join("star.png").exists());
+        assert!(!month.join("plain.png").exists());
     }
 
     #[test]

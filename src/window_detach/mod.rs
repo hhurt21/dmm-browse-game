@@ -492,6 +492,11 @@ pub fn outer_bounds(id: usize) -> Option<[i32; 4]> {
 
 /// タブが無くなった窓を閉じる（tao の Window を捨てると HWND も消える）。閉じた窓の番号を返す
 pub fn prune_empty() -> Vec<usize> {
+    // 閉じる窓に付けていた設定・通知などを先にメインへ戻す（REG を借りたまま呼ばない）
+    let closing: Vec<isize> = REG.with(|r| r.borrow().wins.iter().filter(|w| w.tabs.is_empty()).map(|w| w.hwnd).collect());
+    for hwnd in closing {
+        crate::native_host::release_popups_of(hwnd);
+    }
     REG.with(|r| {
         let mut reg = r.borrow_mut();
         let gone: Vec<usize> = reg.wins.iter().filter(|w| w.tabs.is_empty()).map(|w| w.id).collect();

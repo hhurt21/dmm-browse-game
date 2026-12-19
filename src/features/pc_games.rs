@@ -301,6 +301,8 @@ pub struct PcStore {
     pub external: ExternalLauncherCfg,
     pub show_uninstalled: bool,
     pub sort_mode: String,
+    /// ユーザーが一覧から消した、自動検出のゲーム。起動時の自動検出では戻さない
+    pub removed_ids: Vec<String>,
 }
 
 impl Default for PcStore {
@@ -311,6 +313,7 @@ impl Default for PcStore {
             external: ExternalLauncherCfg::default(),
             show_uninstalled: false,
             sort_mode: "favorite".to_string(),
+            removed_ids: Vec::new(),
         }
     }
 }
@@ -335,18 +338,22 @@ impl PcStore {
                 external: ext,
                 show_uninstalled: v["show_uninstalled"].as_bool().unwrap_or(false),
                 sort_mode: norm_pc_sort(v["sort_mode"].as_str().unwrap_or("favorite")),
+                removed_ids: v["removed_ids"]
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+                    .unwrap_or_default(),
             }
         } else {
             PcStore::default()
         };
         // 初回または空のときは自動で dmmgame.cnf + Steam/Epic をスキャン。既存リストがある場合も Steam を自動検出する
         if store.games.is_empty() {
-            let (added, _) = store.rescan_default();
+            let (added, _) = store.merge_auto(scan_default());
             if added > 0 {
                 store.save(dir);
             }
         } else if !cfg!(test) {
-            let (added, updated) = store.rescan_steam();
+            let (added, updated) = store.merge_auto(super::stores::scan_steam());
             if added > 0 || updated > 0 {
                 store.save(dir);
             }
@@ -360,6 +367,7 @@ impl PcStore {
             "version": 1,
             "show_uninstalled": self.show_uninstalled,
             "sort_mode": self.sort_mode,
+            "removed_ids": self.removed_ids,
             "external": self.external.to_json(),
             "games": self.games.iter().map(PcGame::to_json).collect::<Vec<_>>(),
             "groups": self.groups.iter().map(PcGroup::to_json).collect::<Vec<_>>(),
@@ -396,15 +404,30 @@ impl PcStore {
         n
     }
 
+    /// 「再検出」ボタン：前に消したゲームも、ここで見つかれば戻す
     pub fn rescan_default(&mut self) -> (usize, usize) {
-        let mut detected = default_dmm_cnf_path().map(|cnf| scan_dmm_cnf(&cnf)).unwrap_or_default();
-        // 改善案：Steam・Epic Games のインストール済みゲームも読む（読み取り専用）
-        detected.extend(super::stores::scan_all());
-        self.merge_detected(detected)
+        self.removed_ids.clear();
+        self.merge_detected(scan_default())
     }
 
     pub fn rescan_steam(&mut self) -> (usize, usize) {
+        self.removed_ids.retain(|id| !id.starts_with("steam_"));
         self.merge_detected(super::stores::scan_steam())
+    }
+
+    /// 起動時の自動検出：ユーザーが消したゲームは戻さない
+    fn merge_auto(&mut self, mut detected: Vec<PcGame>) -> (usize, usize) {
+        detected.retain(|d| !self.removed_ids.iter().any(|id| id.eq_ignore_ascii_case(&d.id)));
+        self.merge_detected(detected)
+    }
+
+    /// 一覧から消す。自動検出のゲームは、次の起動で戻らないよう覚えておく
+    pub fn remove_game(&mut self, id: &str) {
+        let auto = self.games.iter().any(|g| g.id == id && g.game_type != "CUSTOM");
+        if auto && !self.removed_ids.iter().any(|x| x == id) {
+            self.removed_ids.push(id.to_string());
+        }
+        self.games.retain(|g| g.id != id);
     }
 
     /// 検出一覧を既存リストにマージする（ユーザー設定・プレイ時間・お気に入りは上書きしない）
@@ -509,6 +532,13 @@ impl PcStore {
             "sort_mode": self.sort_mode,
         })
     }
+}
+
+/// DMM GAME PLAYER の構成と、Steam・Epic Games のインストール済みゲームを読む（読み取り専用）
+fn scan_default() -> Vec<PcGame> {
+    let mut detected = default_dmm_cnf_path().map(|cnf| scan_dmm_cnf(&cnf)).unwrap_or_default();
+    detected.extend(super::stores::scan_all());
+    detected
 }
 
 /// `%APPDATA%\dmmgameplayer5\dmmgame.cnf` の既定パス
@@ -1374,6 +1404,24 @@ mod tests {
         assert_eq!(store.games[0].launch_args, "-popupwindow");
         assert_eq!(store.games[0].play_secs_total, 120);
         assert_eq!(store.games[0].version, "0.2");
+    }
+
+    #[test]
+    fn removed_games_do_not_come_back_at_startup() {
+        let steam = |n: u32| PcGame::new_detected(format!("steam_{n}"), "STEAM".into(), "C:\\s".into(), String::new(), String::new(), true);
+        let tmp = crate::test_util::TestTempDir::new("dmm_gd_pc_removed");
+        let mut s = PcStore::default();
+        s.games = vec![steam(1), steam(2)];
+        s.remove_game("steam_1");
+        s.save(&tmp);
+        let mut s = PcStore::load(&tmp);
+        assert_eq!(s.removed_ids, vec!["steam_1".to_string()]);
+        assert_eq!(s.merge_auto(vec![steam(1), steam(2), steam(3)]), (1, 0), "消した 1 は戻らず、新しい 3 だけ足す");
+        assert!(!s.games.iter().any(|g| g.id == "steam_1"));
+        // 手で足したゲームは自動検出の対象ではないので覚えない
+        s.games.push(PcGame::new_detected("mine".into(), "CUSTOM".into(), String::new(), String::new(), String::new(), true));
+        s.remove_game("mine");
+        assert_eq!(s.removed_ids.len(), 1);
     }
 
     #[test]

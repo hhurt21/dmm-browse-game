@@ -933,8 +933,83 @@ pub fn load_games(dir: &Path) -> Vec<GameEntry> {
     Vec::new()
 }
 
+/// 子ウィンドウ（別プロセス）がゲーム一覧を保存するときの重ね合わせ。
+/// 起動時に読んだ一覧をそのまま書くと、その間に本体が足した・直した分を古い中身で消してしまうので、
+/// この窓で変えた所だけを、今のファイルの中身に重ねる
+#[derive(Default)]
+struct GamesMerge {
+    /// 起動時に読んだ中身（キー → JSON）
+    base: std::collections::BTreeMap<String, Value>,
+    /// この窓で一度でも変えた項目（キー, 項目名）。元の値に戻したときも、こちらの値を書く
+    touched: std::collections::BTreeSet<(String, String)>,
+    /// この窓の一覧に一度でもあったゲーム（あとで無くなったら、この窓で消したということ）
+    known: std::collections::BTreeSet<String>,
+}
+
+impl GamesMerge {
+    fn new(games: &[GameEntry]) -> Self {
+        GamesMerge {
+            base: games.iter().map(|g| (g.key(), g.to_json())).collect(),
+            touched: Default::default(),
+            known: games.iter().map(GameEntry::key).collect(),
+        }
+    }
+
+    fn merge(&mut self, ours: &[GameEntry], disk: Vec<Value>) -> Vec<Value> {
+        let ours: Vec<(String, Value)> = ours.iter().map(|g| (g.key(), g.to_json())).collect();
+        for (k, v) in &ours {
+            self.known.insert(k.clone());
+            if let (Some(b), Some(m)) = (self.base.get(k), v.as_object()) {
+                for (f, x) in m {
+                    if b.get(f) != Some(x) {
+                        self.touched.insert((k.clone(), f.clone()));
+                    }
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(disk.len() + 1);
+        let mut on_disk = std::collections::BTreeSet::new();
+        for mut d in disk {
+            let Some(k) = GameEntry::from_json(&d).map(|g| g.key()) else { continue };
+            on_disk.insert(k.clone());
+            match ours.iter().find(|o| o.0 == k) {
+                // この窓で足したゲーム
+                Some((_, v)) if !self.base.contains_key(&k) => out.push(v.clone()),
+                Some((_, v)) => {
+                    if let (Some(dm), Some(m)) = (d.as_object_mut(), v.as_object()) {
+                        for (f, x) in m {
+                            if self.touched.contains(&(k.clone(), f.clone())) {
+                                dm.insert(f.clone(), x.clone());
+                            }
+                        }
+                    }
+                    out.push(d);
+                }
+                // この窓で消した
+                None if self.known.contains(&k) => {}
+                // ほかの窓が足した
+                None => out.push(d),
+            }
+        }
+        // 起動時からあったのにファイルに無いものは、ほかの窓が消したので戻さない
+        out.extend(ours.into_iter().filter(|(k, _)| !on_disk.contains(k) && !self.base.contains_key(k)).map(|(_, v)| v));
+        out
+    }
+}
+
+static CHILD_GAMES: std::sync::Mutex<Option<GamesMerge>> = std::sync::Mutex::new(None);
+
+/// 子ウィンドウの起動時に 1 回呼ぶ。以後の save_games は、変えた所だけを重ねる
+pub fn set_child_games_base(games: &[GameEntry]) {
+    *CHILD_GAMES.lock().unwrap_or_else(|e| e.into_inner()) = Some(GamesMerge::new(games));
+}
+
 pub fn save_games(dir: &Path, games: &[GameEntry]) {
-    let arr = Value::Array(games.iter().map(GameEntry::to_json).collect());
+    let merged = CHILD_GAMES.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| match read_json(&dir.join("games.json")) {
+        Some(Value::Array(a)) => Some(m.merge(games, a)),
+        _ => None,
+    });
+    let arr = Value::Array(merged.unwrap_or_else(|| games.iter().map(GameEntry::to_json).collect()));
     if let Ok(text) = serde_json::to_string_pretty(&arr) {
         crate::bg_worker::write(dir.join("games.json"), text.into_bytes());
     }
@@ -1124,6 +1199,8 @@ pub struct Settings {
     pub clear_cache_next_boot: bool,
     /// v1.1.0：次の起動で IndexedDB / WebStorage / Cache を消す（ログインの Cookie は残す）
     pub clear_storage_next_boot: bool,
+    /// 保存データを消すプロファイル（空 = 標準）。別のプロファイルの起動で消さないように
+    pub clear_storage_profile: String,
     /// v1.1.0 ブラウザ高速化（再起動で反映）
     pub bs_disable_occlusion: bool,
     pub bs_quic: bool,
@@ -1240,6 +1317,7 @@ impl Default for Settings {
             shot_upscaled: true,
             clear_cache_next_boot: false,
             clear_storage_next_boot: false,
+            clear_storage_profile: String::new(),
             bs_disable_occlusion: true,
             bs_quic: true,
             bs_zero_copy: false,
@@ -1388,6 +1466,7 @@ impl Settings {
         if let Some(b) = v["shot_upscaled"].as_bool() { s.shot_upscaled = b; }
         if let Some(b) = v["clear_cache_next_boot"].as_bool() { s.clear_cache_next_boot = b; }
         if let Some(b) = v["clear_storage_next_boot"].as_bool() { s.clear_storage_next_boot = b; }
+        if let Some(p) = v["clear_storage_profile"].as_str() { s.clear_storage_profile = p.to_string(); }
         let bs = &v["browser_speed"];
         if let Some(b) = bs["disable_win_occlusion"].as_bool() { s.bs_disable_occlusion = b; }
         if let Some(b) = bs["enable_quic"].as_bool() { s.bs_quic = b; }
@@ -1538,6 +1617,7 @@ impl Settings {
         m.insert("shot_upscaled".into(), json!(self.shot_upscaled));
         m.insert("clear_cache_next_boot".into(), json!(self.clear_cache_next_boot));
         m.insert("clear_storage_next_boot".into(), json!(self.clear_storage_next_boot));
+        m.insert("clear_storage_profile".into(), json!(self.clear_storage_profile));
         m.insert(
             "browser_speed".into(),
             json!({
@@ -2125,5 +2205,36 @@ mod read_json_tests {
         assert!(read_json(&p).is_none());
         let kept = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("games.json.broken-"));
         assert!(kept);
+    }
+}
+
+#[cfg(test)]
+mod child_games_tests {
+    use super::*;
+
+    fn game(id: &str, name: &str) -> GameEntry {
+        GameEntry::from_json(&json!({ "id": id, "name": name, "host": HOST_DMM })).unwrap()
+    }
+
+    fn names(v: &[Value]) -> Vec<String> {
+        v.iter().map(|x| format!("{}={}", x["id"].as_str().unwrap(), x["name"].as_str().unwrap())).collect()
+    }
+
+    #[test]
+    fn child_window_writes_only_what_it_changed() {
+        let mut m = GamesMerge::new(&[game("a", "A"), game("b", "B"), game("c", "C")]);
+        // この窓：a の音量を変え、c を消し、e を足した。本体：a の名前を直し、b を消し、d を足した
+        let mut a = game("a", "A");
+        a.volume = 33;
+        let ours = vec![a.clone(), game("b", "B"), game("e", "E")];
+        let disk = vec![game("a", "A2").to_json(), game("c", "C").to_json(), game("d", "D").to_json()];
+        let out = m.merge(&ours, disk);
+        assert_eq!(names(&out), ["a=A2", "d=D", "e=E"]);
+        assert_eq!(out[0]["volume"], json!(33));
+        // 音量を元に戻し、足した e を消したら、それも書く
+        let ours = vec![game("a", "A"), game("b", "B")];
+        let out = m.merge(&ours, out);
+        assert_eq!(names(&out), ["a=A2", "d=D"]);
+        assert_eq!(out[0]["volume"], game("a", "A").to_json()["volume"]);
     }
 }

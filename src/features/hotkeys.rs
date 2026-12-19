@@ -101,6 +101,13 @@ impl HotkeyMap {
                     }
                 }
             }
+            // 更新で増えた操作（保存に無いもの）の初期のキーが、ユーザーの割り当てと同じなら無効で始める
+            for a in ACTIONS.iter().filter(|a| obj.get(a.id).is_none()) {
+                let def = HotkeyBind::new(a.def_mods, a.def_vk);
+                if ACTIONS.iter().any(|o| obj.get(o.id).is_some() && m.get(o.id) == def) {
+                    m.binds.insert(a.id.to_string(), HotkeyBind::new(0, 0));
+                }
+            }
         }
         m
     }
@@ -236,6 +243,22 @@ pub fn capture_pressed_combo() -> Option<HotkeyBind> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_action_does_not_steal_a_user_key() {
+        let (new, user) = (&ACTIONS[ACTIONS.len() - 1], &ACTIONS[0]);
+        let mut old = HotkeyMap::default();
+        old.set(user.id, HotkeyBind::new(new.def_mods, new.def_vk));
+        let mut v = old.to_value();
+        v.as_object_mut().unwrap().remove(new.id);
+        let m = HotkeyMap::from_json(&v);
+        assert!(m.get(new.id).is_disabled());
+        assert_eq!(m.get(user.id), HotkeyBind::new(new.def_mods, new.def_vk));
+        // ぶつからなければ初期のキーのまま
+        let mut v = HotkeyMap::default().to_value();
+        v.as_object_mut().unwrap().remove(new.id);
+        assert_eq!(HotkeyMap::from_json(&v), HotkeyMap::default());
+    }
 
     #[test]
     fn roundtrip_conflict_and_disable() {

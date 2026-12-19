@@ -451,9 +451,11 @@ impl SidePanel {
         let entry = self.data["kit"]["memos"].as_array().and_then(|a| a.iter().find(|m| m["game"].as_str() == Some(cur_key.as_str()))).cloned();
         let saved_text = entry.as_ref().and_then(|m| m["text"].as_str()).unwrap_or("").to_string();
         let overlay_on = entry.as_ref().and_then(|m| m["overlay"].as_bool()).unwrap_or(false);
-        let txt = ui.edit(ED_MEMO, Rect::new(x, y, w, 28.0), &saved_text, "「／」で改行（例: - [ ] 遠征回収／- [ ] 結晶任務）");
+        // 入力欄は 1 行なので、改行は「／」で見せる（チェックを付けた後は改行で保存されている）
+        let edit_text = saved_text.replace("\r\n", "\n").replace('\n', "／");
+        let txt = ui.edit(ED_MEMO, Rect::new(x, y, w, 28.0), &edit_text, "「／」で改行（例: - [ ] 遠征回収／- [ ] 結晶任務）");
         if self.memo_seeded != cur_key || self.memo_synced_text != saved_text {
-            ui.set_edit(ED_MEMO, &saved_text);
+            ui.set_edit(ED_MEMO, &edit_text);
             self.memo_seeded = cur_key.clone();
             self.memo_synced_text = saved_text.clone();
         }

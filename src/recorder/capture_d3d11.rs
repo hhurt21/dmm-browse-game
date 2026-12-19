@@ -31,6 +31,8 @@ struct TapInner {
 pub struct UpscalerFrameTap {
     active: AtomicBool,
     wants_upscaled: AtomicBool,
+    /// 超解像がいま絵を出しているか。止まっている間は録画側が窓の撮影に切り替える
+    live: AtomicBool,
     front_idx: AtomicU8,
     seq: AtomicU64,
     /// 録画側が読んでいて待たずに捨てたフレーム数（ガードレール2）
@@ -43,6 +45,7 @@ impl UpscalerFrameTap {
         UpscalerFrameTap {
             active: AtomicBool::new(false),
             wants_upscaled: AtomicBool::new(true),
+            live: AtomicBool::new(false),
             front_idx: AtomicU8::new(0),
             seq: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -61,6 +64,7 @@ impl UpscalerFrameTap {
         self.wants_upscaled.store(wants_upscaled, Ordering::Release);
         self.active.store(active, Ordering::Release);
         if !active {
+            self.mark_stopped();
             if let Ok(mut g) = self.inner.lock() {
                 g.rec_cache.clear();
                 for s in &mut g.slots {
@@ -72,6 +76,11 @@ impl UpscalerFrameTap {
                 g.pub_dev_ptr = 0;
             }
         }
+    }
+
+    /// 超解像が絵を出すのをやめた（停止・最小化・相手の窓の切り替え・描画の失敗）
+    pub fn mark_stopped(&self) {
+        self.live.store(false, Ordering::Release);
     }
 
     pub fn is_active(&self) -> bool {
@@ -169,13 +178,14 @@ impl UpscalerFrameTap {
                 ctx.Flush();
                 self.front_idx.store(back_idx as u8, Ordering::Release);
                 self.seq.fetch_add(1, Ordering::Release);
+                self.live.store(true, Ordering::Release);
             }
         }
     }
 
     /// 録画ワーカーの D3D11 デバイス上で最新共有テクスチャを取得する
     pub unsafe fn acquire_latest(&self, rec_device: &ID3D11Device) -> Option<(ID3D11Texture2D, u32, u32, u64)> {
-        if !self.is_active() {
+        if !self.is_active() || !self.live.load(Ordering::Acquire) {
             return None;
         }
         let seq = self.seq.load(Ordering::Acquire);

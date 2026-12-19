@@ -2054,3 +2054,7 @@ Save失敗: {}	Save failed: {}
 ﻿日時,ゲーム,種類,周回,メモ\n	
 ﻿日時,ゲーム,種類,周回,メモ\n2026-12-04 20:00:00,G,周回,1,\n2026-12-05 10:00:00,G,周回,2,\n2026-12-05 10:02:00,G,周回,3,\n2026-12-05 10:02:10,G,メモ,3,SR 1 枚\n2026-12-05 10:04:00,G,周回,4,\n2026-12-05 10:06:00,G,周回,5,\n2026-12-05 10:06:05,G,メモ,5,"SR 1 枚"\n2026-12-05 10:06:06,G,メモ,5,"金, 2"\n	
 アプリの操作：${a ? 	
+録画していた窓が閉じたので、録画を止めて保存します	The recorded window was closed, so recording is being stopped and saved
+ffmpeg の仕上げが {} 秒で終わりませんでした。途中のファイルを残しました：{}	ffmpeg did not finish within {} s. The partial file was kept: {}
+録画中に目隠しが別のゲームと入れ替わる・全画面録画に掛からない・長い録画が保存できない・末尾の音が切れる不具合を修正	Fixed recordings using another game's privacy mask, masks missing in full-screen recordings, long recordings failing to save, and audio cut off at the end
+分離ウィンドウを閉じると F9 や通知が出なくなる不具合、★付きの写真や動画が自動のお掃除で消える不具合などを修正	Fixed F9 and notifications not appearing after closing a detached window, and starred media being removed by automatic cleanup, among others

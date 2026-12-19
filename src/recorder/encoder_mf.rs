@@ -591,6 +591,31 @@ fn extract_h264_sps_pps(annex_b: &[u8]) -> Option<Vec<u8>> {
     if has_sps && has_pps { Some(out) } else { None }
 }
 
+/// 届いた音を前の続きにせず、届いた時刻から数え直すか。
+/// 一時停止のあとは時刻が飛ぶ。1 フレームに足りない残り（最大 21ms）につなげると、止めた分だけ音が前にずれたままになる
+fn audio_restarts_at(next_pts_100ns: i64, pending_bytes: usize, incoming_100ns: i64) -> bool {
+    const GAP_100NS: i64 = 500_000; // 50ms
+    let expected = next_pts_100ns + (pending_bytes as i64 / 4) * 10_000_000 / 48_000;
+    pending_bytes == 0 || incoming_100ns - expected > GAP_100NS
+}
+
+#[cfg(test)]
+mod audio_clock_tests {
+    use super::audio_restarts_at;
+
+    #[test]
+    fn audio_clock_jumps_after_pause_only() {
+        // 残りなし：いつも届いた時刻から
+        assert!(audio_restarts_at(0, 0, 123));
+        // 480 サンプル（10ms）残っていて、続きが届いた
+        assert!(!audio_restarts_at(1_000_000, 480 * 4, 1_100_000));
+        // 丸めの誤差くらいでは数え直さない
+        assert!(!audio_restarts_at(1_000_000, 480 * 4, 1_100_400));
+        // 5 秒止めたあと
+        assert!(audio_restarts_at(1_000_000, 480 * 4, 51_100_000));
+    }
+}
+
 pub struct MfAudioEncoder {
     mft: IMFTransform,
     _act: Option<IMFActivate>,
@@ -703,7 +728,8 @@ impl MfAudioEncoder {
         pts_100ns: i64,
         out_packets: &mut Vec<EncodedPacket>,
     ) -> Result<(), String> {
-        if self.pcm_pending.is_empty() {
+        if audio_restarts_at(self.next_pts_100ns, self.pcm_pending.len(), pts_100ns) {
+            self.pcm_pending.clear();
             self.next_pts_100ns = pts_100ns;
         }
         self.pcm_pending.extend_from_slice(pcm_s16le);

@@ -88,6 +88,8 @@ pub struct BgraToNv12Converter {
     staging: Option<ID3D11Texture2D>,
     vp_path: Option<VideoProcPath>,
     cs_path: Option<HlslCsPath>,
+    /// 目隠しを引くための、録る相手の sid（窓まるごと・PC 版は None）
+    pub mask_sid: Option<usize>,
 }
 
 impl BgraToNv12Converter {
@@ -144,6 +146,7 @@ impl BgraToNv12Converter {
         }
 
         Ok(BgraToNv12Converter {
+            mask_sid: None,
             device,
             ctx,
             out_w,
@@ -463,7 +466,7 @@ impl BgraToNv12Converter {
             cs.last_src_ptr = ptr;
             cs.last_src_srv = srv;
         }
-        let rects = crate::features::privacy::recording_masks();
+        let rects = crate::features::privacy::recording_masks(self.mask_sid);
         let mut masks = [[0f32; 4]; 8];
         for (i, r) in rects.iter().take(8).enumerate() {
             masks[i] = *r;

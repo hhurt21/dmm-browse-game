@@ -97,6 +97,106 @@ pub(crate) fn compute_tiles(
     calc_multiview_tiles(lw, lh, top_h, bh, &sids, MultiViewLayout::parse(&settings.mv_layout), spotlight)
 }
 
+/// 目隠し（#3）の範囲を、起動中の全部のゲームの録画へ写す（録画は sid ごとに自分の分だけを読む）
+pub(crate) fn sync_privacy_masks(sessions: &[Session], settings: &config::Settings) {
+    for s in sessions {
+        features::privacy::set_recording_masks(Some(s.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &s.key()));
+    }
+}
+
+/// ゲーム画面に対する割合の範囲を、`area`（x, y, 幅, 高さ）に置いたときの、録る範囲（cw×ch）に対する割合へ直す。はみ出した分は切る
+pub(crate) fn place_masks(masks: &[[f32; 4]], area: (f64, f64, f64, f64), cw: f64, ch: f64) -> Vec<[f32; 4]> {
+    let (x, y, w, h) = area;
+    let fx = |v: f32| (((x + v as f64 * w) / cw.max(1.0)).clamp(0.0, 1.0)) as f32;
+    let fy = |v: f32| (((y + v as f64 * h) / ch.max(1.0)).clamp(0.0, 1.0)) as f32;
+    masks.iter().map(|m| [fx(m[0]), fy(m[1]), fx(m[2]), fy(m[3])]).filter(|r| r[2] > r[0] && r[3] > r[1]).collect()
+}
+
+/// 1 本の録画に掛けられる数（8）に収まるまで、まとめても広がりが小さい 2 つを 1 つにする。隠し漏れは出さない
+pub(crate) fn merge_masks(mut rects: Vec<[f32; 4]>, max: usize) -> Vec<[f32; 4]> {
+    let area = |r: &[f32; 4]| (r[2] - r[0]) * (r[3] - r[1]);
+    while rects.len() > max.max(1) {
+        let mut best = (f32::MAX, 0, 1, rects[0]);
+        for i in 0..rects.len() {
+            for j in i + 1..rects.len() {
+                let (a, b) = (rects[i], rects[j]);
+                let u = [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])];
+                let grow = area(&u) - area(&a) - area(&b);
+                if grow < best.0 {
+                    best = (grow, i, j, u);
+                }
+            }
+        }
+        rects.remove(best.2);
+        rects[best.1] = best.3;
+    }
+    rects
+}
+
+/// 全画面録画（メイン窓まるごと）に掛ける目隠し。今見えているゲームの範囲を、窓の中の位置へ写す。
+/// `inset_px`：録るときに切り落とす下のキーバーの高さ（物理 px）。`spot_gpu`：超解像中のスポットライトのゲーム
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn full_window_masks(
+    window: &Window,
+    sessions: &[Session],
+    settings: &config::Settings,
+    vm: ViewMode,
+    tiles: &[TileRect],
+    single_gpu: bool,
+    spot_gpu: Option<usize>,
+    inset_px: i32,
+) -> Vec<[f32; 4]> {
+    if settings.v08.privacy_masks.is_empty() {
+        return Vec::new();
+    }
+    let dpi = window.scale_factor().max(0.5);
+    let phys = window.inner_size();
+    let cw = phys.width as f64 / dpi;
+    let ch = (phys.height as f64 - inset_px as f64) / dpi;
+    let mut out = Vec::new();
+    for s in sessions.iter().filter(|s| s.detached_win.is_none()) {
+        let masks = features::privacy::masks_for(&settings.v08.privacy_masks, &s.key());
+        if masks.is_empty() {
+            continue;
+        }
+        // ゲームを置ける枠（x, y, 幅, 高さ）と、左上に寄せて描くか（超解像中）
+        let (bx, by, bw, bh, gpu) = match vm {
+            ViewMode::Single(id) if id == s.sid => (0.0, 0.0, cw, (phys.height as f64 / dpi - bar_height(settings.show_keybar)).max(160.0), single_gpu),
+            ViewMode::MultiView => match tiles.iter().find(|t| t.sid == s.sid) {
+                Some(t) => (t.x as f64, t.game_y() as f64, t.w as f64, t.game_h() as f64, spot_gpu == Some(s.sid)),
+                None => continue,
+            },
+            _ => continue,
+        };
+        let entry = s.entry.as_ref();
+        let game_only = s.on_game_host && s.game_only && entry.map(|g| g.is_dmm()).unwrap_or(true);
+        let area = if !game_only {
+            (bx, by, bw, bh)
+        } else {
+            let (gw, gh) = (s.cur_w.max(320) as f64, s.cur_h.max(240) as f64);
+            let eff_int = settings.effective_integer_scale(entry);
+            let single = vm != ViewMode::MultiView;
+            let (sx, sy) = if single && gpu {
+                let z = gpu_capture_zoom(window, bar_height(settings.show_keybar), gw, gh);
+                (z, z)
+            } else if single && settings.stretch_fill && !eff_int {
+                ((bw / gw).clamp(0.4, 4.0), (bh / gh).clamp(0.4, 4.0))
+            } else {
+                let z = fit_zoom_area(bw, bh, eff_int, gw, gh);
+                (z, z)
+            };
+            let (dw, dh) = (gw * sx, gh * sy);
+            if gpu {
+                (bx, by, dw, dh)
+            } else {
+                (bx + (bw - dw) / 2.0, by + (bh - dh) / 2.0, dw, dh)
+            }
+        };
+        out.extend(place_masks(&masks, area, cw, ch));
+    }
+    merge_masks(out, features::privacy::MAX_MASKS_PER_GAME)
+}
+
 pub(crate) fn apply_mv_tile_order(sessions: &mut [Session], order: &[String]) {
     if order.is_empty() || sessions.len() < 2 {
         return;
@@ -559,7 +659,6 @@ pub(crate) fn close_modals(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 /// #60：1 本表示したゲームの新しい順
 static MRU: std::sync::Mutex<Vec<usize>> = std::sync::Mutex::new(Vec::new());
 
@@ -601,6 +700,7 @@ pub(crate) fn next_waiting(sids: &[usize], cur: Option<usize>, waiting: impl Fn(
         pick_previous_in(&h, cur, |_| true)
     }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn switch_view(
     window: &Window,
     launcher_host: &Option<winutil::ChildHost>,
@@ -668,5 +768,29 @@ mod tests {
         assert_eq!(pick_previous(None, None, None), None);
         // 2 番目のタブが閉じていても、その前の生きているタブへ戻れる
         assert_eq!(pick_previous_in(&[3, 2, 1], Some(3), |s| s != 2), Some(1));
+    }
+}
+
+#[cfg(test)]
+mod full_mask_tests {
+    use super::{merge_masks, place_masks};
+
+    #[test]
+    fn masks_follow_the_game_inside_the_window() {
+        // 1000x500 の窓の右半分（500x500）に置いたゲームの、左上 1/4
+        let r = place_masks(&[[0.0, 0.0, 0.5, 0.5]], (500.0, 0.0, 500.0, 500.0), 1000.0, 500.0);
+        assert_eq!(r, vec![[0.5, 0.0, 0.75, 0.5]]);
+        // 録る範囲の外（切り落とすキーバーの下など）に出た分は無くす
+        assert!(place_masks(&[[0.0, 0.5, 1.0, 1.0]], (0.0, 250.0, 500.0, 600.0), 1000.0, 500.0).is_empty());
+    }
+
+    #[test]
+    fn merging_never_uncovers_a_mask() {
+        let all: Vec<[f32; 4]> = (0..20).map(|i| { let (x, y) = ((i % 5) as f32 * 0.2, (i / 5) as f32 * 0.25); [x, y, x + 0.05, y + 0.05] }).collect();
+        let m = merge_masks(all.clone(), 8);
+        assert_eq!(m.len(), 8);
+        for a in &all {
+            assert!(m.iter().any(|r| r[0] <= a[0] && r[1] <= a[1] && r[2] >= a[2] && r[3] >= a[3]), "{a:?}");
+        }
     }
 }

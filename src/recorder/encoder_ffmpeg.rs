@@ -87,9 +87,6 @@ fn prepare_audio_pipe_writer(
             };
             if connected {
                 'outer: while let Ok(chunk) = rx.recv() {
-                    if chunk.is_empty() {
-                        break;
-                    }
                     let mut off = 0usize;
                     while off < chunk.len() {
                         let mut wov = OVERLAPPED {
@@ -129,15 +126,32 @@ fn prepare_audio_pipe_writer(
     }
 }
 
+/// ffmpeg がたまった音を読み終えるのを待つ長さ
+const AUDIO_DRAIN_LIMIT: Duration = Duration::from_secs(10);
+
+/// 録画を締めるとき：送り済みの音が全部渡るまで待つ。先に `shutdown_audio_pipe` で止めると、
+/// 書きかけの分とその後ろが捨てられて動画の末尾の音が消える。読む側がいなくなったら待たない
+fn drain_audio_pipe(
+    tx: &mut Option<Sender<Vec<u8>>>,
+    th: &Option<JoinHandle<()>>,
+    limit: Duration,
+    mut reader_alive: impl FnMut() -> bool,
+) {
+    drop(tx.take());
+    let Some(j) = th else { return };
+    let deadline = Instant::now() + limit;
+    while !j.is_finished() && Instant::now() < deadline && reader_alive() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// すぐに止める（送り残しは捨てる）
 fn shutdown_audio_pipe(
     tx: &mut Option<Sender<Vec<u8>>>,
     stop_ev: &mut Option<SendHandle>,
     th: &mut Option<JoinHandle<()>>,
 ) {
-    if let Some(t) = tx.take() {
-        let _ = t.send(Vec::new());
-        drop(t);
-    }
+    drop(tx.take());
     if let Some(ev) = stop_ev.take() {
         unsafe {
             let _ = SetEvent(ev.0);
@@ -163,6 +177,11 @@ pub struct FfmpegRecorder {
     part_path: PathBuf,
     final_path: PathBuf,
     finished: bool,
+}
+
+/// 仕上げ（+faststart で中身を並べ直す）を待つ長さ。書いた量に合わせて延ばす（10 MB につき 1 秒＋1 分）
+fn finish_limit(part_bytes: u64) -> Duration {
+    Duration::from_secs(60 + part_bytes / (10 * 1024 * 1024))
 }
 
 impl FfmpegRecorder {
@@ -326,9 +345,12 @@ impl FfmpegRecorder {
             let _ = w.flush();
             drop(w);
         }
+        let child = &mut self.child;
+        drain_audio_pipe(&mut self.audio_tx, &self.audio_thread, AUDIO_DRAIN_LIMIT, || matches!(child.try_wait(), Ok(None)));
         shutdown_audio_pipe(&mut self.audio_tx, &mut self.audio_stop_ev, &mut self.audio_thread);
 
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let limit = finish_limit(fs::metadata(&self.part_path).map(|m| m.len()).unwrap_or(0));
+        let deadline = Instant::now() + limit;
         let status = loop {
             match self.child.try_wait() {
                 Ok(Some(st)) => break Ok(st),
@@ -336,7 +358,13 @@ impl FfmpegRecorder {
                 Ok(None) => {
                     let _ = self.child.kill();
                     let _ = self.child.wait();
-                    break Err("ffmpeg 終了タイムアウト".to_string());
+                    // 録った中身は消さない（Drop でも消さないように済みの印を付ける）
+                    self.finished = true;
+                    break Err(format!(
+                        "ffmpeg の仕上げが {} 秒で終わりませんでした。途中のファイルを残しました：{}",
+                        limit.as_secs(),
+                        self.part_path.display()
+                    ));
                 }
                 Err(e) => break Err(format!("ffmpeg wait error: {e}")),
             }
@@ -653,5 +681,63 @@ impl Drop for FfmpegReplaySegments {
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = fs::remove_dir_all(&self.temp_dir);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pipe_name(tag: &str) -> String {
+        format!(r"\\.\pipe\rec_aud_test_{tag}_{}_{}", std::process::id(), PIPE_SEQ.fetch_add(1, Ordering::Relaxed))
+    }
+
+    #[test]
+    fn queued_audio_reaches_a_slow_reader() {
+        let name = pipe_name("slow");
+        let (tx, ev, th) = prepare_audio_pipe_writer(&name).unwrap();
+        for _ in 0..8 {
+            tx.send(vec![7u8; 100_000]).unwrap();
+        }
+        let (mut tx, mut ev, mut th) = (Some(tx), Some(ev), Some(th));
+        // つながるのも読むのも遅い相手
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            let mut f = fs::File::open(&name).unwrap();
+            let mut buf = vec![0u8; 32 * 1024];
+            let mut total = 0usize;
+            while let Ok(n) = f.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                total += n;
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            total
+        });
+        drain_audio_pipe(&mut tx, &th, AUDIO_DRAIN_LIMIT, || true);
+        shutdown_audio_pipe(&mut tx, &mut ev, &mut th);
+        assert_eq!(reader.join().unwrap(), 800_000);
+    }
+
+    #[test]
+    fn drain_gives_up_when_reader_is_gone() {
+        let (tx, ev, th) = prepare_audio_pipe_writer(&pipe_name("gone")).unwrap();
+        tx.send(vec![7u8; 100_000]).unwrap();
+        let (mut tx, mut ev, mut th) = (Some(tx), Some(ev), Some(th));
+        let t = Instant::now();
+        drain_audio_pipe(&mut tx, &th, AUDIO_DRAIN_LIMIT, || false);
+        shutdown_audio_pipe(&mut tx, &mut ev, &mut th);
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+}
+
+#[cfg(test)]
+mod finish_tests {
+    #[test]
+    fn finish_limit_grows_with_recorded_size() {
+        assert_eq!(super::finish_limit(0).as_secs(), 60);
+        // 6 GB（長い録画）なら 10 分以上待つ
+        assert!(super::finish_limit(6 * 1024 * 1024 * 1024).as_secs() > 600);
     }
 }

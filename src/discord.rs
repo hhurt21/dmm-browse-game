@@ -67,7 +67,11 @@ impl DiscordRpc {
     }
 
     pub fn shutdown(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        // 見張り側が「止めるか」を見てから眠るまでの間に合図を出すと取りこぼすので、同じ鍵を持って立てる
+        {
+            let _g = self.desired.lock();
+            self.stop.store(true, Ordering::Relaxed);
+        }
         self.wake.notify_all();
     }
 }

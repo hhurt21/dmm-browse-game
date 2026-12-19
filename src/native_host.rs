@@ -243,9 +243,35 @@ fn centered(owner: isize, w_dip: f32, h_dip: f32) -> (i32, i32, i32, i32) {
     (cx + (cw - w) / 2, cy + ((ch - hh) / 2).max(0), w, hh)
 }
 
+fn window_alive(hwnd: isize) -> bool {
+    hwnd != 0 && unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(hwnd as *mut _))).as_bool() }
+}
+
+/// 分離ウィンドウを閉じる直前に呼ぶ。その窓に付けていた設定・通知などの窓をメインへ付け替えて隠す
+/// （付けたままだと Windows が一緒に消し、再起動まで出せなくなる）
+pub fn release_popups_of(owner: isize) {
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GWLP_HWNDPARENT, GW_OWNER};
+    let (main, slots) = h(|x| {
+        if x.loading_owner == owner {
+            x.loading_owner = 0;
+        }
+        (x.main, [x.loading_hud, x.toast, x.banner, x.mixer, x.help, x.settings, x.modal, x.side, x.palette])
+    });
+    for p in slots {
+        let hw = HWND(p as *mut _);
+        if window_alive(p) && unsafe { GetWindow(hw, GW_OWNER) }.map(|o| o.0 as isize == owner).unwrap_or(false) {
+            native_ui::show(p, false);
+            unsafe {
+                let _ = SetWindowLongPtrW(hw, GWLP_HWNDPARENT, main);
+            }
+        }
+    }
+}
+
 fn ensure_popup(slot: fn(&mut Host) -> &mut isize, make: impl FnOnce(isize) -> isize) -> isize {
     let cur = h(|x| *slot(x));
-    if cur != 0 {
+    // 付いていた窓と一緒に消えていたら作り直す
+    if window_alive(cur) {
         return cur;
     }
     let owner = h(|x| x.main);

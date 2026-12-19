@@ -112,7 +112,7 @@ mod tests {
     fn drops_secret_keys_and_lines() {
         let mut v = json!({
             "volume": 50,
-            "discord": { "bot_token": "x", "app": 1 },
+            "discord": { "bot_token": "x", "app": 1, "alert_webhook_url": "u" },
             "cookies_path": "c",
             "v08_features": { "alert_webhook_url": "https://discord.com/api/webhooks/123/secret" },
             "list": [{ "auth": 1, "ok": 2 }]

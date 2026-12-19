@@ -202,6 +202,8 @@ impl BootFlags {
 }
 
 static PC_UPSCALE_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// 全画面録画で切り落とす下のキーバーの高さ（物理 px）。-1 = 全画面録画をしていない
+static REC_FULL_INSET: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
 
 struct Options {
     normal: bool,
@@ -268,6 +270,9 @@ fn main() -> wry::Result<()> {
     }
     shots::SHOT_BY_GAME.store(settings.shot_by_game, Ordering::Relaxed);
     let mut games = config::load_games(&dir);
+    if opt.child {
+        config::set_child_games_base(&games);
+    }
     let mut groups = config::load_groups(&dir);
     let mut pc_store = features::pc_games::PcStore::load(&dir);
     let mut pc_running: HashMap<String, features::pc_games::RunningPcGame> = HashMap::new();
@@ -295,7 +300,7 @@ fn main() -> wry::Result<()> {
         settings.clear_cache_next_boot = false;
         settings.save(&dir);
     }
-    if settings.clear_storage_next_boot && !opt.child {
+    if settings.clear_storage_next_boot && !opt.child && settings.clear_storage_profile == profile_name.as_deref().unwrap_or("") {
         winutil::clear_webview_storage(&webview_dir, &dir.join("udf_isolated"));
         settings.clear_storage_next_boot = false;
         settings.save(&dir);
@@ -862,7 +867,9 @@ fn main() -> wry::Result<()> {
             ViewMode::MultiView => fsid.filter(|id| sessions.iter().any(|s| s.sid == *id)).or_else(|| sessions.first().map(|s| s.sid)),
             ViewMode::Launcher => None,
         });
-        let rec_target = rec_ui_mute.lock().ok().and_then(|g| (g.is_recording || g.replay_active).then_some(g.target_sid).flatten());
+        let rec_target = rec_ui_mute.lock().ok().and_then(|g| (g.is_recording || g.replay_active).then_some(g.target_sid).flatten())
+            // ボスキーで隠しているときは、録画中でも必ず音を止める
+            .filter(|_| !boss_hidden);
         let new_active = active_audio_sid.map(|x| x + 1).unwrap_or(0);
         let duck_changed = ACTIVE_AUDIO.swap(new_active, Ordering::Relaxed) != new_active;
         if duck_changed && settings.duck_inactive_pct > 0 {
@@ -1423,6 +1430,24 @@ fn main() -> wry::Result<()> {
                 is_focused || menu_open || help_open || native_host::is_native_foreground(),
                 color_vec,
                 settings.disabled_fkeys,
+            );
+        }
+
+        // #52 全画面録画：並びや大きさが変わるたびに、目隠しを窓の中の今の位置へ合わせ直す
+        let full_inset = REC_FULL_INSET.load(Ordering::Relaxed);
+        if full_inset >= 0 {
+            let spot_gpu = spot_sess
+                .filter(|s| {
+                    let e = s.entry.as_ref();
+                    upscale::GpuMode::parse(settings.effective_gpu_upscale(e)) != upscale::GpuMode::Off
+                        && s.on_game_host
+                        && s.game_only
+                        && e.map(|g| g.is_dmm()).unwrap_or(true)
+                })
+                .map(|s| s.sid);
+            features::privacy::set_recording_masks(
+                None,
+                full_window_masks(window, sessions, settings, vm, &mv_tiles, single_gpu_allowed, spot_gpu, full_inset),
             );
         }
 
@@ -4073,6 +4098,10 @@ fn main() -> wry::Result<()> {
                             tray.show();
                             window.set_visible(false);
                             recorder.on_boss_key(settings.recording.replay_buffer.clear_on_boss_key);
+                            // #77 個別録画も止めて保存する
+                            for (_, r) in solo_recs.values() {
+                                r.stop_recording();
+                            }
                             // Discord の表示は次の見回りを待たずに消す
                             if settings.discord_rpc {
                                 discord_rpc.configure(false, &settings.discord_app_id, "", "");
@@ -4264,7 +4293,7 @@ fn main() -> wry::Result<()> {
                                 is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
                             );
                             sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                            features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
+                            features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
                             recorder.start_recording(tgt, {
                                 let rs = recorder.ui_state();
                                 memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, false, rs.replay_active.then_some(rs.fps))
@@ -4310,7 +4339,7 @@ fn main() -> wry::Result<()> {
                             sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                             settings.recording.replay_buffer.enabled = true;
                             settings.save(&dir);
-                            features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
+                            features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
                             recorder.start_replay(tgt, memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, true, None));
                             notice = Some((
                                 format!("↺ リプレイバッファ待機を開始しました（直前{}秒）", settings.recording.replay_buffer.effective_secs()),
@@ -5545,7 +5574,7 @@ fn main() -> wry::Result<()> {
                                                     sess, &window, &sessions, &settings, view_mode, spotlight_sid,
                                                     is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
                                                 );
-                                                features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
+                                                features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
                             recorder.start_replay(tgt, memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, true, None));
                                             }
                                         }
@@ -5789,8 +5818,11 @@ fn main() -> wry::Result<()> {
                                             is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
                                         );
                                         tgt.use_upscaler_tap = false;
+                                        features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
                                         let px = proxy.clone();
-                                        let r = recorder::RecordingController::spawn(dir.clone(), upscaler.frame_tap(), settings.muted, move |ev| {
+                                        // #75 超解像の取り込み口は本録画のもの。共用すると個別録画の開始・終了で本録画の取り込みが切れる
+                                        let own_tap = Arc::new(recorder::UpscalerFrameTap::new());
+                                        let r = recorder::RecordingController::spawn(dir.clone(), own_tap, settings.muted, move |ev| {
                                             let _ = px.send_event(UserEvent::Recorder(ev));
                                         });
                                         r.start_recording(
@@ -5810,7 +5842,7 @@ fn main() -> wry::Result<()> {
                                         is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
                                     );
                                     sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                                    features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
+                                    features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
                             recorder.start_recording(tgt, {
                                 let rs = recorder.ui_state();
                                 memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, false, rs.replay_active.then_some(rs.fps))
@@ -5856,7 +5888,12 @@ fn main() -> wry::Result<()> {
                                     use_upscaler_tap: false,
                                 };
                                 sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                                features::privacy::set_recording_masks(Vec::new());
+                                // 録り始める前に、今見えている全部のゲームの目隠しを窓の中の位置へ写しておく
+                                REC_FULL_INSET.store(tgt.bottom_inset_px as i32, Ordering::Relaxed);
+                                sync_display(
+                                    &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                    &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                                );
                                 recorder.start_recording(tgt, {
                                     let rs = recorder.ui_state();
                                     memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, false, rs.replay_active.then_some(rs.fps))
@@ -6248,10 +6285,12 @@ fn main() -> wry::Result<()> {
                                 }
                                 _ => {}
                             }
-                            let rs = recorder.ui_state();
-                            if let Some(t) = rs.target_sid.and_then(|id| sessions.iter().find(|x| x.sid == id)) {
-                                features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &t.key()));
-                            }
+                            // 録画・リプレイ・個別録画・全画面録画のどれが動いていても、すぐ新しい目隠しにする
+                            sync_privacy_masks(&sessions, &settings);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
                             refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
                         }
                         Some("privacy_del") | Some("alert_del") | Some("alert_toggle") => {
@@ -6273,10 +6312,12 @@ fn main() -> wry::Result<()> {
                                 _ => return,
                             }
                             settings.save(&dir);
-                            let rs = recorder.ui_state();
-                            if let Some(t) = rs.target_sid.and_then(|id| sessions.iter().find(|x| x.sid == id)) {
-                                features::privacy::set_recording_masks(features::privacy::masks_for(&settings.v08.privacy_masks, &t.key()));
-                            }
+                            // 録画・リプレイ・個別録画・全画面録画のどれが動いていても、すぐ新しい目隠しにする
+                            sync_privacy_masks(&sessions, &settings);
+                            sync_display(
+                                &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
+                                &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
+                            );
                             push_menu(
                                 &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
                                 boot_flags, menu_open, None, is_fullscreen, click_through, clip_frames.len(),
@@ -8978,6 +9019,7 @@ fn main() -> wry::Result<()> {
                         }
                         Some("clear_storage") => {
                             settings.clear_storage_next_boot = true;
+                            settings.clear_storage_profile = profile_name.clone().unwrap_or_default();
                             settings.save(&dir);
                             native_host::toast("次回起動時にゲームデータキャッシュ（IndexedDB / WebStorage / Cache）を消します。ログインはそのままです。", None, 7000, false);
                             push_menu(
@@ -9243,7 +9285,8 @@ fn main() -> wry::Result<()> {
                                         use_upscaler_tap: pc_upscale_id.as_deref() == Some(gid.as_str()),
                                     };
                                     pc_rec_id = Some(gid.clone());
-                                    features::privacy::set_recording_masks(Vec::new());
+                                    REC_FULL_INSET.store(-1, Ordering::Relaxed);
+                                    features::privacy::set_recording_masks(None, Vec::new());
                                     recorder.start_recording(tgt, memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, 0, false, None));
                                     native_host::toast(&format!("● PC 版「{}」の録画を開始しました", pg.name), None, 4000, false);
                                 }
@@ -9341,7 +9384,7 @@ fn main() -> wry::Result<()> {
                         }
                         Some("pc_delete_game") => {
                             let gid = v["id"].as_str().unwrap_or("");
-                            pc_store.games.retain(|g| g.id != gid);
+                            pc_store.remove_game(gid);
                             pc_store.save(&dir);
                             let (td, _, _) = watch::now_local_hm();
                             native_host::launcher_pc_data(pc_store.to_ui_json(&pc_running, pc_rec_id.as_deref(), pc_upscale_id.as_deref(), &td));

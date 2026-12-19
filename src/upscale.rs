@@ -1501,27 +1501,33 @@ fn run_loop(
         };
         RegisterClassW(&wc);
 
-        let overlay = CreateWindowExW(
-            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
-            class_name,
-            w!("PlayCockpitUpscale"),
-            WS_POPUP,
-            0,
-            0,
-            1280,
-            720,
-            Some(main_root),
-            None,
-            Some(hinst.into()),
-            None,
-        )
-        .unwrap_or_default();
+        let make_overlay = || {
+            let h = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                class_name,
+                w!("PlayCockpitUpscale"),
+                WS_POPUP,
+                0,
+                0,
+                1280,
+                720,
+                Some(main_root),
+                None,
+                Some(hinst.into()),
+                None,
+            )
+            .unwrap_or_default();
+            if !h.0.is_null() {
+                let _ = SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE);
+                OVERLAY_HWND.store(h.0 as isize, Ordering::Relaxed);
+            }
+            h
+        };
+        let mut overlay = make_overlay();
         if overlay.0.is_null() {
             RoUninitialize();
             return;
         }
-        let _ = SetWindowDisplayAffinity(overlay, WDA_EXCLUDEFROMCAPTURE);
-        OVERLAY_HWND.store(overlay.0 as isize, Ordering::Relaxed);
 
         let mut pipe: Option<GpuPipeline> = None;
         let mut shown = false;
@@ -1562,12 +1568,29 @@ fn run_loop(
             };
             let want = mode != GpuMode::Off && allowed;
             // v1.4.0（F-04）かける窓が変わったら作り直す（超解像の窓の持ち主も付け替える）
+            // 相手の窓（分離ウィンドウ・PC 版）が閉じると、その窓に付けていた超解像の窓も Windows が消す。作り直して続ける
+            if !windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(overlay)).as_bool() {
+                frame_tap.mark_stopped();
+                if let Some(mut p) = pipe.take() {
+                    p.close();
+                }
+                shown = false;
+                positioned = false;
+                cur_target = main_hwnd_raw;
+                OVERLAY_MAIN_HWND.store(cur_target, Ordering::Relaxed);
+                overlay = make_overlay();
+                if overlay.0.is_null() {
+                    std::thread::sleep(Duration::from_millis(500));
+                    continue;
+                }
+            }
             let next_target = {
                 let t = TARGET_HWND.load(Ordering::Relaxed);
                 if t != 0 && windows::Win32::UI::WindowsAndMessaging::IsWindow(Some(HWND(t as _))).as_bool() { t } else { main_hwnd_raw }
             };
             if next_target != cur_target {
                 cur_target = next_target;
+                frame_tap.mark_stopped();
                 if shown {
                     let _ = ShowWindow(overlay, SW_HIDE);
                     shown = false;
@@ -1582,6 +1605,7 @@ fn run_loop(
             let main_hwnd = HWND(cur_target as _);
 
             if !want {
+                frame_tap.mark_stopped();
                 let r = if mode == GpuMode::Off { R_OFF } else { BLOCK_REASON.load(Ordering::Relaxed) };
                 if last_idle_reason != Some(r) {
                     let (long, short) = reason_text(r);
@@ -1604,6 +1628,7 @@ fn run_loop(
 
             let mut rc = RECT::default();
             if GetClientRect(main_hwnd, &mut rc).is_err() || rc.right <= 10 || rc.bottom <= 10 {
+                frame_tap.mark_stopped();
                 if last_idle_reason != Some(0xFE) {
                     set_status("超解像: 停止中（理由: 窓が最小化・非表示）".into());
                     set_pill(false, "最小化");
@@ -1798,6 +1823,7 @@ fn run_loop(
                         }
                         p.close();
                         pipe = None;
+                        frame_tap.mark_stopped();
                         if shown {
                             let _ = ShowWindow(overlay, SW_HIDE);
                             shown = false;

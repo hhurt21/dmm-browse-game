@@ -98,17 +98,25 @@ pub fn apply_rgb(w: u32, h: u32, rgb: &mut [u8], rects: &[[f32; 4]]) {
     }
 }
 
-/// 録画中のゲームのマスク（録画スレッドが毎フレーム読む）
-static RECORDING_MASKS: Mutex<Vec<[f32; 4]>> = Mutex::new(Vec::new());
+/// 1 本の録画に掛ける目隠し（録る相手の sid。窓まるごと・PC 版は None、範囲の一覧）
+type RecordingMasks = (Option<usize>, Vec<[f32; 4]>);
 
-pub fn set_recording_masks(rects: Vec<[f32; 4]>) {
-    if let Ok(mut g) = RECORDING_MASKS.lock() {
-        *g = rects;
+/// 録画中のゲームのマスク（録画スレッドが毎フレーム読む）。
+/// 録画・リプレイ・個別録画は同時に動くので、録る相手ごとに分けて持つ（混ぜると別のゲームの目隠しで録ってしまう）
+static RECORDING_MASKS: Mutex<Vec<RecordingMasks>> = Mutex::new(Vec::new());
+
+/// `sid`：録る相手のゲーム。窓まるごとの録画・PC 版ゲームは None
+pub fn set_recording_masks(sid: Option<usize>, rects: Vec<[f32; 4]>) {
+    let mut g = RECORDING_MASKS.lock().unwrap_or_else(|e| e.into_inner());
+    g.retain(|m| m.0 != sid);
+    if !rects.is_empty() {
+        g.push((sid, rects));
     }
 }
 
-pub fn recording_masks() -> Vec<[f32; 4]> {
-    RECORDING_MASKS.lock().map(|g| g.clone()).unwrap_or_default()
+pub fn recording_masks(sid: Option<usize>) -> Vec<[f32; 4]> {
+    let g = RECORDING_MASKS.lock().unwrap_or_else(|e| e.into_inner());
+    g.iter().find(|m| m.0 == sid).map(|m| m.1.clone()).unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -138,6 +146,21 @@ mod tests {
         let b = ((6 * w + 6) * 3) as usize;
         assert_eq!(rgb[a..a + 3], rgb[b..b + 3]);
         assert_ne!(rgb[..((w * 3) as usize)], orig[..((w * 3) as usize)]);
+    }
+
+    #[test]
+    fn recording_masks_do_not_mix_between_targets() {
+        // ほかのテストと重ならない番号を使う
+        let (a, b) = (Some(900_001), Some(900_002));
+        let (ra, rb) = ([0.0, 0.0, 0.1, 0.1], [0.5, 0.5, 0.6, 0.6]);
+        set_recording_masks(a, vec![ra]);
+        set_recording_masks(b, vec![rb]);
+        assert_eq!(recording_masks(a), vec![ra], "B を始めても A の目隠しは A のまま");
+        assert_eq!(recording_masks(b), vec![rb]);
+        set_recording_masks(b, Vec::new());
+        assert!(recording_masks(b).is_empty());
+        assert_eq!(recording_masks(a), vec![ra]);
+        set_recording_masks(a, Vec::new());
     }
 
     #[test]

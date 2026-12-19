@@ -80,7 +80,7 @@ pub fn start(sid: usize, proxy: EventLoopProxy<UserEvent>) {
     }
     std::thread::spawn(move || {
         let mut cur_gen = gen;
-        loop {
+        'drag: loop {
             let mut timed_out = true;
             for _ in 0..750 {
                 if !DRAGGING.load(Ordering::Acquire) {
@@ -89,8 +89,9 @@ pub fn start(sid: usize, proxy: EventLoopProxy<UserEvent>) {
                 }
                 let latest = DRAG_GEN.load(Ordering::Acquire);
                 if latest != cur_gen {
+                    // 次のドラッグが始まっていた：時間切れ扱いにせず、そちらを数え直す
                     cur_gen = latest;
-                    break;
+                    continue 'drag;
                 }
                 if proxy.send_event(UserEvent::DragPoll).is_err() {
                     timed_out = false;

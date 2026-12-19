@@ -160,6 +160,18 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
+/// 壊れた本体を `<名前>.broken-<時刻>` に写す。同じ中身の写しがもうあれば増やさない
+/// （控えが無いファイルは直らないので、読むたびに写すと同じものが際限なく溜まる）
+fn keep_broken_copy(path: &Path, bytes: &[u8]) {
+    let prefix = format!("{}.broken-", file_name(path));
+    let already = path.parent().and_then(|d| fs::read_dir(d).ok()).is_some_and(|rd| {
+        rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with(&prefix) && unchanged(&e.path(), bytes))
+    });
+    if !already {
+        let _ = fs::copy(path, path.with_file_name(format!("{prefix}{}", unix_now())));
+    }
+}
+
 /// 読んで `parse` に渡す。本体が壊れている・空のときは控えを新しい順に試し、読めた控えを本体へ書き戻す。
 /// 本体が無い・どれも読めないときは None（呼び出し側が既定値で始める）
 pub fn read_with_rollback<T>(path: &Path, parse: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
@@ -169,7 +181,7 @@ pub fn read_with_rollback<T>(path: &Path, parse: impl Fn(&[u8]) -> Option<T>) ->
     }
     // 空白だけ（電源断のあとに 0 バイトで残ったときなど）は写さない。中身があって読めないものは残す
     if !bytes.iter().all(|b| b.is_ascii_whitespace()) {
-        let _ = fs::copy(path, path.with_file_name(format!("{}.broken-{}", file_name(path), unix_now())));
+        keep_broken_copy(path, &bytes);
     }
     for g in 1..=BACKUP_GENERATIONS {
         let Ok(b) = fs::read(backup_path(path, g)) else { continue };
@@ -253,6 +265,22 @@ mod tests {
         assert!(broken);
         // 戻したときに控えは送られていない
         assert!(!backup_path(&p, 2).exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn same_broken_contents_are_kept_once() {
+        let d = tmpdir("brk");
+        let p = d.join("catalog.json");
+        let count = || fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains(".broken-")).count();
+        fs::write(&p, b"{oops").unwrap();
+        fs::write(d.join("catalog.json.broken-1"), b"{oops").unwrap();
+        assert_eq!(read_with_rollback(&p, parse_num), None);
+        assert_eq!(read_with_rollback(&p, parse_num), None);
+        assert_eq!(count(), 1, "同じ中身は増やさない");
+        fs::write(&p, b"{other").unwrap();
+        assert_eq!(read_with_rollback(&p, parse_num), None);
+        assert_eq!(count(), 2, "違う中身は残す");
         let _ = fs::remove_dir_all(&d);
     }
 

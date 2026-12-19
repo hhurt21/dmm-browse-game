@@ -35,7 +35,7 @@ use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
 };
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
-use windows::Win32::UI::WindowsAndMessaging::GetClientRect;
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsWindow};
 
 use audio_wasapi::AudioCapture;
 use capture_wgc::WgcWindowCapture;
@@ -435,7 +435,8 @@ impl ActiveSession {
             }
         }
 
-        let conv = BgraToNv12Converter::new(dev.clone(), ctx.clone(), width, height, fps)?;
+        let mut conv = BgraToNv12Converter::new(dev.clone(), ctx.clone(), width, height, fps)?;
+        conv.mask_sid = target.sid;
 
         let mut qpc_freq = 1i64;
         let mut t0_qpc = 0i64;
@@ -745,7 +746,7 @@ impl ActiveSession {
         // 2) BGRA -> NV12 (D3D11 VideoProcessor / HLSL Compute Shader)
         // プライバシーマスクがあるときはシェーダー経由（モザイクを掛けられる経路）で変換する。
         // シェーダーが使えない環境では、隠せないまま録らないよう録画を止める
-        let nv12_tex = if crate::features::privacy::recording_masks().is_empty() {
+        let nv12_tex = if crate::features::privacy::recording_masks(self.target.sid).is_empty() {
             self.conv.convert(&src_tex)?
         } else {
             self.conv
@@ -1361,6 +1362,20 @@ fn run_worker_loop(
                         publish_state(&session);
                         continue;
                     }
+                }
+
+                // 録っている窓が閉じたら、最後の絵を録り続けずに止めて保存する
+                if !IsWindow(Some(HWND(s.target.hwnd as *mut c_void))).as_bool() {
+                    if let Some(mut owned) = session.take() {
+                        if owned.rec_started_at.is_some() {
+                            cb(RecorderEvent::Notice("録画していた窓が閉じたので、録画を止めて保存します".into()));
+                            owned.detach_and_save_normal(&cb);
+                        }
+                        owned.detach_replay(true);
+                        owned.shutdown(&frame_tap);
+                    }
+                    publish_state(&session);
+                    continue;
                 }
 
                 // 5秒ごとに保存先ディスク空き容量を監視
