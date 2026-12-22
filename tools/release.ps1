@@ -43,22 +43,50 @@ function Get-CargoTargetDir {
   return (Join-Path $root "target")
 }
 
+# 作った日と書いた日の新しい方。cargo が写したファイルは中身の日付が 2006 年のままのことがあるので、書いた日だけでは決めない
+function Get-NewestTime($item) {
+  $newest = $item.CreationTime
+  $files = if ($item.PSIsContainer) { Get-ChildItem $item.FullName -Recurse -File -Force -ErrorAction SilentlyContinue } else { $item }
+  foreach ($f in $files) {
+    if ($f.CreationTime -gt $newest) { $newest = $f.CreationTime }
+    if ($f.LastWriteTime -gt $newest) { $newest = $f.LastWriteTime }
+  }
+  return $newest
+}
+
+# 14 日より古い中間ファイルを、部品のフォルダごとに消す（一部だけ消すと、cargo は「できている」と思って次のビルドが失敗する）
 function Prune-OldCargoCache([string]$targetDir, [int]$days = 14) {
   if (-not $targetDir -or -not (Test-Path $targetDir)) { return }
   $cutoff = (Get-Date).AddDays(-$days)
   $profiles = @("debug", "release", "x86_64-pc-windows-msvc\release", "x86_64-pc-windows-msvc\debug")
   $cacheNames = @("deps", "incremental", "build", ".fingerprint", "examples")
   foreach ($prof in $profiles) {
-    foreach ($sub in $cacheNames) {
-      $dir = Join-Path $targetDir (Join-Path $prof $sub)
-      if (-not (Test-Path $dir)) { continue }
-      Get-ChildItem $dir -Recurse -File -Force -ErrorAction SilentlyContinue |
-        Where-Object { $_.LastWriteTime -lt $cutoff } |
-        Remove-Item -Force -ErrorAction SilentlyContinue
-      Get-ChildItem $dir -Recurse -Directory -Force -ErrorAction SilentlyContinue |
-        Sort-Object { $_.FullName.Length } -Descending |
-        Where-Object { @(Get-ChildItem $_.FullName -Force -ErrorAction SilentlyContinue).Count -eq 0 } |
-        Remove-Item -Force -ErrorAction SilentlyContinue
+    $base = Join-Path $targetDir $prof
+    if (-not (Test-Path $base)) { continue }
+    # cargo と同じ鍵を取る。取れなければほかのビルド中なので飛ばす。掃除の間に始まったビルドは、終わるまで待ってくれる
+    $locks = @()
+    try {
+      foreach ($f in Get-ChildItem $base -Filter ".cargo*lock" -File -Force) {
+        $s = [System.IO.File]::Open($f.FullName, "Open", "ReadWrite", "ReadWrite, Delete")
+        $locks += $s
+        $s.Lock(0, [long]::MaxValue)
+      }
+      foreach ($sub in $cacheNames) {
+        $dir = Join-Path $base $sub
+        if (-not (Test-Path $dir)) { continue }
+        $units = foreach ($item in Get-ChildItem $dir -Force -ErrorAction SilentlyContinue) {
+          # 新しい cargo は build\<名前>\<16 桁>\ が 1 部品。前の cargo は build\<名前-16 桁>\ が 1 部品
+          $kids = if ($item.PSIsContainer) { @(Get-ChildItem $item.FullName -Force -ErrorAction SilentlyContinue) } else { @() }
+          $nested = $kids.Count -gt 0 -and @($kids | Where-Object { -not $_.PSIsContainer -or $_.Name -notmatch '^[0-9a-f]{16}$' }).Count -eq 0
+          if ($nested) { $kids } else { $item }
+        }
+        $units | Where-Object { (Get-NewestTime $_) -lt $cutoff } |
+          ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+      }
+    } catch [System.IO.IOException] {
+      Write-Host "ほかのビルドが使っているので、掃除を飛ばしました: $base"
+    } finally {
+      foreach ($s in $locks) { $s.Dispose() }
     }
   }
 }
