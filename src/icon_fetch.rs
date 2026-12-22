@@ -479,11 +479,14 @@ pub fn pc_slug_score(pid: &str, slug: &str) -> i32 {
     prefix * 10 + if subseq { 50 } else { 0 } + if p.last() == s.last() { 5 } else { 0 }
 }
 
-/// 作品ページがその PC 版（productId）のものかを確かめる（ページの埋め込みデータに `"ExternalSite:<productId>/game_player"` がある）
+/// 作品ページがその PC 版（productId）のものかを確かめる（ページの埋め込みデータに `"<productId>/game_player"` がある。2026-12 より前は `"ExternalSite:<productId>/game_player"`）
 pub fn detail_page_has_product(html: &str, pid: &str) -> bool {
     // 関連作品の欄にも他作品のサムネイル（freegame/client/…）が出るので、それでは判定しない
-    html.contains(&format!("\"ExternalSite:{pid}/game_player\""))
+    html.contains(&format!("\"{pid}/game_player\"")) || html.contains(&format!("\"ExternalSite:{pid}/game_player\""))
 }
+
+/// PC 版ゲームの題名を取るときだけ付ける（無いと FANZA は案内のページが返り、題名が取れない）。ここ以外の通信では使わない（docs/POLICY.md）
+const PC_TITLE_COOKIE: &str = "Cookie: age_check_done=1\r\n";
 
 /// DMM / FANZA の PC 版ゲームの公式の題名を、公開ページから取る（ログイン不要・productId で照合）。
 /// 1. PC ゲーム一覧（DMM / FANZA の 2 ページ）に PC 版として載っていればその題名
@@ -500,7 +503,7 @@ pub fn fetch_pc_game_titles(targets: &[(String, String)]) -> Vec<(String, String
     let mut listed: Vec<(String, String)> = Vec::new();
     let mut slugs: [Vec<String>; 2] = [Vec::new(), Vec::new()];
     for (i, host) in HOSTS.iter().enumerate() {
-        if let Some(b) = http_get_bytes(&format!("https://{host}/list/pc/"), Some("Cookie: age_check_done=1\r\n"), MAX_HTML_BYTES) {
+        if let Some(b) = http_get_bytes(&format!("https://{host}/list/pc/"), Some(PC_TITLE_COOKIE), MAX_HTML_BYTES) {
             let html = String::from_utf8_lossy(&b);
             listed.extend(parse_list_client_titles(&html));
             slugs[i] = parse_detail_slugs(&html, host);
@@ -525,7 +528,7 @@ pub fn fetch_pc_game_titles(targets: &[(String, String)]) -> Vec<(String, String
             cands.ssort_by_key(|s| -pc_slug_score(id, s));
             for slug in cands.iter().take(12).filter(|s| pc_slug_score(id, s) > 0) {
                 let url = format!("https://{host}/detail/{slug}");
-                let Some(b) = http_get_bytes(&url, Some("Cookie: age_check_done=1\r\n"), MAX_HTML_BYTES) else { continue };
+                let Some(b) = http_get_bytes(&url, Some(PC_TITLE_COOKIE), MAX_HTML_BYTES) else { continue };
                 let html = String::from_utf8_lossy(&b);
                 if detail_page_has_product(&html, id) {
                     if let Some(t) = extract_page_title(&html) {
@@ -579,42 +582,6 @@ pub fn check_latest_github_release(current_ver: &str) -> Option<(String, String)
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn pc_titles_from_list_and_detail_pages() {
-        let list = r#"{"gameId":"778214","type":"DOWNLOAD","name":"学園アイドルマスター","description":"歌とダンス","thumbnail":"https://media.games.dmm.com/freegame/client/gakumas/200.gif","link":"x"},{"gameId":"1","type":"BROWSER","name":"千年戦争アイギス","description":"d","thumbnail":"https://media.games.dmm.com/freegame/app/177037/200.gif"} <a href="https://games.dmm.com/detail/aigisc">a</a><a href="https://games.dmm.com/detail/2048kai">b</a><a href="https://games.dmm.com/detail/aigisc">c</a>"#;
-        assert_eq!(parse_list_client_titles(list), vec![("gakumas".to_string(), "学園アイドルマスター".to_string())]);
-        assert_eq!(parse_detail_slugs(list, "games.dmm.com"), vec!["aigisc".to_string(), "2048kai".to_string()]);
-
-        assert!(pc_slug_score("aigis_exe", "aigisc") > pc_slug_score("aigis_exe", "2048kai"));
-        assert!(pc_slug_score("tskx", "twinklestarknightsx") > pc_slug_score("tskx", "taimanin_rpg"));
-        assert_eq!(pc_slug_score("misttraingirlsx", "MistTrainGirlsX"), 1000);
-
-        let page = r#"<meta property="og:title" content="【公式ゲーム】千年戦争アイギス R｜キャラ・ストーリー・X(旧Twitter)"/>"ExternalSite:aigisr_exe/game_player":{} src="https://media.games.dmm.co.jp/freegame/client/tskx/200.gif""#;
-        assert!(detail_page_has_product(page, "aigisr_exe"));
-        assert!(!detail_page_has_product(page, "aigis_exe"));
-        assert!(!detail_page_has_product(page, "tskx"), "関連作品のサムネイルだけでは一致にしない");
-        assert_eq!(extract_page_title(page).as_deref(), Some("千年戦争アイギス R"));
-    }
-
-    /// 実機の確認（手で走らせる）：公開ページから 6 本の題名を取る
-    #[test]
-    #[ignore]
-    fn live_pc_titles() {
-        let t: Vec<(String, String)> = ["aigis_exe:GCL", "aigisr_exe:ACL", "tskx:ACL", "misttraingirlsx:ACL", "gakumas:GCL", "codegeass:GCL"]
-            .iter()
-            .map(|s| {
-                let (a, b) = s.split_once(':').unwrap();
-                (a.to_string(), b.to_string())
-            })
-            .collect();
-        let got = fetch_pc_game_titles(&t);
-        for (id, name) in &got {
-            println!("{id} = {name}");
-        }
-        assert_eq!(got.len(), 6);
-    }
-
 
     #[test]
     fn extracts_fanza_preload_and_dmm_og_icon_ignoring_generic_logo() {
@@ -671,10 +638,11 @@ mod tests {
         assert_eq!(extract_page_title("<title>読み込み中…</title>"), None);
 
         let dmm_html = r#"
-            <meta content="千年戦争アイギス R - FANZA GAMES" property="og:title">
+            <meta content="ためしゲーム R - FANZA GAMES" property="og:title">
             <title>Now Loading</title>
         "#;
-        assert_eq!(extract_page_title(dmm_html).as_deref(), Some("千年戦争アイギス R"));
+        assert_eq!(extract_page_title(dmm_html).as_deref(), Some("ためしゲーム R"));
+        assert_eq!(extract_page_title("<html><head><title>年齢認証 - FANZA</title></head></html>"), None);
 
         let ext_html = r#"
             <html><head>
@@ -688,4 +656,44 @@ mod tests {
             Some("https://example.com/assets/icon-192.png")
         );
     }
+
+    #[test]
+    fn pc_titles_from_list_and_detail_pages() {
+        let list = r#"{"gameId":"778214","type":"DOWNLOAD","name":"学園アイドルマスター","description":"歌とダンス","thumbnail":"https://media.games.dmm.com/freegame/client/gakumas/200.gif","link":"x"},{"gameId":"1","type":"BROWSER","name":"千年戦争アイギス","description":"d","thumbnail":"https://media.games.dmm.com/freegame/app/177037/200.gif"} <a href="https://games.dmm.com/detail/aigisc">a</a><a href="https://games.dmm.com/detail/2048kai">b</a><a href="https://games.dmm.com/detail/aigisc">c</a>"#;
+        assert_eq!(parse_list_client_titles(list), vec![("gakumas".to_string(), "学園アイドルマスター".to_string())]);
+        assert_eq!(parse_detail_slugs(list, "games.dmm.com"), vec!["aigisc".to_string(), "2048kai".to_string()]);
+
+        assert!(pc_slug_score("aigis_exe", "aigisc") > pc_slug_score("aigis_exe", "2048kai"));
+        assert!(pc_slug_score("tskx", "twinklestarknightsx") > pc_slug_score("tskx", "taimanin_rpg"));
+        assert_eq!(pc_slug_score("misttraingirlsx", "MistTrainGirlsX"), 1000);
+
+        let page = r#"<meta property="og:title" content="【公式ゲーム】ためしゲーム R｜キャラ・ストーリー・X(旧Twitter)"/>"ExternalSite:aigisr_exe/game_player":{} src="https://media.games.dmm.co.jp/freegame/client/tskx/200.gif""#;
+        assert!(detail_page_has_product(page, "aigisr_exe"));
+        assert!(!detail_page_has_product(page, "aigis_exe"));
+        // 2026-12 からの形
+        let now = r#""externals":{"id":"twinklestarknightsx","emulator":{"id":"tskx/game_player","releasePeriod":"X"}}"#;
+        assert!(detail_page_has_product(now, "tskx"));
+        assert!(!detail_page_has_product(now, "skx"), "名前の一部だけでは一致にしない");
+        assert!(!detail_page_has_product(page, "tskx"), "関連作品のサムネイルだけでは一致にしない");
+        assert_eq!(extract_page_title(page).as_deref(), Some("ためしゲーム R"));
+    }
+
+    /// 実機の確認（手で走らせる）：公開ページから 6 本の題名を取る
+    #[test]
+    #[ignore]
+    fn live_pc_titles() {
+        let t: Vec<(String, String)> = ["aigis_exe:GCL", "aigisr_exe:ACL", "tskx:ACL", "misttraingirlsx:ACL", "gakumas:GCL", "codegeass:GCL"]
+            .iter()
+            .map(|s| {
+                let (a, b) = s.split_once(':').unwrap();
+                (a.to_string(), b.to_string())
+            })
+            .collect();
+        let got = fetch_pc_game_titles(&t);
+        for (id, name) in &got {
+            println!("{id} = {name}");
+        }
+        assert_eq!(got.len(), 6);
+    }
+
 }

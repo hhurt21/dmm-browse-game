@@ -1101,7 +1101,7 @@ mod tests {
         std::fs::write(src.join("laps").join("a.csv"), b"x").unwrap();
         let dst = d.join("cloud");
         assert_eq!(mirror(&src, &dst), 2);
-        let out = dst.join(MIRROR_DIR_NAME);
+        let out = dst.join("BrowserGameLauncher-backup");
         assert!(out.join("settings.json").is_file());
         assert!(out.join("laps").join("a.csv").is_file());
         assert!(!out.join("cookies.dpapi").exists());

@@ -895,7 +895,7 @@ impl MultiWatch {
                 // 同じ相手の後から出た通信が終わっているのに、返事の頭も来ないものは数えない
                 let orphan = r.status == 0
                     && (sw.host_fin.get(&r.host).map(|f| *f > r.start + Duration::from_secs(2)).unwrap_or(false)
-                        // Worker の本体は読み終わりの知らせがページ側に来ない（例：神姫PROJECT R の OffscreenRenderer/worker.js）
+                        // Worker の本体は読み終わりの知らせがページ側に来ない（例：OffscreenRenderer/worker.js）
                         || (r.kind == "Script" && r.path.to_ascii_lowercase().contains("worker")));
                 if e >= STALL && !orphan {
                     count += 1;

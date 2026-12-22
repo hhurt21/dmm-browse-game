@@ -355,7 +355,7 @@ mod tree_tests {
         let tree = walk_tree(100, &map, ct);
         assert!(!tree.contains(&200), "自分より前に起動した他アプリの WebView2 は子孫にしない");
         assert!(!tree.contains(&300) && !tree.contains(&301));
-        let names: HashMap<u32, String> = [(100, "play-cockpit.exe"), (101, "msedgewebview2.exe"), (102, "msedgewebview2.exe"), (103, "ffmpeg.exe"), (200, "msedgewebview2.exe")]
+        let names: HashMap<u32, String> = [(100, "browser-game-launcher.exe"), (101, "msedgewebview2.exe"), (102, "msedgewebview2.exe"), (103, "ffmpeg.exe"), (200, "msedgewebview2.exe")]
             .into_iter()
             .map(|(p, n)| (p, n.to_string()))
             .collect();

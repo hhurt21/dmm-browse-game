@@ -3658,18 +3658,6 @@ fn main() -> wry::Result<()> {
                         }
                     }
                 }
-                UserEvent::PcTitlesFetched { titles } => {
-                    if pc_store.apply_official_titles(&titles) > 0 {
-                        pc_store.save(&dir);
-                        let (td, _, _) = watch::now_local_hm();
-                        native_host::launcher_pc_data(pc_store.to_ui_json(
-                            &pc_running,
-                            pc_rec_id.as_deref(),
-                            pc_upscale_id.as_deref(),
-                            &td,
-                        ));
-                    }
-                }
                 UserEvent::IconFetched { host, id, icon_url, title } => {
                     let mut updated_name: Option<String> = None;
                     if let Some(saved) = games.iter_mut().find(|g| g.id == id && g.host == host) {
@@ -3705,6 +3693,18 @@ fn main() -> wry::Result<()> {
                         &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
                         focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
                     );
+                }
+                UserEvent::PcTitlesFetched { titles } => {
+                    if pc_store.apply_official_titles(&titles) > 0 {
+                        pc_store.save(&dir);
+                        let (td, _, _) = watch::now_local_hm();
+                        native_host::launcher_pc_data(pc_store.to_ui_json(
+                            &pc_running,
+                            pc_rec_id.as_deref(),
+                            pc_upscale_id.as_deref(),
+                            &td,
+                        ));
+                    }
                 }
                 UserEvent::MemPurged { before_mb, after_mb } => {
                     if let Some(u) = last_usage.as_mut() {
@@ -5056,13 +5056,13 @@ fn main() -> wry::Result<()> {
                                 pc_upscale_id.as_deref(),
                                 &td,
                             ));
-                            spawn_pc_title_fetch(pc_store.auto_named_targets(), proxy.clone());
                             let missing: Vec<config::GameEntry> = games
                                 .iter()
                                 .filter(|g| config::load_game_icon_data_uri(&dir, g).is_none() || should_replace_title(&g.name, &g.id, &g.host))
                                 .cloned()
                                 .collect();
                             spawn_icon_fetch_batch(dir.clone(), missing, proxy.clone());
+                            spawn_pc_title_fetch(pc_store.auto_named_targets(), proxy.clone());
                             if view_mode == ViewMode::Launcher {
                                 sync_display(
                                     &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,

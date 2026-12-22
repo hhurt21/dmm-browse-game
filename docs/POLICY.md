@@ -7,7 +7,7 @@
 
 ## 1. しないこと（禁止・非実装方針）
 
-- **DRM・認証・年齢確認の回避や改ざん**：各プラットフォームの DRM 解除、ログイン認証のバイパス、環境情報の偽装は一切行いません。
+- **DRM・認証・年齢確認の回避や改ざん**：各プラットフォームの DRM 解除、ログイン認証のバイパス、環境情報の偽装は一切行いません（PC 版ゲームの題名の取得だけは年齢確認の Cookie を送ります。3 章の表を参照）。
 - **ゲームロジック・進行データ・プロセス内部メモリの改変**：DLL インジェクション、ゲーム側プロセスメモリの読み書き、ゲーム内の数値・WebAssembly・ネイティブコードの書き換えは行いません。
 - **本体通信ペイロードの改ざん・自動操作**：ゲームサーバーへの POST 等本体通信の改ざん・リプレイ、自動クリック／マクロ／ボット機能は持ちません。
 - **未署名実行ファイルの自動ダウンロード実行**：GitHub Releases から更新案内のみを行い、アプリ自身による `.exe` 自動差し替えは行いません。
@@ -56,6 +56,7 @@
 | :--- | :--- | :--- |
 | ユーザーが登録したゲーム URL | 通常のゲーム画面・通信（WebView2 標準） | ゲーム起動・閲覧時 |
 | 登録ページの `og:image` / `favicon` / 詳細ページ | タイトル・アイコン画像取得（`User-Agent: BrowserGameLauncher/0.1`、追加 Cookie なし） | ゲーム登録・再取得時 |
+| `games.dmm.com` / `games.dmm.co.jp` の PC ゲーム一覧と作品ページ | PC 版ゲームの題名の取得（`User-Agent: BrowserGameLauncher/0.1`。FANZA の題名も取れるように、年齢確認の Cookie `age_check_done=1` を付けて送ります。使うのは題名だけで、ページは表示しません。ログイン情報は送りません） | PC 版ゲームの検出時（自動で付けた名前のままのゲームがある場合） |
 | `https://api.github.com/repos/hhurt21/dmm-browse-game/releases/latest` | 最新版タグと Releases URL の JSON 取得のみ | 起動時（`check_updates` ON 時）または手動確認時 |
 | `https://raw.githubusercontent.com/Blinue/Magpie/<固定コミット>/src/Effects/...` | 外部シェーダー（`.hlsl`）取得＋SHA-256 照合 | `F9` でユーザーが明示的に取得操作をした時のみ |
 | Discord ローカル Named Pipe (`\\.\pipe\discord-ipc-0..9`) | 起動中ゲーム名等のステータス表示（ローカル PC 内通信） | Discord RPC を ON にした時のみ |

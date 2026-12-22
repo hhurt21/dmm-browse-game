@@ -706,7 +706,7 @@ pub fn launcher_stats(p: Value) {
     });
 }
 
-/// PlayCockpit：PC 版ゲームタブのデータ更新
+/// ブラゲランチャー：PC 版ゲームタブのデータ更新
 pub fn launcher_pc_data(payload: Value) {
     with_launcher(|v| {
         v.pc_data = payload;

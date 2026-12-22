@@ -109,7 +109,7 @@ mod tests {
 
     #[test]
     fn roundtrip_without_personal_data() {
-        let mut g = GameEntry::new_basic("aigis".into(), "千年戦争アイギス R".into(), HOST_FANZA.into(), 960, 640, 5);
+        let mut g = GameEntry::new_basic("aigis".into(), "ためしゲーム R".into(), HOST_FANZA.into(), 960, 640, 5);
         g.memo = "秘密のメモ".into();
         g.tags = "放置".into();
         g.play_secs_total = 9999;

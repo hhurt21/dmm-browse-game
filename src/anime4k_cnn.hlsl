@@ -20,7 +20,7 @@
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
-// Ported to Direct3D 11 HLSL (SM 5.0) for play-cockpit (resolution-independent) (real trained Anime4K-v3.2-Upscale-CNN-x2-M).
+// Ported to Direct3D 11 HLSL (SM 5.0) for browser-game-launcher (resolution-independent) (real trained Anime4K-v3.2-Upscale-CNN-x2-M).
 
 SamplerState samLin:register(s0);
 Texture2D t0:register(t0);

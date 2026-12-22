@@ -20,5 +20,10 @@ if git grep -nIiE 'D:[\\/]+claude' -- . ':!tools/check_public.sh'; then
   echo "::error::手元のフォルダのパスが入っています"; bad=1
 fi
 
+# 4. 年齢確認の Cookie。使ってよいのは PC 版ゲームの題名の取得（PC_TITLE_COOKIE）だけ（docs/POLICY.md）
+if git grep -nIi 'age_check' -- . ':!tools/check_public.sh' ':!docs/POLICY.md' | grep -v ':const PC_TITLE_COOKIE: '; then
+  echo "::error::題名の取得以外で年齢確認の Cookie を使っています"; bad=1
+fi
+
 if [ "$bad" -eq 0 ]; then echo "公開して問題になりそうなものは見つかりませんでした"; fi
 exit "$bad"

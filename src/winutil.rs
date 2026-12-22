@@ -717,7 +717,7 @@ pub fn spawn_game_window(url: &str, profile: Option<&str>) -> bool {
     cmd.spawn().is_ok()
 }
 
-/// 指定アカウントプロファイルで別ウィンドウの PlayCockpit を起動する
+/// 指定アカウントプロファイルで別ウィンドウの ブラゲランチャー を起動する
 pub fn spawn_profile_window(profile: &str) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;

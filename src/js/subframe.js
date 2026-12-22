@@ -940,7 +940,7 @@
         if (w < 480 || h2 < 320) return;
         const aspect = w / h2;
         if (aspect < minAspect || aspect > 2.6) return;
-        // 縦に長い・ほぼ正方形の枠はゲームの下のお知らせ欄であることが多い（例：スイートホームメイド R の info_frame 1310x1222）
+        // 縦に長い・ほぼ正方形の枠はゲームの下のお知らせ欄であることが多い（例：info_frame 1310x1222）
         const shapeBonus = el.tagName === "IFRAME" && aspect < 1.2 ? 0.5 : 1;
         cands.push({ el, r, score: w * h2 * bonus * shapeBonus });
       };
@@ -972,7 +972,7 @@
       const sig = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`;
       if (SAFE_GAME_RE.test(sig) && !AD_HINT_RE.test(sig)) return false;
       if (el.querySelector && el.querySelector("canvas, button, input, textarea, select")) return false;
-      // 広告でない iframe を含む部分は、まだ大きさ 0 のゲーム本体かもしれない（例：フラワーナイトガール X の center_iframe）
+      // 広告でない iframe を含む部分は、まだ大きさ 0 のゲーム本体かもしれない（例：center_iframe）
       if (tag !== "IFRAME" && el.querySelector) {
         for (const f of el.getElementsByTagName("iframe")) {
           const fs = f.getAttribute("src") || "";

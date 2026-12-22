@@ -307,6 +307,7 @@ impl GameEntry {
             m.insert("aspect_label".into(), json!(aspect_label(ew, eh)));
             m.insert("optimal_w".into(), json!(opt_w));
             m.insert("optimal_h".into(), json!(opt_h));
+            m.insert("fast_cors".into(), json!(self.fast_cors));
             m.insert("is_dmm".into(), json!(self.is_dmm()));
             m.insert("url".into(), json!(self.url()));
         }
@@ -413,7 +414,7 @@ impl GameEntry {
 pub fn known_game_metrics(id: &str) -> (u32, u32, i32) {
     match id {
         "aigis" | "aigisc" => (960, 640, 5),
-        // 実測（2026-12-11）：神姫PROJECT R は 960x640、エンジェリックリンク R は 1136x640
+        // 実測（2026-12-11）：作品ごとの本体の大きさ
         "kamipror" => (960, 640, 0),
         "angelicr" => (1136, 640, 0),
         "kancolle" => (1200, 720, 0),
@@ -725,6 +726,8 @@ pub fn is_placeholder_title(s: &str) -> bool {
             | "untitled"
             | "about:blank"
     ) || matches!(t, "読み込み中" | "ロード中" | "無題")
+        // FANZA のページは、確認前だと「年齢認証 - FANZA」という案内のページになる（ゲームの題名ではない）
+        || t.starts_with("年齢認証")
 }
 
 pub fn simplify_game_title(raw: &str) -> String {
@@ -1961,7 +1964,7 @@ mod tests {
         let s = Settings::default();
         let mut g = GameEntry::new_basic(
             "aigis".into(),
-            "千年戦争アイギス R".into(),
+            "ためしゲーム R".into(),
             HOST_FANZA.into(),
             960,
             640,
@@ -2165,7 +2168,7 @@ mod tests {
 
         assert_eq!(simplify_game_title("【公式ゲーム】オトギフロンティア R｜キャラ・ストーリー・X(旧Twitter)"), "オトギフロンティア R");
         assert_eq!(simplify_game_title("【公式ゲーム】邪神戦記ルルイエ少女隊 X 〜クトゥルフ神話TD〜｜キャラ・ストーリー・X(旧Twitter)"), "邪神戦記ルルイエ少女隊 X");
-        assert_eq!(simplify_game_title("千年戦争アイギス R"), "千年戦争アイギス R");
+        assert_eq!(simplify_game_title("ためしゲーム R"), "ためしゲーム R");
         assert_eq!(simplify_game_title("艦隊これくしょん -艦これ-"), "艦隊これくしょん -艦これ-");
         assert_eq!(simplify_game_title("Shadowverse & Friends | Official Site"), "Shadowverse & Friends");
         assert!(looks_verbose_title("【公式ゲーム】オトギフロンティア R｜キャラ・ストーリー・X(旧Twitter)"));

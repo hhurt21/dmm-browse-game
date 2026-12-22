@@ -110,7 +110,7 @@ impl View for Palette {
 mod tests {
     #[test]
     fn all_words_must_match() {
-        assert!(super::matches("▶ 千年戦争アイギス R を起動", "アイギス 起動"));
+        assert!(super::matches("▶ ためしゲーム R を起動", "ためし 起動"));
         assert!(super::matches("F4 消音", "f4"));
         assert!(!super::matches("F4 消音", "f5"));
         assert!(super::matches("何でも", ""));

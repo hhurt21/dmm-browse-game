@@ -1,4 +1,4 @@
-//! PlayCockpit：PC 版（クライアント版）ゲームの自動検出・起動管理・プロセス監視・プレイ時間計測。
+//! ブラゲランチャー：DMM PC 版（クライアント版）ゲームの自動検出・起動管理・プロセス監視・プレイ時間計測。
 //!
 //! - `%APPDATA%\dmmgameplayer5\dmmgame.cnf` からインストール済みゲームを自動検出する（正規のローカル構成参照のみ）。
 //! - DRM 回避や認証バイパスは一切行わず、以下の 3 つの正規起動方式をゲーム別に選択できる：
@@ -1285,7 +1285,7 @@ mod tests {
 
     /// 実機の確認（手で走らせる）：本物の pc_games.json から1本を公式スキームで起動し、
     /// その exe のプロセスが 45 秒以内に立ち上がるかを見る。立ち上がったら閉じる。
-    /// 例：$env:PC_GAMES_DIR="$env:LOCALAPPDATA\DmmGameDeck"; $env:PC_GAME_ID="aigis_exe"
+    /// 例：$env:PC_GAMES_DIR="$env:LOCALAPPDATA\BrowserGameLauncher"; $env:PC_GAME_ID="aigis_exe"
     ///     cargo test --release live_scheme_launch -- --ignored --nocapture
     #[test]
     #[ignore]
