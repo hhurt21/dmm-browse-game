@@ -7795,11 +7795,14 @@ fn main() -> wry::Result<()> {
                                         .unwrap_or(Value::Null);
                                     let _ = watch_tx.send(WatchCmd::Reload {
                                         sid,
-                                        by: "stale_shell_hard_reload".into(),
+                                        by: if v["hard"].as_bool().unwrap_or(false) { "stale_shell_hard_reload" } else { "stale_shell_reload" }.into(),
                                         usage: u_json,
                                     });
+                                    // 1 回目はふつうの読み直し（外枠のページだけ取り直す）。ゲーム本体まで取り直すと 30 秒ほどかかる。
+                                    // それでも直らないときだけ、保存した写しを全部使わずに読み直す
+                                    let hard = v["hard"].as_bool().unwrap_or(false);
                                     if let Some(c) = sess.core.as_ref() {
-                                        cdp_call(c, "Page.reload", r#"{"ignoreCache":true}"#);
+                                        cdp_call(c, "Page.reload", if hard { r#"{"ignoreCache":true}"# } else { "{}" });
                                     }
                                     notice = Some((
                                         format!("「{}」の古い画面キャッシュを自動リフレッシュしました", sess.label()),
@@ -9505,13 +9508,20 @@ fn main() -> wry::Result<()> {
                     }
                     WindowEvent::Focused(f) => {
                         is_focused = f;
+                        // 全画面のアプリから戻ったら、見回りを待たずにすぐ元の速さへ戻す（待つと最大 4 秒ほど 15fps のまま）
+                        let released = f && yield_state.release();
+                        if released {
+                            features::idle::set_yield(false, false);
+                            let _ = watch_tx.send(WatchCmd::Write("fs_yield", json!({ "on": false, "by": "focus" })));
+                            memory_opt::end_soft_eco(&sessions, window.inner_size());
+                        }
                         if f {
                             window_detach::mark_foreground(wid);
                             refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
                         }
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                        if f && settings.gpu_follow_detached {
+                        if released || (f && settings.gpu_follow_detached) {
                             sync_display(
                                 &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                                 &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
@@ -9577,6 +9587,12 @@ fn main() -> wry::Result<()> {
                 }
                 WindowEvent::Focused(f) => {
                     is_focused = f;
+                    // 全画面のアプリから戻ったら、見回りを待たずにすぐ元の速さへ戻す（待つと最大 4 秒ほど 15fps のまま）
+                    if f && yield_state.release() {
+                        features::idle::set_yield(false, false);
+                        let _ = watch_tx.send(WatchCmd::Write("fs_yield", json!({ "on": false, "by": "focus" })));
+                        memory_opt::end_soft_eco(&sessions, window.inner_size());
+                    }
                     if f {
                         window_detach::clear_foreground();
                         refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);

@@ -10,7 +10,7 @@ use tao::event_loop::EventLoopProxy;
 use tao::platform::windows::WindowExtWindows;
 use tao::window::Window;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    ICoreWebView2, ICoreWebView2Environment, ICoreWebView2Environment2,
+    ICoreWebView2, ICoreWebView2Environment,
     ICoreWebView2ProcessFailedEventArgs2, ICoreWebView2_19, ICoreWebView2_2, ICoreWebView2_8,
     COREWEBVIEW2_KEY_EVENT_KIND, COREWEBVIEW2_KEY_EVENT_KIND_KEY_DOWN,
     COREWEBVIEW2_KEY_EVENT_KIND_KEY_UP, COREWEBVIEW2_KEY_EVENT_KIND_SYSTEM_KEY_DOWN,
@@ -653,39 +653,10 @@ pub fn extract_webview_env(core: &ICoreWebView2) -> Option<ICoreWebView2Environm
     unsafe { core.cast::<ICoreWebView2_2>().ok()?.Environment().ok() }
 }
 
-/// DMM / FANZA ゲーム外枠ページを開く際は、古いキャッシュ HTML が削除済み Vite アセットを参照して
-/// 真っ暗 (403) になるのを防ぐため `Cache-Control: no-cache` 付きで遷移する（2GB のゲームアセットキャッシュは維持）。
-pub fn navigate_game_url(
-    core: Option<&ICoreWebView2>,
-    env: Option<&ICoreWebView2Environment>,
-    webview: &WebView,
-    url: &str,
-) {
-    if url.starts_with("https://play.games.dmm.com/")
-        || url.starts_with("https://play.games.dmm.co.jp/")
-    {
-        if let (Some(c), Some(e)) = (core, env) {
-            let ok = unsafe {
-                (|| -> Option<()> {
-                    let e2 = e.cast::<ICoreWebView2Environment2>().ok()?;
-                    let c2 = c.cast::<ICoreWebView2_2>().ok()?;
-                    let req = e2
-                        .CreateWebResourceRequest(
-                            &HSTRING::from(url),
-                            &HSTRING::from("GET"),
-                            None,
-                            &HSTRING::from("Cache-Control: no-cache\r\nPragma: no-cache\r\n"),
-                        )
-                        .ok()?;
-                    c2.NavigateWithWebResourceRequest(&req).ok()?;
-                    Some(())
-                })()
-            };
-            if ok.is_some() {
-                return;
-            }
-        }
-    }
+/// DMM / FANZA のゲーム画面も、ふつうに開く（ブラウザが保存した写しを使えば約 0.6 秒速い。2026-12-22 に Tsubu と比べて測定）。
+/// 古い写しが消えた部品を読んで真っ暗になったときは、ページの中の見張り（js/core.js の checkStaleShell）が
+/// hard_reload を送って読み直す（1 回目は外枠だけ、まだ真っ暗ならキャッシュを使わずに全部）。
+pub fn navigate_game_url(webview: &WebView, url: &str) {
     let _ = webview.load_url(url);
 }
 
@@ -1092,7 +1063,7 @@ pub fn spawn_session_webview(
             }
         }
     }
-    navigate_game_url(core.as_ref(), shared_env.as_ref(), &webview, url);
+    navigate_game_url(&webview, url);
 
     let (ew, eh) = entry
         .as_ref()

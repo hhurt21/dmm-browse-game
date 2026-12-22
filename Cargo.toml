@@ -1,6 +1,6 @@
 [package]
 name = "browser-game-launcher"
-version = "0.6.5"
+version = "0.6.6"
 edition = "2021"
 license = "MIT"
 description = "Native Windows launcher & multi-view cockpit for PC games and browser games with D3D11 GPU upscaling and MP4 recording"

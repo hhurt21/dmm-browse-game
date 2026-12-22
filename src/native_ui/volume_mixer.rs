@@ -98,3 +98,37 @@ impl View for Mixer {
         self
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 音量のつまみ：押す→動かす→離す、で新しい音量が 1 回だけ送られる（窓は画面の外・前に出さない）
+    #[test]
+    fn dragging_the_slider_sends_the_new_volume() {
+        use crate::native_ui::{create_owned, set_bounds_px, set_sink, with_view};
+        use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+        use windows::Win32::Graphics::Gdi::UpdateWindow;
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SendMessageW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP};
+        let got = std::rc::Rc::new(std::cell::RefCell::new(Vec::<Value>::new()));
+        let g = got.clone();
+        set_sink(move |a| g.borrow_mut().push(a.msg));
+        let h = create_owned(0, WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, (0, 0, 10, 10), "volume-test", Box::new(Mixer::default()));
+        assert_ne!(h, 0);
+        set_bounds_px(h, -9000, 0, 600, 400, true);
+        with_view::<Mixer, _>(h, |m| m.data = json!({ "volume": 100, "muted": false }));
+        let hw = HWND(h as *mut _);
+        let sc = (unsafe { windows::Win32::UI::HiDpi::GetDpiForWindow(hw) } as f32 / 96.0).max(0.5);
+        let at = |x: f32| LPARAM((((77.0 * sc) as isize) << 16) | (x * sc) as isize);
+        let w = 600.0 / sc - 28.0;
+        unsafe {
+            let _ = UpdateWindow(hw);
+            for (m, x) in [(WM_MOUSEMOVE, 14.0 + w), (WM_LBUTTONDOWN, 14.0 + w - 2.0), (WM_MOUSEMOVE, 14.0 + w * 0.7), (WM_MOUSEMOVE, 14.0 + w * 0.3), (WM_LBUTTONUP, 14.0 + w * 0.3)] {
+                SendMessageW(hw, m, Some(WPARAM(0)), Some(at(x)));
+                let _ = UpdateWindow(hw);
+            }
+            let _ = DestroyWindow(hw);
+        }
+        assert_eq!(*got.borrow(), vec![json!({ "t": "display", "volume": 30 })]);
+    }
+}

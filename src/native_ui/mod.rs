@@ -452,7 +452,9 @@ pub fn set_bounds_px(hwnd: isize, x: i32, y: i32, w: i32, h: i32, top: bool) {
             y,
             w.max(1),
             h.max(1),
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            // SWP_NOOWNERZORDER：付けないと、小窓を出すたびに本体の窓（中のゲーム画面＝別プロセス）まで並べ直され、
+            // その返事を待つ間（読み込み中は 0.3〜0.6 秒）本体が止まる
+            SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
         );
     }
 }

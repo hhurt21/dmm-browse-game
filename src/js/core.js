@@ -141,13 +141,18 @@
     const triggerStaleHardReload = () => {
       if (hardReloadSent) return;
       if (document.getElementById("game_frame")) return;
+      // 1 回目はふつうの読み直し、30 秒以内にまた起きたらキャッシュを使わない読み直し、それでも直らなければ止める
+      let hard = false;
       try {
         const prev = Number(sessionStorage.getItem("dfp_stale_reload_ts") || "0");
-        if (prev && Date.now() - prev < 30000) return;
+        const recent = prev && Date.now() - prev < 30000;
+        if (recent && sessionStorage.getItem("dfp_stale_reload_hard") === "1") return;
+        hard = !!recent;
         sessionStorage.setItem("dfp_stale_reload_ts", String(Date.now()));
+        sessionStorage.setItem("dfp_stale_reload_hard", hard ? "1" : "0");
       } catch (e) {}
       hardReloadSent = true;
-      send({ t: "hard_reload", reason: "stale_shell" });
+      send({ t: "hard_reload", reason: "stale_shell", hard });
     };
     const checkStaleShell = () => {
       if (hardReloadSent || document.getElementById("game_frame")) return;

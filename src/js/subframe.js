@@ -25,6 +25,64 @@
     true
   );
 })();
+// ---- 全フレーム共通：これから使うサーバーへ先につないでおく（通信の中身は変えない。接続の準備の待ちだけを減らす） ----
+(() => {
+  const connect = (origin, co) => {
+    const put = () => {
+      const p = document.head || document.documentElement;
+      if (!p) return false;
+      const l = document.createElement("link");
+      l.rel = "preconnect";
+      l.href = origin;
+      if (co) l.crossOrigin = co;
+      p.appendChild(l);
+      // 入れた時点で接続が始まるので、ページの組み立ての邪魔にならないようすぐ外す
+      setTimeout(() => l.remove(), 0);
+      return true;
+    };
+    if (put()) return;
+    const o = new MutationObserver(() => { if (put()) o.disconnect(); });
+    o.observe(document, { childList: true });
+  };
+  try {
+    if (window.top === window) {
+      const m = /^play\.(games\.dmm\.(?:com|co\.jp))$/.exec(location.hostname);
+      if (!m) return;
+      // 外枠のページは、開いてよいかをこのサーバーへ 1 つずつ順番に聞いてからゲームの枠を作る
+      connect("https://artemis." + m[1], "use-credentials");
+      connect("https://artemis." + m[1], "anonymous");
+      connect("https://web-api." + m[1], "use-credentials");
+      return;
+    }
+    if (location.protocol !== "https:") return;
+    // ゲームの枠：前に開いたときに API を呼んだサーバー（最大 2 つ）を覚えておき、次は先につなぐ
+    const KEY = "__dfp_preconnect";
+    const ok = (o) => typeof o === "string" && /^https:\/\/[a-z0-9.-]+(:\d+)?$/.test(o) && o !== location.origin;
+    let saved = "[]";
+    try { saved = localStorage.getItem(KEY) || "[]"; } catch (e) { return; }
+    let list = [];
+    try { list = JSON.parse(saved); } catch (e) {}
+    if (Array.isArray(list)) {
+      for (const o of list.filter(ok).slice(0, 2)) {
+        connect(o, "anonymous");
+        connect(o, "use-credentials");
+      }
+    }
+    setTimeout(() => {
+      try {
+        const found = [];
+        for (const r of performance.getEntriesByType("resource")) {
+          if (r.initiatorType !== "xmlhttprequest" && r.initiatorType !== "fetch") continue;
+          const o = new URL(r.name).origin;
+          if (ok(o) && !found.includes(o)) found.push(o);
+          if (found.length >= 2) break;
+        }
+        const next = JSON.stringify(found);
+        if (found.length && next !== saved) localStorage.setItem(KEY, next);
+      } catch (e) {}
+    }, 15000);
+  } catch (e) {}
+})();
 (() => {
   const send = (o) => {
     try {
@@ -177,6 +235,19 @@
       ? Math.max(0, Math.min(1, Number(window.__apInitCfg && typeof window.__apInitCfg.session_vol === "number" ? window.__apInitCfg.session_vol : 1)))
       : 1;
 
+    // 音を出す部品（audio / video）。ページに貼らずに new Audio() だけで鳴らすゲーム（アイギスなど）があり、
+    // ページの中を探すだけでは見つからないので、音量を決めた・鳴らした時点で覚えておく
+    const mediaRefs = [];
+    const trackMedia = (m) => {
+      if (!m || m.__dfpTracked) return;
+      m.__dfpTracked = true;
+      if (mediaRefs.length >= 256) {
+        for (let i = mediaRefs.length - 1; i >= 0; i--) {
+          if (mediaRefs[i].deref && !mediaRefs[i].deref()) mediaRefs.splice(i, 1);
+        }
+      }
+      mediaRefs.push(typeof WeakRef === "function" ? new WeakRef(m) : m);
+    };
     const origMediaVolDesc = typeof HTMLMediaElement !== "undefined"
       ? Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume")
       : null;
@@ -190,6 +261,7 @@
           },
           set(v) {
             const base = Math.max(0, Math.min(1, Number(v)));
+            trackMedia(this);
             this.__dfpBaseVol = Number.isFinite(base) ? base : 1;
             if (origMediaVolDesc.set) {
               origMediaVolDesc.set.call(this, Math.max(0, Math.min(1, this.__dfpBaseVol * sessionVol)));
@@ -197,6 +269,26 @@
           },
         });
         HTMLMediaElement.prototype.__dfpVolHooked = true;
+      } catch (e) {}
+    }
+    const applyMediaVol = (m) => {
+      if (!origMediaVolDesc || !origMediaVolDesc.set) return;
+      if (typeof m.__dfpBaseVol !== "number") {
+        m.__dfpBaseVol = origMediaVolDesc.get ? origMediaVolDesc.get.call(m) : 1;
+      }
+      origMediaVolDesc.set.call(m, Math.max(0, Math.min(1, m.__dfpBaseVol * sessionVol)));
+    };
+    if (typeof HTMLMediaElement !== "undefined" && !HTMLMediaElement.prototype.__dfpPlayHooked) {
+      try {
+        const origPlay = HTMLMediaElement.prototype.play;
+        HTMLMediaElement.prototype.play = function (...args) {
+          try {
+            trackMedia(this);
+            if (sessionVol !== 1) applyMediaVol(this);
+          } catch (e) {}
+          return origPlay.apply(this, args);
+        };
+        HTMLMediaElement.prototype.__dfpPlayHooked = true;
       } catch (e) {}
     }
 
@@ -238,14 +330,18 @@
           try { ctx.__dfpMasterGain.gain.value = sessionVol; } catch (e) {}
         }
       }
-      if (origMediaVolDesc && origMediaVolDesc.set && document.querySelectorAll) {
+      for (let i = mediaRefs.length - 1; i >= 0; i--) {
+        const ref = mediaRefs[i];
+        const m = ref && typeof ref.deref === "function" ? ref.deref() : ref;
+        if (!m) {
+          mediaRefs.splice(i, 1);
+          continue;
+        }
+        try { applyMediaVol(m); } catch (e) {}
+      }
+      if (document.querySelectorAll) {
         try {
-          for (const m of document.querySelectorAll("audio,video")) {
-            if (typeof m.__dfpBaseVol !== "number") {
-              m.__dfpBaseVol = origMediaVolDesc.get ? origMediaVolDesc.get.call(m) : 1;
-            }
-            origMediaVolDesc.set.call(m, Math.max(0, Math.min(1, m.__dfpBaseVol * sessionVol)));
-          }
+          for (const m of document.querySelectorAll("audio,video")) applyMediaVol(m);
         } catch (e) {}
       }
     };
@@ -444,7 +540,21 @@
       if (typeof d.__dfpAudioMeter === "boolean" && d.__dfpAudioMeter !== meterOn) {
         applyAudioMeter(d.__dfpAudioMeter);
       }
+      if (d.__dfpAskState === true && ev.source && ev.source !== window) {
+        try {
+          ev.source.postMessage(
+            { __dfpKeepActive: keepActive, __dfpFpsLimit: targetFps, __dfpVolume: sessionVol, __dfpFpsMonitor: fpsMonitorOn, __dfpAudioMeter: meterOn },
+            "*",
+          );
+        } catch (e) {}
+      }
     });
+    // 後からできた枠は、本体が送った音量や FPS 上限を受け取れていない。枠の側から親に今の値を聞く
+    // （これが無いと、音量を下げてあってもゲームを開き直すと 100% で鳴る）
+    if (window.top !== window) {
+      try { window.parent.postMessage({ __dfpAskState: true }, "*"); } catch (e) {}
+    }
+
 
     const stopFocusLoss = (ev) => {
       if (!keepActive) return;

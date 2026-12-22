@@ -37,6 +37,7 @@
   - 個別音量・オートノーマライザーのための `AudioContext` / `AudioNode.prototype.connect` / `HTMLMediaElement.prototype.volume` ラップ
   - フレームレート上限（15 / 30 / 60 FPS）と Multi-View FPS 計測のための `requestAnimationFrame` ラップ
 - **広告・トラッキング通信は遮断しません**：外部の広告・計測ホストも、プラットフォーム自社ドメイン配下（`ad.dmm.*`, `beacon.dmm.*` 等）も、通信を止める仕組みは持っていません。
+- **接続の先回り（読み込みを速くするため）**：ゲームのページを開いたとき、これから使うゲームのサーバーへの接続だけを先に済ませます（ブラウザ標準の `preconnect`）。先回りで送るデータや、通信の中身の変更はありません。つなぐ相手の名前（最大 2 件）を、ゲームのページのブラウザ内保存領域（`localStorage` の `__dfp_preconnect`）に覚えます。
 
 ---
 

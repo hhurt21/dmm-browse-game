@@ -79,6 +79,12 @@ impl YieldState {
         }
         None
     }
+
+    /// 自分の窓に戻ったら、続けて 2 回の確かめを待たずに譲るのをやめる。譲っていたときだけ true
+    pub fn release(&mut self) -> bool {
+        self.streak = 0;
+        std::mem::take(&mut self.active)
+    }
 }
 
 #[cfg(test)]
@@ -107,5 +113,16 @@ mod tests {
         assert_eq!(s.update(true), None); // ぶれたら数え直し
         assert_eq!(s.update(false), None);
         assert_eq!(s.update(false), Some(false));
+    }
+
+    #[test]
+    fn release_ends_at_once_when_our_window_is_back() {
+        let mut s = YieldState::default();
+        assert!(!s.release(), "譲っていないときは何もしない");
+        s.update(true);
+        s.update(true);
+        assert!(s.release());
+        assert!(!s.active);
+        assert_eq!(s.update(false), None, "見回りは二重に知らせない");
     }
 }

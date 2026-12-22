@@ -428,6 +428,15 @@ pub fn on_session_shown(s: &Session, phys: PhysicalSize<u32>) {
     }
 }
 
+/// 省電力（ソフト EcoQoS）を当てている表示中のゲームを、2 秒ごとの見回りを待たずにフル性能へ戻す
+pub fn end_soft_eco(sessions: &[Session], phys: PhysicalSize<u32>) {
+    for s in sessions {
+        if RT.with(|rt| rt.borrow().planner.tracks.get(&s.sid).is_some_and(|t| t.soft_eco)) {
+            on_session_shown(s, phys);
+        }
+    }
+}
+
 /// 定期メモリ解放を待つ「手を止めてからの秒数」
 pub const PERIODIC_GC_IDLE_SECS: u64 = 180;
 
