@@ -381,6 +381,29 @@ impl Settings {
                 ui.send_kv("display", k, json!(!on));
             }
         }
+        let fc = b_def(&s["fast_cors"], true);
+        if c.chk(ui, "ボタンの反応を速くする（ゲームの API の確認の通信を PC で返す・変更後は再起動で反映）", fc, Some(tag_rst())) {
+            ui.send_kv("display", "fast_cors", json!(!fc));
+        }
+        {
+            let hits = n(&s["fast_cors_stats"]["hits"], 0);
+            let saved_ms = n(&s["fast_cors_stats"]["saved_ms"], 0);
+            c.note(ui, &format!("本日の OPTIONS 削減：{hits} 回（約 {saved_ms} ms 短縮）"));
+            let hosts: Vec<String> = s["fast_cors_hosts"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            if !hosts.is_empty() {
+                for h in hosts.iter().take(6) {
+                    ui.text(Rect::new(c.x + 12.0, c.y, c.w - 100.0, 22.0), h, theme::FS_SMALL, theme::SUB, false, 0);
+                    if ui.button_sz(Rect::new(c.x + c.w - 80.0, c.y, 72.0, 22.0), "削除", Btn::Normal, theme::FS_SMALL) {
+                        ui.send_kv("fast_cors_remove", "host", json!(h));
+                    }
+                    c.gap(24.0);
+                }
+                if ui.button_sz(Rect::new(c.x + 12.0, c.y, 130.0, 24.0), "学習ホスト全クリア", Btn::Normal, theme::FS_SMALL) {
+                    ui.send_t("fast_cors_clear");
+                }
+                c.gap(28.0);
+            }
+        }
         if b(&s["needs_restart"]) {
             c.banner(ui, "「再起動」ラベルの項目を変更しました。アプリを閉じてもう一度起動すると反映されます。", true);
         }
@@ -597,7 +620,7 @@ impl Settings {
         for (k, label, rst) in [
             ("hide_outer_dom", "DMM 外枠を完全非表示（display:none）＋監視タイマー停止", false),
             ("no_clip_path", "clip-path を外して黒枠カバー描画＋即時適用", false),
-            ("strip_outer_iframes", "外枠の外部の広告・計測サブ枠を隠す", false),
+            ("strip_outer_iframes", "DMM 外枠の不要なサブ枠・広告計測を止める", false),
             ("split_services", "ネットワークと音声をブラウザ本体から分離（推奨）", true),
             ("split_renderer", "タブごとにレンダラープロセスを分離（推奨）", true),
             ("no_cdp_watch", "通信監視(CDP)を切る", true),
@@ -607,6 +630,9 @@ impl Settings {
             if c.chk(ui, label, on, Some(if rst { tag_rst() } else { tag_now() })) {
                 ui.send_kv("perf", k, json!(!on));
             }
+        }
+        if let Some(note) = crate::adblock::f9_note() {
+            c.note(ui, note);
         }
         let ar = [0i64, 30, 60, 120];
         if let Some(i) = c.choices(ui, "固まり時の自動リロード：", &["オフ（手動 F5）", "30 秒", "60 秒", "120 秒"], pick(&ar, n(&s["auto_reload_secs"], 0))) {
@@ -1724,6 +1750,7 @@ pub struct GameModal {
     int_scale: bool,
     fps: usize,
     keep_bg: usize,
+    fast_cors: usize,
     muted: bool,
 }
 
@@ -1751,6 +1778,11 @@ impl GameModal {
             int_scale: b(&g["integer_scale"]),
             fps: GM_FPS.iter().position(|x| *x == g["fps_limit"].as_i64()).unwrap_or(0),
             keep_bg: match g["keep_bg_active"].as_bool() {
+                None => 0,
+                Some(true) => 1,
+                Some(false) => 2,
+            },
+            fast_cors: match g["fast_cors"].as_bool() {
                 None => 0,
                 Some(true) => 1,
                 Some(false) => 2,
@@ -1884,6 +1916,9 @@ impl View for GameModal {
         if let Some(i) = c.choices(ui, "非アクティブ動作：", &["共通設定に従う", "⚡ 常時動作 ON", "💤 省負荷 OFF"], Some(self.keep_bg)) {
             self.keep_bg = i;
         }
+        if let Some(i) = c.choices(ui, "CORS 高速化：", &["共通設定に従う", "⚡ ON", "🛑 OFF"], Some(self.fast_cors)) {
+            self.fast_cors = i;
+        }
         if c.chk(ui, "起動時はデフォルトでミュート（消音）にする", self.muted, None) {
             self.muted = !self.muted;
         }
@@ -1912,6 +1947,7 @@ impl View for GameModal {
                 "use_custom_quality": self.custom_q, "gpu_upscale": GPUS[self.gpu], "gpu_sharpness": self.sharp as i64,
                 "css_filter": CSSF[self.css], "integer_scale": self.int_scale,
                 "fps_limit": GM_FPS[self.fps], "keep_bg_active": match self.keep_bg { 1 => json!(true), 2 => json!(false), _ => Value::Null },
+                "fast_cors": match self.fast_cors { 1 => json!(true), 2 => json!(false), _ => Value::Null },
                 "tags": tags.trim(), "memo": memo.trim(), "wiki_search": wiki.trim(), "muted": self.muted,
             }));
             ui.close = true;

@@ -361,6 +361,7 @@ pub enum Hook {
     WebMessage(i64),
     ProcessFailed(i64),
     NavigationStarting(i64),
+    WebResourceRequested(i64),
     AcceleratorKey(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Controller, i64),
     DevTools(webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DevToolsProtocolEventReceiver, i64),
 }
@@ -392,6 +393,7 @@ pub fn remove_hooks(core: &ICoreWebView2) -> usize {
                 Hook::WebMessage(t) => core.remove_WebMessageReceived(t),
                 Hook::ProcessFailed(t) => core.remove_ProcessFailed(t),
                 Hook::NavigationStarting(t) => core.remove_NavigationStarting(t),
+                Hook::WebResourceRequested(t) => core.remove_WebResourceRequested(t),
                 Hook::AcceleratorKey(c, t) => c.remove_AcceleratorKeyPressed(t),
                 Hook::DevTools(rx, t) => rx.remove_DevToolsProtocolEventReceived(t),
             };
@@ -403,6 +405,7 @@ pub fn remove_hooks(core: &ICoreWebView2) -> usize {
 impl Drop for Session {
     fn drop(&mut self) {
         if let Some(c) = &self.core {
+            crate::features::fast_cors::uninstall(c);
             remove_hooks(c);
         }
         unsafe {
@@ -699,6 +702,7 @@ pub fn attach_webview2(
     disabled_fkeys: Arc<AtomicU16>,
     fkey_tracker: fn(u32, bool) -> bool,
     enable_cdp_watch: bool,
+    enable_fast_cors: bool,
     runtime_log: bool,
     is_external: bool,
 ) -> Option<ICoreWebView2> {
@@ -876,6 +880,16 @@ pub fn attach_webview2(
             }
         }
 
+        // 広告・計測ブロック（同期の 1 つのハンドラ）。DMM 以外の外部ゲームの画面では DMM 自社の一覧は使わない
+        if !crate::adblock::no_block_flag() {
+            crate::adblock::install(&core, !is_external);
+        }
+
+        // ボタンの反応を速くする：確認の通信（CORS）を PC で返す
+        if enable_fast_cors {
+            crate::features::fast_cors::install(&core, enable_cdp_watch);
+        }
+
         if enable_cdp_watch {
             cdp_call(&core, "Network.enable", "{}");
             if runtime_log {
@@ -1036,6 +1050,7 @@ pub fn spawn_session_webview(
         disabled_fkeys,
         fkey_tracker,
         enable_cdp,
+        settings.effective_fast_cors(entry.as_ref()),
         runtime_log,
         entry.as_ref().map(|g| !g.is_dmm()).unwrap_or(false),
     );

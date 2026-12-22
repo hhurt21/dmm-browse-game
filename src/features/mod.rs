@@ -9,6 +9,7 @@ pub mod arg_presets;
 pub mod bench;
 pub mod cold_reload;
 pub mod diag;
+pub mod fast_cors;
 pub mod fs_yield;
 pub mod game_pack;
 pub mod hotkeys;

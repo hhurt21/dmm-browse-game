@@ -91,7 +91,7 @@ fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()>
     Ok(())
 }
 
-pub(crate) fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u64, any_game_keeps_bg: bool) -> String {
+pub(crate) fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u64, any_game_keeps_bg: bool, any_fast_cors: bool) -> String {
     // --normal（比較用）は v0.6.0 までと同じ引数のままにする
     // v1.1.0：別の窓の裏に隠れても止めない（Windows の隠蔽判定でのスロットリングを常に切る・既定 ON）
     let keep_occluded = normal
@@ -113,6 +113,12 @@ pub(crate) fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u
     let mut args = if normal {
         format!("--disable-features={} {BG_UNTHROTTLE_ARGS}", disable.join(","))
     } else {
+        // ボタンの反応を速くする（fast_cors）が ON のときは、ゲームの iframe を外枠と同じプロセスで動かす。
+        // WebView2 からは別プロセスの iframe の通信を横取りできないため（docs/POLICY.md に開示）
+        if any_fast_cors {
+            disable.push("IsolateOrigins");
+            disable.push("site-per-process");
+        }
         if !s.split_services {
             disable.push("AudioServiceOutOfProcess");
             enable_feats.push("NetworkServiceInProcess2");
@@ -123,6 +129,9 @@ pub(crate) fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u
         }
         if s.split_renderer {
             out.push_str(" --process-per-tab");
+        }
+        if any_fast_cors {
+            out.push_str(" --disable-site-isolation-trials");
         }
         out.push(' ');
         out.push_str(BG_UNTHROTTLE_ARGS);
@@ -261,7 +270,7 @@ pub(crate) fn spawn_watch_worker(log_dir: PathBuf, proxy: EventLoopProxy<UserEve
 
 #[cfg(test)]
 mod migrate_tests {
-    use super::migrate_old_dir;
+    use super::{browser_args, config, migrate_old_dir};
 
     fn tmp_base(tag: &str) -> std::path::PathBuf {
         let b = std::env::temp_dir().join(format!("bgl_migrate_{tag}_{}", std::process::id()));
@@ -308,5 +317,18 @@ mod migrate_tests {
         assert_eq!(migrate_old_dir(&b.join("PlayCockpit"), &new), new);
         assert!(!new.exists());
         let _ = std::fs::remove_dir_all(&b);
+    }
+
+    /// Site Isolation を切るのは「ボタンの反応を速くする」が ON のときだけ（docs/POLICY.md）
+    #[test]
+    fn site_isolation_off_only_with_fast_cors() {
+        let mut s = config::Settings::default();
+        for split in [true, false] {
+            s.split_renderer = split;
+            let off = browser_args(false, &s, 1024, false, false);
+            assert!(!off.contains("--disable-site-isolation-trials") && !off.contains("IsolateOrigins"), "{off}");
+            let on = browser_args(false, &s, 1024, false, true);
+            assert!(on.contains("--disable-site-isolation-trials") && on.contains("IsolateOrigins"), "{on}");
+        }
     }
 }

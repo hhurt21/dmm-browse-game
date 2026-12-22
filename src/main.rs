@@ -7,6 +7,8 @@
 use crate::ssort::SSort;
 #[macro_use]
 mod jsonm;
+mod adblock;
+mod adblock_rules;
 mod ssort;
 mod i18n;
 mod audio_identity;
@@ -179,6 +181,7 @@ struct BootFlags {
     bs: (bool, bool, bool, u32),
     split_services: bool,
     split_renderer: bool,
+    any_fast_cors: bool,
     no_cdp_watch: bool,
     runtime_log: bool,
     gpu_vram_offload: bool,
@@ -187,11 +190,12 @@ struct BootFlags {
 }
 
 impl BootFlags {
-    fn of(s: &config::Settings) -> Self {
+    fn of(s: &config::Settings, any_fast_cors: bool) -> Self {
         BootFlags {
             bs: (s.bs_disable_occlusion, s.bs_quic, s.bs_zero_copy, s.bs_media_cache_mb),
             split_services: s.split_services,
             split_renderer: s.split_renderer,
+            any_fast_cors,
             no_cdp_watch: s.no_cdp_watch,
             runtime_log: s.runtime_log,
             gpu_vram_offload: s.gpu_vram_offload,
@@ -255,6 +259,9 @@ fn main() -> wry::Result<()> {
     let first_run = !dir.join("settings.json").exists();
     let mut settings = config::Settings::load(&dir);
     i18n::apply_setting(&settings.lang);
+    // 広告・計測ブロック：--no-block は起動時に決まる。DMM 自社の分は F9 の設定ですぐ切り替わる
+    adblock::set_no_block_flag(std::env::args().any(|a| a == "--no-block"));
+    adblock::set_dmm_block(settings.strip_outer_iframes);
     let mut first_run_msg: Option<String> = None;
     let mut cli_applied = false;
     features::idle::set_start_muted(opt.mute);
@@ -285,6 +292,8 @@ fn main() -> wry::Result<()> {
     let mut kit = sidekit::KitData::load(&dir);
     features::marks::load(&dir);
     window_detach::snap::set_enabled(settings.snap_detached);
+    features::fast_cors::set_enabled(settings.any_fast_cors(&games));
+    features::fast_cors::set_dir(dir.clone(), &["millennium-war.net"]);
     features::hotkeys::set_active(&settings.hotkeys);
     features::padmap::set_active(&settings.padmap);
     // ゲーム画面の表示範囲（ページの点）。コントローラー・キー割り当てのクリック位置に使う
@@ -306,7 +315,7 @@ fn main() -> wry::Result<()> {
         settings.save(&dir);
     }
 
-    let boot_flags = BootFlags::of(&settings);
+    let boot_flags = BootFlags::of(&settings, settings.any_fast_cors(&games));
     let effective_cdp = !opt.no_watch_override && !settings.no_cdp_watch;
     let effective_runtime = opt.runtime_override.unwrap_or(settings.runtime_log);
     let mut auto_reload_secs = opt.auto_reload.unwrap_or(settings.auto_reload_secs);
@@ -431,7 +440,7 @@ fn main() -> wry::Result<()> {
     // v1.0 8章③⑤：GPU プロセスを分けたゲームごとの WebView2 環境（ゲーム ID → 環境）
     let mut isolated_envs: HashMap<String, (WebContext, Option<ICoreWebView2Environment>)> = HashMap::new();
     let any_game_keeps_bg = games.iter().any(|g| g.keep_bg_active == Some(true));
-    let args = browser_args(opt.normal, &settings, vram_budget_mb, any_game_keeps_bg);
+    let args = browser_args(opt.normal, &settings, vram_budget_mb, any_game_keeps_bg, settings.any_fast_cors(&games));
     let watch_tx = spawn_watch_worker(log_dir.clone(), proxy.clone());
 
     let mut launcher_host: Option<winutil::ChildHost> = None;
@@ -1790,7 +1799,7 @@ fn main() -> wry::Result<()> {
             "cur_vram_mb": last_usage.as_ref().map(|u| u.vram_used_mb).unwrap_or(0),
             "cur_vram_budget_mb": last_usage.as_ref().map(|u| u.vram_budget_mb).unwrap_or(0),
             "preset": settings.preset_name(),
-            "needs_restart": BootFlags::of(settings) != boot_flags,
+            "needs_restart": BootFlags::of(settings, settings.any_fast_cors(games)) != boot_flags,
             "memory_opt": settings.memory_opt.to_value(),
             "memory_opt_status": memory_opt::status_json(),
             "game_memory_opt": active_entry.map(|g| g.memory_opt.to_value()),
@@ -1830,6 +1839,7 @@ fn main() -> wry::Result<()> {
             "adaptive_fp16": settings.adaptive_fp16,
             "snap_detached": settings.snap_detached,
             "loupe": settings.loupe,
+            "fast_cors": settings.fast_cors,
             "adaptive_on": features::adaptive::active(),
             "night_on": settings.night_on,
             "night_start": settings.night_start,
@@ -1913,6 +1923,8 @@ fn main() -> wry::Result<()> {
             },
             "saved_auth": auth::has_saved_auth_at(&auth_for_menu),
             "burst_summary": last_burst_summary,
+            "fast_cors_stats": ({ let (h, ms) = features::fast_cors::stats(); json!({ "hits": h, "saved_ms": ms }) }),
+            "fast_cors_hosts": features::fast_cors::list_hosts(),
             "hotkeys": settings.hotkeys.to_value(),
             "storage_rot": settings.storage_rot.to_value(),
             "media_total_mb": features::storage_rot::total_media_mb(&dir_for_menu, &settings.recording.resolve_output_dirs(&dir_for_menu).0),
@@ -6070,6 +6082,30 @@ fn main() -> wry::Result<()> {
                                 &last_burst_summary, &last_usage, &latest_release,
                             );
                         }
+                        Some("fast_cors_remove") => {
+                            if let Some(h) = v["host"].as_str() {
+                                features::fast_cors::remove_host(h);
+                            }
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
+                        Some("fast_cors_clear") => {
+                            features::fast_cors::clear_hosts();
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
                         Some("hotkey_set") => {
                             if let Some(id) = v["id"].as_str() {
                                 let mods = v["mods"].as_u64().unwrap_or(0) as u8;
@@ -6707,6 +6743,7 @@ fn main() -> wry::Result<()> {
             "adaptive_fp16": settings.adaptive_fp16,
             "snap_detached": settings.snap_detached,
             "loupe": settings.loupe,
+            "fast_cors": settings.fast_cors,
             "adaptive_on": features::adaptive::active(),
             "night_on": settings.night_on,
             "night_start": settings.night_start,
@@ -7594,6 +7631,9 @@ fn main() -> wry::Result<()> {
                                 if let Some(kbg_v) = v.get("keep_bg_active") {
                                     g.keep_bg_active = kbg_v.as_bool();
                                 }
+                                if let Some(fc_v) = v.get("fast_cors") {
+                                    g.fast_cors = fc_v.as_bool();
+                                }
 
                                 if v["reset_icon"].as_bool() == Some(true) {
                                     config::remove_game_icon(&dir, g);
@@ -7642,10 +7682,16 @@ fn main() -> wry::Result<()> {
                                         s.muted = updated.muted;
                                         if let Some(c) = s.core.as_ref() {
                                             set_webview_focus_emulation(c, settings.effective_keep_bg_active(Some(&updated)));
+                                            if settings.effective_fast_cors(Some(&updated)) {
+                                                features::fast_cors::install(c, effective_cdp);
+                                            } else {
+                                                features::fast_cors::uninstall(c);
+                                            }
                                         }
                                         s.entry = Some(updated.clone());
                                     }
                                 }
+                                features::fast_cors::set_enabled(settings.any_fast_cors(&games));
                                 config::save_games(&dir, &games);
                                 apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                 push_launcher(
@@ -8244,6 +8290,7 @@ fn main() -> wry::Result<()> {
                         Some("preset") => {
                             if let Some(name) = v["name"].as_str() {
                                 settings.apply_preset(name);
+                                adblock::set_dmm_block(settings.strip_outer_iframes);
                                 settings.save(&dir);
                                 gpu_runtime_paused = false;
                                 if name == "recommended" {
@@ -8330,7 +8377,7 @@ fn main() -> wry::Result<()> {
                             if let Some(b) = v["runtime_log"].as_bool() { settings.runtime_log = b; }
                             if let Some(b) = v["hide_outer_dom"].as_bool() { settings.hide_outer_dom = b; }
                             if let Some(b) = v["no_clip_path"].as_bool() { settings.no_clip_path = b; }
-                            if let Some(b) = v["strip_outer_iframes"].as_bool() { settings.strip_outer_iframes = b; }
+                            if let Some(b) = v["strip_outer_iframes"].as_bool() { settings.strip_outer_iframes = b; adblock::set_dmm_block(b); }
                             if let Some(n) = v["auto_reload_secs"].as_u64() {
                                 if matches!(n, 0 | 30 | 60 | 120) {
                                     settings.auto_reload_secs = n;
@@ -8486,6 +8533,10 @@ fn main() -> wry::Result<()> {
                             if let Some(b) = v["snap_detached"].as_bool() {
                                 settings.snap_detached = b;
                                 window_detach::snap::set_enabled(b);
+                            }
+                            if let Some(b) = v["fast_cors"].as_bool() {
+                                settings.fast_cors = b;
+                                features::fast_cors::set_enabled(settings.any_fast_cors(&games));
                             }
                             if let Some(b) = v["loupe"].as_bool() {
                                 settings.loupe = b;
@@ -8932,6 +8983,7 @@ fn main() -> wry::Result<()> {
                             if let Some((new_games, new_settings, new_timers, new_groups)) = ok {
                                 games = new_games;
                                 settings = new_settings;
+                                adblock::set_dmm_block(settings.strip_outer_iframes);
                                 timers = new_timers;
                                 groups = new_groups;
                                 gpu_runtime_paused = false;

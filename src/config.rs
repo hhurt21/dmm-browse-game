@@ -136,6 +136,7 @@ pub struct GameEntry {
     /// ゲーム個別の FPS 上限・非アクティブ常時動作・個別音量・プレイ時間記録
     pub fps_limit: Option<u32>,
     pub keep_bg_active: Option<bool>,
+    pub fast_cors: Option<bool>,
     pub volume: u8,
     pub play_secs_total: u64,
     pub play_secs_today: u64,
@@ -239,6 +240,7 @@ impl GameEntry {
             integer_scale: None,
             fps_limit: None,
             keep_bg_active: None,
+            fast_cors: None,
             volume: 100,
             play_secs_total: 0,
             play_secs_today: 0,
@@ -275,6 +277,7 @@ impl GameEntry {
             "integer_scale": self.integer_scale,
             "fps_limit": self.fps_limit,
             "keep_bg_active": self.keep_bg_active,
+            "fast_cors": self.fast_cors,
             "volume": self.volume,
             "play_secs_total": self.play_secs_total,
             "play_secs_today": self.play_secs_today,
@@ -354,6 +357,7 @@ impl GameEntry {
             .filter(|n| matches!(*n, 0 | 15 | 30 | 60))
             .map(|n| n as u32);
         let keep_bg_active = v["keep_bg_active"].as_bool();
+        let fast_cors = v["fast_cors"].as_bool();
         let volume = v["volume"].as_u64().map(|n| n.min(100) as u8).unwrap_or(100);
         let play_secs_total = v["play_secs_total"].as_u64().unwrap_or(0);
         let play_secs_today = v["play_secs_today"].as_u64().unwrap_or(0);
@@ -385,6 +389,7 @@ impl GameEntry {
             integer_scale,
             fps_limit,
             keep_bg_active,
+            fast_cors,
             volume,
             play_secs_total,
             play_secs_today,
@@ -1167,6 +1172,8 @@ pub struct Settings {
     pub snap_detached: bool,
     /// v1.6.0（⑨）Alt 長押しのルーペ
     pub loupe: bool,
+    /// ボタンの反応を速くする（確認の通信を PC で返す）
+    pub fast_cors: bool,
     pub hotkeys: crate::features::hotkeys::HotkeyMap,
     /// コントローラー・キーの割り当て（ゲームごと）
     pub padmap: crate::features::padmap::PadMap,
@@ -1293,6 +1300,7 @@ impl Default for Settings {
             tile_watch: false,
             snap_detached: true,
             loupe: true,
+            fast_cors: true,
             hotkeys: crate::features::hotkeys::HotkeyMap::default(),
             padmap: crate::features::padmap::PadMap::default(),
             storage_rot: crate::features::storage_rot::StorageRotConfig::default(),
@@ -1437,6 +1445,7 @@ impl Settings {
         if let Some(b) = v["tile_watch"].as_bool() { s.tile_watch = b; }
         if let Some(b) = v["snap_detached"].as_bool() { s.snap_detached = b; }
         if let Some(b) = v["loupe"].as_bool() { s.loupe = b; }
+        if let Some(b) = v["fast_cors"].as_bool() { s.fast_cors = b; }
         s.hotkeys = crate::features::hotkeys::HotkeyMap::from_json(&v["hotkeys"]);
         s.padmap = crate::features::padmap::PadMap::from_json(&v["padmap"]);
         s.storage_rot = crate::features::storage_rot::StorageRotConfig::from_json(&v["storage_rot"]);
@@ -1588,6 +1597,7 @@ impl Settings {
         m.insert("tile_watch".into(), json!(self.tile_watch));
         m.insert("snap_detached".into(), json!(self.snap_detached));
         m.insert("loupe".into(), json!(self.loupe));
+        m.insert("fast_cors".into(), json!(self.fast_cors));
         m.insert("hotkeys".into(), self.hotkeys.to_value());
         m.insert("padmap".into(), self.padmap.to_value());
         m.insert("storage_rot".into(), self.storage_rot.to_value());
@@ -1681,6 +1691,14 @@ impl Settings {
 
     pub fn effective_allow_bg_suspend(&self, game: Option<&GameEntry>) -> bool {
         game.map(|g| g.memory_opt.allow_background_suspend).unwrap_or(false)
+    }
+
+    pub fn effective_fast_cors(&self, game: Option<&GameEntry>) -> bool {
+        game.and_then(|g| g.fast_cors).unwrap_or(self.fast_cors)
+    }
+
+    pub fn any_fast_cors(&self, games: &[GameEntry]) -> bool {
+        self.fast_cors || games.iter().any(|g| g.fast_cors == Some(true))
     }
 
     pub fn effective_keep_bg_active(&self, game: Option<&GameEntry>) -> bool {

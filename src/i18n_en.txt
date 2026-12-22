@@ -307,7 +307,7 @@ productId が不正なため公式スキームで起動できません	Cannot la
 重い	Heavy
 注意	Caution
 快適	Smooth
-重い原因 3 色診断\n・青 通信（{}）：{} ms\n・橙 GPU（{}）：{} ms（{} fps）\n・紫 メモリ（{}）：{} MB{}	What makes it heavy (3 colors)\n・Blue network ({}): {} ms\n・Orange GPU ({}): {} ms ({} fps)\n・Purple memory ({}): {} MB{}
+重い原因 3 色診断\n・青 通信（{}）：{} ms（fast_cors 削減 {} 回 / 約 {} ms）\n・橙 GPU（{}）：{} ms（{} fps）\n・紫 メモリ（{}）：{} MB{}	What makes it heavy (3 colors)\n・Blue network ({}): {} ms (button speed-up saved {} checks / about {} ms)\n・Orange GPU ({}): {} ms ({} fps)\n・Purple memory ({}): {} MB{}
 （復帰中）	(recovering)
 #@ features/playstats.rs
 【先週のプレイ時間】合計 {}	[Last week's play time] Total {}
@@ -1318,7 +1318,15 @@ FHD (標準)	FHD (standard)
 省メモリ優先	Memory first
 DMM 外枠を完全非表示（display:none）＋監視タイマー停止	Hide the DMM frame completely (display:none) + stop the monitoring timer
 clip-path を外して黒枠カバー描画＋即時適用	Remove clip-path, draw a black cover + apply immediately
-外枠の外部の広告・計測サブ枠を隠す	Hide external ad and tracking subframes on the frame page
+DMM 外枠の不要なサブ枠・広告計測を止める	Stop unneeded subframes, ads and tracking on the DMM frame page
+ボタンの反応を速くする（ゲームの API の確認の通信を PC で返す・変更後は再起動で反映）	Speed up button response (answer the game API pre-check requests on this PC; restart to apply)
+本日の OPTIONS 削減：{} 回（約 {} ms 短縮）	Pre-check requests saved today: {} (about {} ms faster)
+学習ホスト全クリア	Clear learned hosts
+CORS 高速化：	Button response speed-up:
+スクショの保存に失敗しました（クリップボードにはコピー済み）	Could not save the screenshot (it was copied to the clipboard)
+「{}」のメモリが {} MB になったため WebView2 を作り直しました	"{}" reached {} MB of memory, so its WebView2 was recreated
+スクショの保存に失敗しました	Could not save the screenshot
+--no-block 優先中：起動オプションで広告・計測のブロックをすべて止めています（この項目の広告計測の部分は効きません）	--no-block is active: the startup option turns off all ad and tracking blocking (the ad and tracking part of this item has no effect)
 ネットワークと音声をブラウザ本体から分離（推奨）	Separate network and audio from the browser process (recommended)
 タブごとにレンダラープロセスを分離（推奨）	Separate renderer processes per tab (recommended)
 通信監視(CDP)を切る	Turn off network monitoring (CDP)
@@ -2050,13 +2058,16 @@ Save失敗: {}	Save failed: {}
 1,536 MB（おすすめ）	1,536 MB (recommended)
 音声・動画キャッシュ（再起動）：	Audio and video cache (restart):
 1 GB（おすすめ）	1 GB (recommended)
-ブラゲランチャー: MIT License (Copyright (c) 2026 hhurt21)\n内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。	BrowserGame Launcher: MIT License (Copyright (c) 2026 hhurt21)\nBuilt-in AI upscaling shader (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\nDownloaded shaders (optional): Magpie ports (GPL-3.0 / LGPL-3.0), ArtCNN model (CC BY-NC 4.0, non-commercial only)\nSee THIRD_PARTY_LICENSES.md in the repository for details.
+ブラゲランチャー（BrowserGame Launcher for DMM、旧 PlayCockpit）: MIT License (Copyright (c) 2026 hhurt21)\n内蔵 AI 超解像シェーダー (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\n外部取得シェーダー（任意取得）: Magpie 移植 (GPL-3.0 / LGPL-3.0), ArtCNN モデル (CC BY-NC 4.0 非営利のみ)\n詳細はリポジトリ同梱の THIRD_PARTY_LICENSES.md を参照してください。	BrowserGame Launcher: MIT License (Copyright (c) 2026 hhurt21)\nBuilt-in AI upscaling shader (Anime4K_Upscale_CNN_x2_M): MIT License (Copyright (c) 2019-2021 bloc97)\nDownloaded shaders (optional): Magpie ports (GPL-3.0 / LGPL-3.0), ArtCNN model (CC BY-NC 4.0, non-commercial only)\nSee THIRD_PARTY_LICENSES.md in the repository for details.
 ﻿日時,ゲーム,種類,周回,メモ\n	
 ﻿日時,ゲーム,種類,周回,メモ\n2026-12-04 20:00:00,G,周回,1,\n2026-12-05 10:00:00,G,周回,2,\n2026-12-05 10:02:00,G,周回,3,\n2026-12-05 10:02:10,G,メモ,3,SR 1 枚\n2026-12-05 10:04:00,G,周回,4,\n2026-12-05 10:06:00,G,周回,5,\n2026-12-05 10:06:05,G,メモ,5,"SR 1 枚"\n2026-12-05 10:06:06,G,メモ,5,"金, 2"\n	
 アプリの操作：${a ? 	
 録画していた窓が閉じたので、録画を止めて保存します	The recorded window was closed, so recording is being stopped and saved
 ffmpeg の仕上げが {} 秒で終わりませんでした。途中のファイルを残しました：{}	ffmpeg did not finish within {} s. The partial file was kept: {}
 録画中に目隠しが別のゲームと入れ替わる・全画面録画に掛からない・長い録画が保存できない・末尾の音が切れる不具合を修正	Fixed recordings using another game's privacy mask, masks missing in full-screen recordings, long recordings failing to save, and audio cut off at the end
+広告・計測の通信を止めて、ゲームが開くまでの通信を減らしました（F9 で切り替え・--no-block で全部 OFF）	Ads and tracking requests are now blocked, so games open with less traffic (switch in F9, or --no-block to turn it all off)
+ゲームのボタンの反応を速くする仕組みを追加（最初から ON・F9 で OFF にできます）	Added a button response speed-up for games (on by default; can be turned off in F9)
+隠している外枠の画像を読み込まないようにして、開くたびの約 3 MB の通信をなくしました	Images in the hidden outer frame are no longer loaded, saving about 3 MB each time a game opens
 音量を動かしても鳴っている曲が変わらない・開き直すと 100% に戻る不具合を修正	Fixed volume changes not affecting the playing music, and volume returning to 100% on reopen
 ゲームの起動を速くしました。全画面のアプリから戻った直後の重さも直しました	Games now start faster. Also fixed sluggishness right after returning from a fullscreen app
 アプリ本体を約 1 割小さくしました（機能や画面は変わりません）	The app is about 10% smaller (features and screens are unchanged)

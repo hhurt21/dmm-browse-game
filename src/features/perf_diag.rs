@@ -97,10 +97,13 @@ pub fn tooltip(d: &PerfDiag) -> String {
         1 => "注意",
         _ => "快適",
     };
+    let (cors_hits, cors_ms) = super::fast_cors::stats();
     format!(
-        "重い原因 3 色診断\n・青 通信（{}）：{} ms\n・橙 GPU（{}）：{:.1} ms（{} fps）\n・紫 メモリ（{}）：{} MB{}",
+        "重い原因 3 色診断\n・青 通信（{}）：{} ms（fast_cors 削減 {} 回 / 約 {} ms）\n・橙 GPU（{}）：{:.1} ms（{} fps）\n・紫 メモリ（{}）：{} MB{}",
         lv(d.net_lvl),
         d.net_ms,
+        cors_hits,
+        cors_ms,
         lv(d.gpu_lvl),
         d.gpu_us as f32 / 1000.0,
         d.fps,

@@ -53,13 +53,24 @@
     }
   };
   if (isDmmGamePage && window.top === window) {
+    // 外枠の画像（ほかのゲームのアイコン約 130 枚・3.3 MB。開くたびに取り直していた）は、画面に出るまで読み込ませない。
+    // ブラウザ標準の遅延読み込みを使う。display:none の間は読み込まれず、外枠を表示すればふつうに読み込まれる
+    if (cfg.hide_outer_dom) {
+      const create = document.createElement;
+      document.createElement = function (name) {
+        const el = create.apply(this, arguments);
+        if (el instanceof HTMLImageElement) el.loading = "lazy";
+        return el;
+      };
+    }
     // 文書を作った瞬間は <html> がまだ無いので、出来た時点で幕を付ける
     const attachBootMask = () => {
       if (bootMaskDone || bootMask || !document.documentElement) return;
       bootMask = document.createElement("style");
       bootMask.id = "ap-boot-mask";
       bootMask.textContent =
-        "html,body{background:#000!important}body>*:not(#ap-keybar):not(#ap-menu):not(#ap-help):not(#ap-toast){visibility:hidden!important}";
+        "html,body{background:#000!important}body>*:not(#ap-keybar):not(#ap-menu):not(#ap-help):not(#ap-toast){visibility:hidden!important}" +
+        (cfg.hide_outer_dom ? "img[loading=lazy]{display:none!important}" : "");
       document.documentElement.appendChild(bootMask);
     };
     if (document.documentElement) {
@@ -412,7 +423,7 @@ ${frameCss}`;
     }
   };
 
-  // DMM 自社の広告枠は隠さない（DMM の広告は止めない、という最初のルール）。外部の広告枠だけ空白にする
+  // DMM 自社の枠はここでは触らない（ゲームに要る枠も混ざるため。広告の通信は adblock.rs が止める）。外部の広告枠だけ空白にする
   const isDmmOwnFrame = (src) => {
     try {
       const h = new URL(src, location.href).hostname.toLowerCase();
