@@ -35,7 +35,9 @@ pub fn media_dirs(rec_dir: PathBuf, replay_dir: PathBuf, clip_dir: PathBuf, shot
 
 fn media_type(name: &str) -> Option<&'static str> {
     let l = name.to_ascii_lowercase();
-    if l.ends_with(".mp4") {
+    if l.ends_with(".part.mp4") {
+        None // 書き出している途中
+    } else if l.ends_with(".mp4") {
         Some("video")
     } else if l.ends_with(".gif") {
         Some("gif")

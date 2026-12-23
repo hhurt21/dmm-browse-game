@@ -99,7 +99,7 @@ pub fn read_json(path: &Path) -> Option<Value> {
     crate::config_store::read_with_rollback(path, parse_json)
 }
 
-fn parse_json(bytes: &[u8]) -> Option<Value> {
+pub fn parse_json(bytes: &[u8]) -> Option<Value> {
     let body = bytes.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(bytes);
     if body.iter().all(|b| b.is_ascii_whitespace()) {
         return None;
@@ -941,86 +941,88 @@ pub fn load_games(dir: &Path) -> Vec<GameEntry> {
     Vec::new()
 }
 
-/// 子ウィンドウ（別プロセス）がゲーム一覧を保存するときの重ね合わせ。
-/// 起動時に読んだ一覧をそのまま書くと、その間に本体が足した・直した分を古い中身で消してしまうので、
-/// この窓で変えた所だけを、今のファイルの中身に重ねる
-#[derive(Default)]
-struct GamesMerge {
-    /// 起動時に読んだ中身（キー → JSON）
-    base: std::collections::BTreeMap<String, Value>,
-    /// この窓で一度でも変えた項目（キー, 項目名）。元の値に戻したときも、こちらの値を書く
-    touched: std::collections::BTreeSet<(String, String)>,
-    /// この窓の一覧に一度でもあったゲーム（あとで無くなったら、この窓で消したということ）
-    known: std::collections::BTreeSet<String>,
-}
-
-impl GamesMerge {
-    fn new(games: &[GameEntry]) -> Self {
-        GamesMerge {
-            base: games.iter().map(|g| (g.key(), g.to_json())).collect(),
-            touched: Default::default(),
-            known: games.iter().map(GameEntry::key).collect(),
+/// ゲーム一覧を、今のファイルの中身に重ねる（shared_save::Merge）。
+/// 本体と別ウィンドウのどちらが書いても、もう一方が足した・直した分を古い中身で消さない
+fn merge_games(base: &Value, ours: &Value, disk: Value) -> Value {
+    let list = |v: &Value| -> Vec<(String, Value)> {
+        v.as_array().into_iter().flatten().filter_map(|x| Some((GameEntry::from_json(x)?.key(), x.clone()))).collect()
+    };
+    let find = |l: &[(String, Value)], k: &str| l.iter().find(|x| x.0 == k).map(|x| x.1.clone());
+    let (base, ours, disk) = (list(base), list(ours), list(&disk));
+    let row = |k: &str| -> Option<Value> {
+        match (find(&base, k), find(&ours, k), find(&disk, k)) {
+            (Some(b), Some(o), Some(d)) => Some(merge_game(&b, &o, d)),
+            // この窓で足した
+            (None, Some(o), _) => Some(o),
+            // ほかの窓が足した
+            (None, None, d) => d,
+            // どちらかの窓が消した
+            _ => None,
+        }
+    };
+    // 並びは、この窓で並べ替えていなければファイルのとおり
+    let same_order = ours.iter().map(|x| &x.0).filter(|k| base.iter().any(|b| b.0 == **k)).eq(base.iter().map(|x| &x.0).filter(|k| ours.iter().any(|o| o.0 == **k)));
+    let (first, second) = if same_order { (&disk, &ours) } else { (&ours, &disk) };
+    let mut keys: Vec<&String> = Vec::new();
+    for (k, _) in first.iter().chain(second) {
+        if !keys.contains(&k) {
+            keys.push(k);
         }
     }
-
-    fn merge(&mut self, ours: &[GameEntry], disk: Vec<Value>) -> Vec<Value> {
-        let ours: Vec<(String, Value)> = ours.iter().map(|g| (g.key(), g.to_json())).collect();
-        for (k, v) in &ours {
-            self.known.insert(k.clone());
-            if let (Some(b), Some(m)) = (self.base.get(k), v.as_object()) {
-                for (f, x) in m {
-                    if b.get(f) != Some(x) {
-                        self.touched.insert((k.clone(), f.clone()));
-                    }
-                }
-            }
-        }
-        let mut out = Vec::with_capacity(disk.len() + 1);
-        let mut on_disk = std::collections::BTreeSet::new();
-        for mut d in disk {
-            let Some(k) = GameEntry::from_json(&d).map(|g| g.key()) else { continue };
-            on_disk.insert(k.clone());
-            match ours.iter().find(|o| o.0 == k) {
-                // この窓で足したゲーム
-                Some((_, v)) if !self.base.contains_key(&k) => out.push(v.clone()),
-                Some((_, v)) => {
-                    if let (Some(dm), Some(m)) = (d.as_object_mut(), v.as_object()) {
-                        for (f, x) in m {
-                            if self.touched.contains(&(k.clone(), f.clone())) {
-                                dm.insert(f.clone(), x.clone());
-                            }
-                        }
-                    }
-                    out.push(d);
-                }
-                // この窓で消した
-                None if self.known.contains(&k) => {}
-                // ほかの窓が足した
-                None => out.push(d),
-            }
-        }
-        // 起動時からあったのにファイルに無いものは、ほかの窓が消したので戻さない
-        out.extend(ours.into_iter().filter(|(k, _)| !on_disk.contains(k) && !self.base.contains_key(k)).map(|(_, v)| v));
-        out
-    }
+    Value::Array(keys.into_iter().filter_map(|k| row(k)).collect())
 }
 
-static CHILD_GAMES: std::sync::Mutex<Option<GamesMerge>> = std::sync::Mutex::new(None);
+fn merge_game(base: &Value, ours: &Value, mut disk: Value) -> Value {
+    let n = |v: &Value, f: &str| v[f].as_u64().unwrap_or(0);
+    let day = |v: &Value| v["play_today_date"].as_str().unwrap_or("").to_string();
+    let (Some(o), before) = (ours.as_object(), disk.clone()) else { return disk };
+    if let Some(d) = disk.as_object_mut() {
+        for (f, x) in o {
+            if base.get(f) != Some(x) {
+                d.insert(f.clone(), x.clone());
+            }
+        }
+    }
+    // プレイ時間は、この窓で増えた分だけを足す
+    let grown = n(ours, "play_secs_total").saturating_sub(n(base, "play_secs_total"));
+    disk["play_secs_total"] = json!(n(&before, "play_secs_total") + grown);
+    let since = if day(base) == day(ours) { n(base, "play_secs_today") } else { 0 };
+    let today = n(ours, "play_secs_today").saturating_sub(since);
+    let (date, secs) = match day(&before).cmp(&day(ours)) {
+        std::cmp::Ordering::Equal => (day(ours), n(&before, "play_secs_today") + today),
+        std::cmp::Ordering::Greater => (day(&before), n(&before, "play_secs_today")),
+        std::cmp::Ordering::Less => (day(ours), n(ours, "play_secs_today")),
+    };
+    disk["play_today_date"] = json!(date);
+    disk["play_secs_today"] = json!(secs);
+    disk
+}
 
-/// 子ウィンドウの起動時に 1 回呼ぶ。以後の save_games は、変えた所だけを重ねる
-pub fn set_child_games_base(games: &[GameEntry]) {
-    *CHILD_GAMES.lock().unwrap_or_else(|e| e.into_inner()) = Some(GamesMerge::new(games));
+fn games_value(games: &[GameEntry]) -> Value {
+    Value::Array(games.iter().map(GameEntry::to_json).collect())
+}
+
+/// 起動時に 1 回呼ぶ。以後の保存は、ほかの窓が書いた分を残す
+pub fn track_shared(dir: &Path, settings: &Settings, games: &[GameEntry]) {
+    crate::shared_save::track(dir.join("settings.json"), settings.to_value(), crate::shared_save::merge_object);
+    crate::shared_save::track(dir.join("games.json"), games_value(games), merge_games);
+}
+
+/// ほかの窓がゲーム一覧を書き換えていたら取り込む（取り込んだら true）
+pub fn pull_games(dir: &Path, games: &mut Vec<GameEntry>) -> bool {
+    let norm = |v: Value| games_value(&v.as_array().into_iter().flatten().filter_map(GameEntry::from_json).collect::<Vec<_>>());
+    let Some((base, disk)) = crate::shared_save::take_changes(&dir.join("games.json"), norm) else {
+        return false;
+    };
+    let next: Vec<GameEntry> =
+        merge_games(&base, &games_value(games), disk).as_array().into_iter().flatten().filter_map(GameEntry::from_json).collect();
+    let changed = next != *games;
+    *games = next;
+    changed
 }
 
 pub fn save_games(dir: &Path, games: &[GameEntry]) {
-    let merged = CHILD_GAMES.lock().unwrap_or_else(|e| e.into_inner()).as_mut().and_then(|m| match read_json(&dir.join("games.json")) {
-        Some(Value::Array(a)) => Some(m.merge(games, a)),
-        _ => None,
-    });
-    let arr = Value::Array(merged.unwrap_or_else(|| games.iter().map(GameEntry::to_json).collect()));
-    if let Ok(text) = serde_json::to_string_pretty(&arr) {
-        crate::bg_worker::write(dir.join("games.json"), text.into_bytes());
-    }
+    crate::shared_save::save(dir.join("games.json"), games_value(games));
 }
 
 /// 複数ゲーム一括起動用グループ / プリセット（groups.json）
@@ -1682,9 +1684,7 @@ impl Settings {
     }
 
     pub fn save(&self, dir: &Path) {
-        if let Ok(text) = serde_json::to_string_pretty(&self.to_value()) {
-            crate::bg_worker::write(dir.join("settings.json"), text.into_bytes());
-        }
+        crate::shared_save::save(dir.join("settings.json"), self.to_value());
     }
 
     /// ゲーム画面を描画倍率 1.0 で描くか（ゲーム別上書き＞全体設定）
@@ -2242,20 +2242,61 @@ mod child_games_tests {
     }
 
     #[test]
-    fn child_window_writes_only_what_it_changed() {
-        let mut m = GamesMerge::new(&[game("a", "A"), game("b", "B"), game("c", "C")]);
-        // この窓：a の音量を変え、c を消し、e を足した。本体：a の名前を直し、b を消し、d を足した
+    fn games_keep_what_the_other_window_changed() {
+        let v = |l: &[GameEntry]| games_value(l);
+        let base = v(&[game("a", "A"), game("b", "B"), game("c", "C")]);
+        // この窓：a の音量を変え、c を消し、e を足した。ほかの窓：a の名前を直し、b を消し、d を足した
         let mut a = game("a", "A");
         a.volume = 33;
-        let ours = vec![a.clone(), game("b", "B"), game("e", "E")];
-        let disk = vec![game("a", "A2").to_json(), game("c", "C").to_json(), game("d", "D").to_json()];
-        let out = m.merge(&ours, disk);
-        assert_eq!(names(&out), ["a=A2", "d=D", "e=E"]);
+        let ours = v(&[a, game("b", "B"), game("e", "E")]);
+        let out = merge_games(&base, &ours, v(&[game("a", "A2"), game("c", "C"), game("d", "D")]));
+        let out = out.as_array().unwrap();
+        assert_eq!(names(out), ["a=A2", "d=D", "e=E"]);
         assert_eq!(out[0]["volume"], json!(33));
-        // 音量を元に戻し、足した e を消したら、それも書く
-        let ours = vec![game("a", "A"), game("b", "B")];
-        let out = m.merge(&ours, out);
-        assert_eq!(names(&out), ["a=A2", "d=D"]);
-        assert_eq!(out[0]["volume"], game("a", "A").to_json()["volume"]);
+        // この窓で並べ替えたら、その並びで書く
+        let ours = v(&[game("c", "C"), game("a", "A"), game("b", "B")]);
+        let out = merge_games(&base, &ours, v(&[game("a", "A"), game("b", "B"), game("c", "C"), game("d", "D")]));
+        assert_eq!(names(out.as_array().unwrap()), ["c=C", "a=A", "b=B", "d=D"]);
+    }
+
+    #[test]
+    fn play_time_of_two_windows_adds_up() {
+        let played = |total: u64, today: u64, date: &str| {
+            let mut g = game("a", "A");
+            g.play_secs_total = total;
+            g.play_secs_today = today;
+            g.play_today_date = date.into();
+            g.to_json()
+        };
+        let secs = |v: Value| (v["play_secs_total"].as_u64().unwrap(), v["play_secs_today"].as_u64().unwrap(), v["play_today_date"].as_str().unwrap().to_string());
+        // 同じ日：この窓で 60 秒、ほかの窓で 300 秒
+        let b = played(1000, 100, "2026-12-23");
+        let out = merge_game(&b, &played(1060, 160, "2026-12-23"), played(1300, 400, "2026-12-23"));
+        assert_eq!(secs(out), (1360, 460, "2026-12-23".into()));
+        // この窓では遊んでいない。ほかの窓は日をまたいだ
+        let out = merge_game(&b, &b, played(1010, 10, "2026-12-24"));
+        assert_eq!(secs(out), (1010, 10, "2026-12-24".into()));
+        // この窓で日をまたいだ
+        let out = merge_game(&b, &played(1020, 20, "2026-12-24"), played(1300, 400, "2026-12-23"));
+        assert_eq!(secs(out), (1320, 20, "2026-12-24".into()));
+    }
+
+    #[test]
+    fn changes_of_the_other_window_reach_memory() {
+        let d = crate::test_util::TestTempDir::new("pull_games");
+        let mut mine = vec![game("a", "A"), game("b", "B")];
+        save_games(&d, &mine);
+        track_shared(&d, &Settings::default(), &mine);
+        assert!(!pull_games(&d, &mut mine));
+        mine[1].volume = 20; // まだ保存していない変更
+        let mut other = vec![game("a", "A"), game("b", "B"), game("c", "C")];
+        other[0].volume = 70;
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        fs::write(d.join("games.json"), games_value(&other).to_string()).unwrap();
+        assert!(pull_games(&d, &mut mine));
+        assert_eq!(mine.iter().map(|g| g.volume).collect::<Vec<_>>(), [70, 20, other[2].volume]);
+        save_games(&d, &mine);
+        assert_eq!(load_games(&d), mine);
+        assert!(!pull_games(&d, &mut mine));
     }
 }

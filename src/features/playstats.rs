@@ -8,7 +8,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct PlayStats {
     /// 日付 → ゲームキー → 秒
     days: BTreeMap<String, BTreeMap<String, u64>>,
@@ -18,14 +18,19 @@ pub struct PlayStats {
     mem: BTreeMap<String, (u64, u64, u64)>,
     /// 改善案：週のまとめを出した月曜の日付（同じ週に 2 回出さない）
     weekly_last: String,
-    dirty: bool,
+    /// まだ保存していない分。別ウィンドウ（別プロセス）も同じファイルに足すので、増えた分だけを足して書く
+    fresh: Option<Box<PlayStats>>,
 }
 
 const KEEP_DAYS: usize = 60;
 
 impl PlayStats {
     pub fn load(dir: &Path) -> Self {
-        let v: Value = crate::config::read_json(&dir.join("playstats.json")).unwrap_or(Value::Null);
+        Self::read(dir).unwrap_or_default()
+    }
+
+    fn read(dir: &Path) -> Option<Self> {
+        let v: Value = crate::config::read_json(&dir.join("playstats.json"))?;
         let mut s = PlayStats::default();
         if let Some(o) = v["days"].as_object() {
             for (d, per) in o {
@@ -47,14 +52,76 @@ impl PlayStats {
                 s.mem.insert(k.clone(), (x["peak"].as_u64().unwrap_or(0), x["sum"].as_u64().unwrap_or(0), x["n"].as_u64().unwrap_or(0)));
             }
         }
-        s
+        Some(s)
+    }
+
+    /// `add` の分を足す
+    fn absorb(&mut self, add: &PlayStats) {
+        for (d, per) in &add.days {
+            let m = self.days.entry(d.clone()).or_default();
+            for (k, s) in per {
+                *m.entry(k.clone()).or_default() += s;
+            }
+        }
+        for (h, s) in self.hours.iter_mut().zip(add.hours) {
+            *h += s;
+        }
+        for (k, n) in &add.names {
+            if self.names.get(k) != Some(n) {
+                self.names.insert(k.clone(), n.clone());
+            }
+        }
+        for (k, (p, s, n)) in &add.mem {
+            let e = self.mem.entry(k.clone()).or_default();
+            *e = (e.0.max(*p), e.1 + s, e.2 + n);
+            // 平均が古い値に引きずられすぎないよう、回数は 10 万回で頭打ちにする
+            if e.2 > 100_000 {
+                e.1 = e.1 / e.2 * 100_000;
+                e.2 = 100_000;
+            }
+        }
+        if add.weekly_last > self.weekly_last {
+            self.weekly_last = add.weekly_last.clone();
+        }
+        while self.days.len() > KEEP_DAYS {
+            self.days.pop_first();
+        }
+    }
+
+    fn add(&mut self, one: PlayStats) {
+        self.absorb(&one);
+        self.fresh.get_or_insert_default().absorb(&one);
+    }
+
+    /// 別ウィンドウが足した分も入れて読み直す（統計を見せる・週のまとめを出す前）
+    pub fn refresh(&mut self, dir: &Path) {
+        crate::bg_worker::flush(std::time::Duration::from_millis(300));
+        if let Some(mut s) = Self::read(dir) {
+            if let Some(f) = self.fresh.take() {
+                s.absorb(&f);
+                s.fresh = Some(f);
+            }
+            *self = s;
+        }
     }
 
     pub fn save_if_dirty(&mut self, dir: &Path) {
-        if !self.dirty {
-            return;
-        }
-        self.dirty = false;
+        let Some(fresh) = self.fresh.take() else { return };
+        let (mine, dir) = (self.clone(), dir.to_path_buf());
+        crate::bg_worker::run(move || {
+            // 読めないときは、この窓が持っている全部を書く
+            let all = match Self::read(&dir) {
+                Some(mut s) => {
+                    s.absorb(&fresh);
+                    s
+                }
+                None => mine,
+            };
+            all.write(&dir);
+        });
+    }
+
+    fn write(&self, dir: &Path) {
         let v = json!({
             "days": self.days,
             "hours": self.hours.to_vec(),
@@ -63,49 +130,39 @@ impl PlayStats {
             "weekly_last": self.weekly_last,
         });
         if let Ok(t) = serde_json::to_string(&v) {
-            crate::bg_worker::write(dir.join("playstats.json"), t.into_bytes());
+            crate::config::atomic_write(&dir.join("playstats.json"), t.as_bytes());
         }
     }
 
     pub fn add_secs(&mut self, key: &str, name: &str, date: &str, hour: u8, secs: u64) {
-        *self.days.entry(date.to_string()).or_default().entry(key.to_string()).or_default() += secs;
-        self.hours[(hour as usize).min(23)] += secs;
-        if self.names.get(key).map(|n| n != name).unwrap_or(true) {
-            self.names.insert(key.to_string(), name.to_string());
-        }
-        while self.days.len() > KEEP_DAYS {
-            let first = self.days.keys().next().cloned();
-            if let Some(f) = first {
-                self.days.remove(&f);
-            }
-        }
-        self.dirty = true;
+        let mut one = PlayStats::default();
+        one.days.entry(date.to_string()).or_default().insert(key.to_string(), secs);
+        one.hours[(hour as usize).min(23)] = secs;
+        one.names.insert(key.to_string(), name.to_string());
+        self.add(one);
     }
 
     pub fn add_mem(&mut self, key: &str, mb: u64) {
         if mb == 0 {
             return;
         }
-        let e = self.mem.entry(key.to_string()).or_default();
-        e.0 = e.0.max(mb);
-        // 平均が古い値に引きずられすぎないよう、回数は 10 万回で頭打ちにする
-        if e.2 >= 100_000 {
-            e.1 = e.1 / e.2 * 99_999;
-            e.2 = 99_999;
-        }
-        e.1 += mb;
-        e.2 += 1;
-        self.dirty = true;
+        let mut one = PlayStats::default();
+        one.mem.insert(key.to_string(), (mb, mb, 1));
+        self.add(one);
+    }
+
+    /// 今日、週のまとめを見る必要があるか
+    pub fn weekly_pending(&self, today: &str) -> bool {
+        weekday(today) == Some(1) && self.weekly_last != today
     }
 
     /// 改善案：月曜なら先週（7 日前〜昨日）のまとめを返す。1 週に 1 回だけ（出したら覚える）。
     /// 先週ひとつも遊んでいなければ何も出さない
     pub fn weekly_due(&mut self, today: &str, now_names: &BTreeMap<String, String>) -> Option<String> {
-        if weekday(today) != Some(1) || self.weekly_last == today {
+        if !self.weekly_pending(today) {
             return None;
         }
-        self.weekly_last = today.to_string();
-        self.dirty = true;
+        self.add(PlayStats { weekly_last: today.to_string(), ..Default::default() });
         self.week_text(today, now_names)
     }
 
@@ -252,6 +309,29 @@ mod tests {
         assert!(s.weekly_due("2026-12-14", &names).is_none(), "同じ日に 2 回出さない");
         let mut e = PlayStats::default();
         assert!(e.weekly_due("2026-12-14", &names).is_none(), "遊んでいなければ出さない");
+    }
+
+    #[test]
+    fn two_windows_add_up_in_one_file() {
+        let d = crate::test_util::TestTempDir::new("playstats_shared");
+        let mut a = PlayStats::load(&d);
+        a.add_secs("x", "X", "2026-12-23", 9, 100);
+        a.save_if_dirty(&d);
+        let mut b = PlayStats::load(&d);
+        b.add_secs("y", "Y", "2026-12-23", 9, 30);
+        b.add_mem("y", 500);
+        a.add_secs("x", "X", "2026-12-23", 9, 5);
+        b.save_if_dirty(&d);
+        a.save_if_dirty(&d);
+        a.save_if_dirty(&d); // 変わっていなければ足さない
+        a.add_secs("x", "X", "2026-12-23", 9, 1);
+        a.refresh(&d);
+        assert_eq!(a.days["2026-12-23"], BTreeMap::from([("x".to_string(), 106), ("y".to_string(), 30)]));
+        assert_eq!(a.hours[9], 136);
+        a.save_if_dirty(&d);
+        let end = PlayStats::load(&d);
+        assert_eq!(end.hours[9], 136);
+        assert_eq!(end.mem["y"], (500, 500, 1));
     }
 
     #[test]

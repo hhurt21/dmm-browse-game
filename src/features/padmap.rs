@@ -253,6 +253,8 @@ pub fn set_game(key: &str) {
     if let Ok(mut g) = GAME.lock() {
         if *g != key {
             *g = key.to_string();
+            // 前のゲームの入力欄にカーソルがあるまま移ると、割り当てが止まったままになる
+            set_typing(false);
             STATE_VER.fetch_add(1, Ordering::Release);
         }
     }

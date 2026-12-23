@@ -91,6 +91,7 @@ impl TimerItem {
 pub struct TimerStore {
     pub items: Vec<TimerItem>,
     pub next_id: u64,
+    watch: crate::shared_save::Watch,
 }
 
 pub fn now_unix_i64() -> i64 {
@@ -103,7 +104,8 @@ pub fn now_unix_i64() -> i64 {
 impl TimerStore {
     pub fn load(dir: &Path) -> Self {
         let p = dir.join("timers.json");
-        let mut store = TimerStore { items: Vec::new(), next_id: 1 };
+        let mut store = TimerStore { next_id: 1, ..Default::default() };
+        store.watch.seen(&p);
         if let Some(Value::Array(arr)) = crate::config::read_json(&p) {
             for v in arr {
                 if let Some(item) = TimerItem::from_json(&v) {
@@ -136,8 +138,29 @@ impl TimerStore {
             })
             .collect();
         if let Ok(text) = serde_json::to_string_pretty(&Value::Array(arr)) {
-            crate::bg_worker::write(dir.join("timers.json"), text.into_bytes());
+            self.watch.write(dir.join("timers.json"), text.into_bytes());
         }
+    }
+
+    /// 2 秒ごとの見回り：期限が来たタイマーを返す。別ウィンドウ（別プロセス）も同じファイルを使うので、
+    /// 書き換えられていたら読み直す。保存は通知の係の窓だけがする
+    pub fn tick(&mut self, dir: &Path, on_duty: bool, now_unix: i64, date: &str, hour: u8, min: u8) -> Vec<TimerItem> {
+        // 先に手元で見る：係の窓が「鳴らした」と書いた後に読むと、この窓のゲームへの操作を逃す
+        let mut fired = self.poll_due(now_unix, date, hour, min);
+        if self.watch.changed(&dir.join("timers.json")) {
+            let next_id = self.next_id;
+            *self = Self::load(dir);
+            self.next_id = self.next_id.max(next_id);
+            for t in self.poll_due(now_unix, date, hour, min) {
+                if !fired.iter().any(|f| f.id == t.id) {
+                    fired.push(t);
+                }
+            }
+        }
+        if on_duty && !fired.is_empty() {
+            self.save(dir);
+        }
+        fired
     }
 
     pub fn add_countdown_ext(
@@ -286,6 +309,29 @@ mod tests {
         assert_eq!(fired.len(), 1);
         assert_eq!(fired[0].label, "遠征帰還");
         assert!(st.poll_due(1605, "2026-11-27", 12, 10).is_empty());
+    }
+
+    #[test]
+    fn two_windows_share_timers() {
+        let d = crate::test_util::TestTempDir::new("timers_shared");
+        let gap = || std::thread::sleep(std::time::Duration::from_millis(20));
+        let mut a = TimerStore::load(&d);
+        a.add_countdown("A", 10, 1000);
+        a.save(&d);
+        let mut b = TimerStore::load(&d);
+        gap();
+        // b が足した分は a に届き、a が鳴らした後も消えない
+        b.add_countdown("B", 60, 1000);
+        b.save(&d);
+        assert!(a.tick(&d, true, 1100, "2026-12-23", 1, 0).is_empty());
+        assert_eq!(a.items.len(), 2);
+        gap();
+        assert_eq!(a.tick(&d, true, 1600, "2026-12-23", 1, 0).len(), 1);
+        // 係でない b も 1 回だけ受け取る（自分のゲームへの操作のため）
+        assert_eq!(b.tick(&d, false, 1600, "2026-12-23", 1, 0).len(), 1);
+        assert!(b.tick(&d, false, 1602, "2026-12-23", 1, 0).is_empty());
+        let end = TimerStore::load(&d);
+        assert_eq!(end.items.iter().map(|t| t.enabled).collect::<Vec<_>>(), [false, true]);
     }
 
     #[test]

@@ -31,6 +31,7 @@ mod runtime_opt;
 mod session;
 mod shots;
 mod shader_chain;
+mod shared_save;
 mod sidekit;
 mod timer;
 mod upscale;
@@ -277,9 +278,10 @@ fn main() -> wry::Result<()> {
     }
     shots::SHOT_BY_GAME.store(settings.shot_by_game, Ordering::Relaxed);
     let mut games = config::load_games(&dir);
-    if opt.child {
-        config::set_child_games_base(&games);
-    }
+    config::track_shared(&dir, &settings, &games);
+    // 本体と別ウィンドウのうち、通知を出す 1 つ
+    let mut duty = shared_save::Duty::default();
+    let mut on_duty = duty.hold(&dir);
     let mut groups = config::load_groups(&dir);
     let mut pc_store = features::pc_games::PcStore::load(&dir);
     let mut pc_running: HashMap<String, features::pc_games::RunningPcGame> = HashMap::new();
@@ -2016,6 +2018,8 @@ fn main() -> wry::Result<()> {
                         if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
                             let is_external = sess.entry.as_ref().map(|g| !g.is_dmm()).unwrap_or(false);
                             sess.on_game_host = is_external || on_game;
+                            // 入力欄にカーソルがあるまま読み直すと、割り当てが止まったままになる
+                            features::padmap::set_typing(false);
                             sess.last_applied_zoom.set(-1.0);
                             sess.last_applied_perf.borrow_mut().clear();
                             if is_external {
@@ -3303,11 +3307,24 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     let (local_date, local_h, local_m) = watch::now_local_hm();
+                    // 別ウィンドウ（別プロセス）と同じ保存ファイルを使うので、書き換えられた分を取り込む
+                    if config::pull_games(&dir, &mut games) && view_mode == ViewMode::Launcher {
+                        push_launcher(
+                            &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
+                            focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
+                        );
+                    }
+                    kit.sync(&dir);
+                    if !on_duty && duty.hold(&dir) {
+                        on_duty = true;
+                        settings.v08.daily_check_last = config::Settings::load(&dir).v08.daily_check_last;
+                    }
                     stats_mem_tick = stats_mem_tick.wrapping_add(1);
                     if stats_mem_tick.is_multiple_of(30) {
                         play_stats.save_if_dirty(&dir);
                         // 改善案：月曜の週のまとめ・毎日のゲームの開き忘れ（1 分ごとに見る）
-                        if settings.v08.weekly_summary {
+                        if on_duty && settings.v08.weekly_summary && play_stats.weekly_pending(&local_date) {
+                            play_stats.refresh(&dir);
                             let now_names: std::collections::BTreeMap<String, String> = games
                                 .iter()
                                 .map(|g| (g.key(), g.name.clone()))
@@ -3317,7 +3334,7 @@ fn main() -> wry::Result<()> {
                                 notify_event(&settings, "timer", &t, None, 12000);
                             }
                         }
-                        if settings.v08.daily_check {
+                        if on_duty && settings.v08.daily_check {
                             let daily: Vec<(String, bool)> = games
                                 .iter()
                                 .filter(|g| features::is_daily_tag(&g.tags))
@@ -3403,7 +3420,7 @@ fn main() -> wry::Result<()> {
                         let st = recorder.ui_state();
                         sidekit::set_recording(st.is_recording || st.replay_active || !solo_recs.is_empty());
                     }
-                    if settings.kit.pre_notify {
+                    if on_duty && settings.kit.pre_notify {
                         for label in kit.due_soon(&timers.items, timer::now_unix_i64()) {
                             let msg = format!("⏰ あと 1 分：{label}");
                             notify_event(&settings, "timer", &msg, None, 6000);
@@ -3426,7 +3443,7 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     // v1.4.0（A-04）イベント・メンテの予定の知らせ
-                    for msg in kit.due_events(&dir, timer::now_unix_i64()) {
+                    for msg in if on_duty { kit.due_events(&dir, timer::now_unix_i64()) } else { Vec::new() } {
                         notify_event(&settings, "timer", &msg, None, 10000);
                         tray.notify("ブラゲランチャー", &msg);
                         notice = Some((msg, Instant::now() + Duration::from_secs(10)));
@@ -3446,9 +3463,12 @@ fn main() -> wry::Result<()> {
                             focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
                         );
                     }
-                    let fired = timers.poll_due(timer::now_unix_i64(), &local_date, local_h, local_m);
+                    let mut fired = timers.tick(&dir, on_duty, timer::now_unix_i64(), &local_date, local_h, local_m);
+                    if !on_duty {
+                        // 通知は係の窓が出す。この窓では、開いているゲームへの操作だけをする
+                        fired.retain(|t| t.action == "reload_all" || sessions.iter().any(|s| s.key() == t.game_key));
+                    }
                     if !fired.is_empty() {
-                        timers.save(&dir);
                         let mut first_game_key = String::new();
                         let mut need_focus_win = false;
                         let mut target_switch_sid: Option<usize> = None;
@@ -3456,7 +3476,7 @@ fn main() -> wry::Result<()> {
                             if first_game_key.is_empty() && !t.game_key.is_empty() {
                                 first_game_key = t.game_key.clone();
                             }
-                            if t.auto_focus {
+                            if t.auto_focus && (on_duty || sessions.iter().any(|s| s.key() == t.game_key)) {
                                 need_focus_win = true;
                                 if !t.game_key.is_empty() {
                                     target_switch_sid = sessions.iter().find(|s| s.key() == t.game_key).map(|s| s.sid);
@@ -3505,11 +3525,11 @@ fn main() -> wry::Result<()> {
                             );
                             refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
                         }
-                        let labels: Vec<String> = fired.iter().map(|t| t.label.clone()).collect();
-                        let msg = format!("⏰ タイマー通知：{}", labels.join(" / "));
-                        tray.notify("ブラゲランチャー リマインダー", &msg);
-                        notice = Some((msg.clone(), Instant::now() + Duration::from_secs(10)));
-                        {
+                        if on_duty {
+                            let labels: Vec<String> = fired.iter().map(|t| t.label.clone()).collect();
+                            let msg = format!("⏰ タイマー通知：{}", labels.join(" / "));
+                            tray.notify("ブラゲランチャー リマインダー", &msg);
+                            notice = Some((msg.clone(), Instant::now() + Duration::from_secs(10)));
                             let act = (!first_game_key.is_empty())
                                 .then(|| ("🎮 ゲームへ移動".to_string(), json!({ "t": "jump_game_key", "key": first_game_key })));
                             notify_event(&settings, "timer", &msg, act, 8500);
@@ -3530,9 +3550,9 @@ fn main() -> wry::Result<()> {
                     let cur_sess = target_sid_for_focus(view_mode, focused_sid, &sessions)
                         .and_then(|id| sessions.iter().find(|s| s.sid == id))
                         .or_else(|| sessions.last());
-                    let pc_poll_now = view_mode == ViewMode::Launcher
-                        || !pc_running.is_empty()
-                        || pc_save_tick.is_multiple_of(3);
+                    // PC 版ゲームの見守りは本体だけ（別ウィンドウも数えると、プレイ時間が二重になる）
+                    let pc_poll_now = !is_child_window
+                        && (view_mode == ViewMode::Launcher || !pc_running.is_empty() || pc_save_tick.is_multiple_of(3));
                     let pc_state_changed = if pc_poll_now {
                         let next_pc = features::pc_games::scan_running_pc_games(&pc_store.games, &pc_running);
                         let ch = next_pc.len() != pc_running.len()
@@ -6967,6 +6987,7 @@ fn main() -> wry::Result<()> {
                                 .map(|g| (g.key(), g.name.clone()))
                                 .chain(pc_store.games.iter().map(|g| (format!("pc:{}", g.id), format!("{}（PC版）", g.name))))
                                 .collect();
+                            play_stats.refresh(&dir);
                             native_host::launcher_stats(play_stats.view(&watch::now_local().0, &now_names));
                         }
                         Some("open_url") => {

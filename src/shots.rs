@@ -77,6 +77,7 @@ pub fn save_png_async(
     let by_game = SHOT_BY_GAME.load(Ordering::Relaxed);
     std::thread::spawn(move || {
         let Some((cw, ch, rgb, png_bytes)) = task() else {
+            let _ = proxy.send_event(UserEvent::Notice("スクショの保存に失敗しました".into()));
             return;
         };
         let (_, stamp) = watch::now_local();

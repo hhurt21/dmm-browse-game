@@ -949,12 +949,9 @@ pub fn scan_running_pc_games(games: &[PcGame], prev: &HashMap<String, RunningPcG
                 let len = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
                 let name = String::from_utf16_lossy(&pe.szExeFile[..len]).to_ascii_lowercase();
                 if let Some(cands) = by_exe.get(&name) {
-                    if cands.len() == 1 {
-                        matched.entry(cands[0].id.clone()).or_insert(pe.th32ProcessID);
-                    } else if let Some(full) = process_image_path(pe.th32ProcessID) {
-                        let full_low = full.to_ascii_lowercase();
+                    if let Some(full) = process_image_path(pe.th32ProcessID) {
                         for g in cands {
-                            if g.exe_path.to_ascii_lowercase() == full_low {
+                            if is_exe_of(&g.exe_path, &full, cands.len() == 1) {
                                 matched.entry(g.id.clone()).or_insert(pe.th32ProcessID);
                             }
                         }
@@ -988,6 +985,20 @@ pub fn scan_running_pc_games(games: &[PcGame], prev: &HashMap<String, RunningPcG
         );
     }
     out
+}
+
+/// 動いている exe（`full`）が、登録した exe か。「Game.exe」のようなよくある名前の別のソフトを、このゲームと取り違えない。
+/// 登録した場所に exe が無いとき（更新でフォルダが変わったなど）は、同じ名前の登録が 1 本だけなら名前で決める
+fn is_exe_of(registered: &str, full: &str, only: bool) -> bool {
+    if registered.eq_ignore_ascii_case(full) {
+        return true;
+    }
+    match (fs::canonicalize(registered), fs::canonicalize(full)) {
+        // 同じ名前の本体が下のフォルダ（bin など）で動くゲームもある
+        (Ok(a), Ok(b)) => a == b || (only && a.parent().is_some_and(|d| b.starts_with(d))),
+        (Err(_), _) => only,
+        _ => false,
+    }
 }
 
 fn process_image_path(pid: u32) -> Option<String> {
@@ -1211,6 +1222,26 @@ pub fn create_pc_shortcut(g: &PcGame) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_exe_name_elsewhere_is_not_the_game() {
+        let d = crate::test_util::TestTempDir::new("pc_exe");
+        let put = |p: &str| {
+            let f = d.join(p);
+            fs::create_dir_all(f.parent().unwrap()).unwrap();
+            fs::write(&f, b"x").unwrap();
+            f.to_string_lossy().into_owned()
+        };
+        let (mine, inner, other) = (put("a/Game.exe"), put("a/bin/Game.exe"), put("b/Game.exe"));
+        assert!(is_exe_of(&mine, &mine.to_uppercase(), true));
+        assert!(is_exe_of(&mine, &inner, true));
+        assert!(!is_exe_of(&mine, &other, true));
+        assert!(!is_exe_of(&mine, &other, false));
+        // 登録した場所に無くなっていたら、1 本だけのときは名前で決める
+        let gone = d.join("old/Game.exe").to_string_lossy().into_owned();
+        assert!(is_exe_of(&gone, &other, true));
+        assert!(!is_exe_of(&gone, &other, false));
+    }
 
     #[test]
     fn split_args_windows_rules() {

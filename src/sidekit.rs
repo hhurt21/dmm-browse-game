@@ -303,6 +303,7 @@ pub struct KitData {
     next_id: u64,
     /// 1 分前通知を出したタイマー（起動中だけ覚える）
     pre_done: HashSet<u64>,
+    watch: crate::shared_save::Watch,
 }
 
 // ---- v1.4.0（A-04）イベント・メンテの予定 ----
@@ -463,6 +464,7 @@ fn csv_fields(line: &str) -> Vec<String> {
 /// ドロップメモごとの回数と率・1 時間あたりの見込み、直近 7 日の周回
 pub fn lap_stats(csv_text: &str, today: &str) -> Value {
     let mut laps: Vec<i64> = Vec::new();
+    let mut lap_days: Vec<String> = Vec::new();
     let mut today_laps = 0u64;
     let mut notes: Vec<(String, u64)> = Vec::new();
     let mut per_day: Vec<(String, u64)> = Vec::new();
@@ -476,12 +478,25 @@ pub fn lap_stats(csv_text: &str, today: &str) -> Value {
         match f[2].as_str() {
             "周回" => {
                 laps.push(t);
+                lap_days.push(day.clone());
                 if day == today {
                     today_laps += 1;
                 }
                 match per_day.iter_mut().find(|(d, _)| *d == day) {
                     Some(x) => x.1 += 1,
                     None => per_day.push((day, 1)),
+                }
+            }
+            // 「−1」で取り消した分：最後の 1 周を無かったことにする
+            "取消" => {
+                laps.pop();
+                if let Some(day) = lap_days.pop() {
+                    if day == today {
+                        today_laps -= 1;
+                    }
+                    if let Some(x) = per_day.iter_mut().find(|(d, _)| *d == day) {
+                        x.1 -= 1;
+                    }
                 }
             }
             "メモ" => {
@@ -550,6 +565,8 @@ fn csv(s: &str) -> String {
 
 impl KitData {
     pub fn load(dir: &Path) -> Self {
+        let watch = crate::shared_save::Watch::default();
+        watch.seen(&dir.join("sidekit.json"));
         let v: Value = crate::config::read_json(&dir.join("sidekit.json")).unwrap_or(Value::Null);
         let arr = |k: &str| v[k].as_array().cloned().unwrap_or_default();
         let checks: Vec<Check> = arr("checks").iter().filter_map(Check::from_json).collect();
@@ -605,7 +622,18 @@ impl KitData {
             })
             .collect();
         let next_id = checks.iter().map(|c| c.id).chain(events.iter().map(|e| e.id)).max().unwrap_or(0) + 1;
-        KitData { checks, stamina, laps, events, memos, stats: None, next_id, pre_done: HashSet::new() }
+        KitData { checks, stamina, laps, events, memos, stats: None, next_id, pre_done: HashSet::new(), watch }
+    }
+
+    /// 別ウィンドウ（別プロセス）が書き換えていたら読み直す
+    pub fn sync(&mut self, dir: &Path) {
+        if self.watch.changed(&dir.join("sidekit.json")) {
+            let mut k = Self::load(dir);
+            k.next_id = k.next_id.max(self.next_id);
+            k.stats = self.stats.take();
+            k.pre_done = std::mem::take(&mut self.pre_done);
+            *self = k;
+        }
     }
 
     fn to_value(&self) -> Value {
@@ -622,7 +650,7 @@ impl KitData {
 
     pub fn save(&self, dir: &Path) {
         if let Ok(t) = serde_json::to_string_pretty(&self.to_value()) {
-            crate::bg_worker::write(dir.join("sidekit.json"), t.into_bytes());
+            self.watch.write(dir.join("sidekit.json"), t.into_bytes());
         }
     }
 
@@ -770,6 +798,7 @@ impl KitData {
     pub fn lap_add(&mut self, dir: &Path, game: &str, name: &str, delta: i32) -> u32 {
         let (day, _) = crate::watch::now_local();
         let l = self.lap_mut(game, &day);
+        let before = l.count;
         if delta >= 0 {
             l.count = l.count.saturating_add(delta as u32);
             l.today = l.today.saturating_add(delta as u32);
@@ -780,6 +809,8 @@ impl KitData {
         let c = l.count;
         if delta > 0 {
             Self::csv_row(dir, game, name, "周回", c, "");
+        } else if c < before {
+            Self::csv_row(dir, game, name, "取消", c, "");
         }
         self.stats_dirty(game);
         self.save(dir);
@@ -1155,6 +1186,14 @@ mod tests {
         assert_eq!(k.due_events(&dir, 100_000 + 60).len(), 0);
         k.due_events(&dir, 100_000 + 90_000);
         assert!(k.events.is_empty(), "1 日たったら消える");
+    }
+
+    #[test]
+    fn undone_laps_are_not_counted() {
+        let csv = "日時,ゲーム,種類,周回,メモ\n2026-12-04 20:00:00,G,周回,1,\n2026-12-05 10:00:00,G,周回,2,\n2026-12-05 10:02:00,G,周回,3,\n2026-12-05 10:02:05,G,取消,2,\n";
+        let v = lap_stats(csv, "2026-12-05");
+        assert_eq!((&v["total"], &v["today"]), (&json!(2), &json!(1)));
+        assert_eq!(v["days"][1]["n"], 1);
     }
 
     #[test]
