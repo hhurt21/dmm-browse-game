@@ -807,7 +807,7 @@ ${frameCss}`;
                 __dfpKeepActive: cfg.keep_bg_active !== false,
                 __dfpFpsLimit: Number(cfg.fps_limit) || 0,
                 __dfpVolume: typeof cfg.session_vol === "number" ? cfg.session_vol : 1,
-                __dfpFpsMonitor: !!cfg.multi_view,
+                __dfpFpsMonitor: !!(cfg.multi_view || cfg.fps_report),
               },
               "*",
             );

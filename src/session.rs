@@ -339,6 +339,8 @@ pub struct Session {
     pub cur_oy: i32,
     pub last_applied_zoom: std::cell::Cell<f64>,
     pub last_applied_perf: std::cell::RefCell<String>,
+    /// ページへ最後に送った音量（裏のゲームにも変更を届けるため。NaN ＝まだ送っていない）
+    pub last_page_vol: std::cell::Cell<f64>,
     /// ページの CSS px ÷ ウィンドウの論理 px（DPI 1.0 描画中はウィンドウの拡大率、それ以外は 1.0）
     pub css_ratio: std::cell::Cell<f64>,
     /// 0 = OS の描画倍率のまま、それ以外 = DPI 1.0 描画を当てたときの拡大率×1000
@@ -1109,6 +1111,7 @@ pub fn spawn_session_webview(
         cur_oy: oy,
         last_applied_zoom: std::cell::Cell::new(-1.0),
         last_applied_perf: std::cell::RefCell::new(String::new()),
+        last_page_vol: std::cell::Cell::new(f64::NAN),
         css_ratio: std::cell::Cell::new(1.0),
         raster_key: std::cell::Cell::new(0),
         detached_win: None,

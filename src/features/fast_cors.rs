@@ -34,6 +34,7 @@ const KEEP: Duration = Duration::from_secs(2 * 3600);
 /// 確認を送るホストを探す時間（見つけたホストはファイルに残すので、次からは最初から速い）
 const LEARN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const MAX_HOSTS: usize = 32;
+const MAX_ANSWERS: usize = 256;
 const HOSTS_FILE: &str = "fast_cors_hosts.json";
 /// 前の起動で覚えた答え。起動直後の 1 回目の確認もその場で返すために残す
 const ANSWERS_FILE: &str = "fast_cors_answers.json";
@@ -134,7 +135,7 @@ impl Learner {
 
     /// 前の起動で覚えた答えを読み込む（見張っているホストの分だけ）
     pub fn load_answers(&mut self, v: &Value, unix: u64, now: Instant) {
-        for a in v.as_array().into_iter().flatten().take(256) {
+        for a in v.as_array().into_iter().flatten().take(MAX_ANSWERS) {
             let (Some(k), Some(code), Some(at), Some(hdrs)) =
                 (a["key"].as_str(), a["code"].as_i64(), a["at"].as_u64(), a["headers"].as_array())
             else {
@@ -248,10 +249,14 @@ impl Learner {
                         .cloned()
                         .collect();
                     self.answers.retain(|_, v| v.fresh_from.is_none_or(|t| now.duration_since(t) < KEEP));
-                    if self.answers.len() < 256 {
-                        self.answers.insert(k, Answer { code, hdrs: cached_hdrs, fresh_from: Some(now), at: unix_now(), used: false });
-                        self.answers_dirty = true;
+                    // いっぱいのときは一番古い答えを捨てる（古い答えが居座って、新しい答えを覚えられなくなるのを防ぐ）
+                    if self.answers.len() >= MAX_ANSWERS && !self.answers.contains_key(&k) {
+                        if let Some(old) = self.answers.iter().min_by_key(|(_, a)| a.at).map(|(k, _)| k.clone()) {
+                            self.answers.remove(&old);
+                        }
                     }
+                    self.answers.insert(k, Answer { code, hdrs: cached_hdrs, fresh_from: Some(now), at: unix_now(), used: false });
+                    self.answers_dirty = true;
                 }
                 return ("Fetch.continueResponse", json!({ "requestId": rid, "responseCode": code, "responseHeaders": hdrs }));
             }
@@ -660,6 +665,26 @@ mod tests {
             d.load_answers(&saved, unix, t);
             assert_eq!(d.on_paused(&req, t).0, "Fetch.continueRequest");
         }
+    }
+
+    #[test]
+    fn a_full_store_drops_the_oldest_answer() {
+        let t = Instant::now();
+        let mut l = Learner::with_hosts(vec!["api.example".into()]);
+        let old: Vec<Value> = (0..MAX_ANSWERS)
+            .map(|i| json!({ "key": format!("api.example|GET|x{i}|https://game.example"), "code": 204, "at": 1000 + i, "headers": [] }))
+            .collect();
+        l.load_answers(&Value::Array(old), 1000 + 24 * 3600, t);
+        assert_eq!(l.answers.len(), MAX_ANSWERS);
+        let req = json!({ "requestId": "1", "request": preflight("https://api.example/x") });
+        l.on_paused(&req, t);
+        let mut resp = req.clone();
+        resp["responseStatusCode"] = json!(204);
+        resp["responseHeaders"] = json!([{ "name": "Access-Control-Allow-Origin", "value": "https://game.example" }]);
+        l.on_paused(&resp, t);
+        assert_eq!(l.answers.len(), MAX_ANSWERS);
+        assert!(!l.answers.contains_key("api.example|GET|x0|https://game.example"), "一番古い答えを捨てる");
+        assert_eq!(l.on_paused(&req, t).0, "Fetch.fulfillRequest", "新しい答えは覚える");
     }
 
     #[test]

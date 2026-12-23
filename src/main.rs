@@ -883,9 +883,7 @@ fn main() -> wry::Result<()> {
         let duck_changed = ACTIVE_AUDIO.swap(new_active, Ordering::Relaxed) != new_active;
         if duck_changed && settings.duck_inactive_pct > 0 {
             sync_iso_volumes(sessions, settings);
-            for s in sessions {
-                session::push_perf(&s.webview, &json!({ "session_vol": page_vol(settings, s) }).to_string());
-            }
+            sync_page_volumes(sessions, settings);
         }
         for s in sessions {
             if let Some(c) = s.core.as_ref() {
@@ -1563,6 +1561,7 @@ fn main() -> wry::Result<()> {
         native_host::main_bar(&payload["bar_state"], settings.disabled_fkeys, native_host::bar_px(if mv_fs { 0.0 } else { bh }, window.scale_factor()));
         native_host::mixer_update(mixer_json(sessions, settings));
         sync_iso_volumes(sessions, settings);
+        sync_page_volumes(sessions, settings);
         apply_aspect(window, sessions, settings, vm, is_fullscreen);
 
         if vm == ViewMode::MultiView {
@@ -5207,7 +5206,8 @@ fn main() -> wry::Result<()> {
                             let mute = v["mute"].as_bool().unwrap_or(false);
                             let Some(s) = sessions.iter_mut().find(|x| x.audio_root == Some(root)) else { return };
                             let denom = settings.volume as f64 / 100.0
-                                * features::normalizer::shared_gain(s.sid, settings.v08.audio_normalizer_enabled) as f64;
+                                * features::normalizer::shared_gain(s.sid, settings.v08.audio_normalizer_enabled) as f64
+                                * duck_gain(&settings, s.sid);
                             let new_vol = if denom > 0.001 { ((vol / denom) * 100.0).round().clamp(0.0, 100.0) as u8 } else { s.volume };
                             s.volume = new_vol;
                             // F4（全体の消音）中に外で消音を外しても、全体の消音を優先して Windows 側も消音へ戻す
@@ -6527,6 +6527,7 @@ fn main() -> wry::Result<()> {
                                 }
                                 apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                 sync_iso_volumes(&sessions, &settings);
+                                sync_page_volumes(&sessions, &settings);
                             }
                             settings.save(&dir);
                             let label = if is_last { "前回のセッション".to_string() } else { format!("ワークスペース「{name}」") };
@@ -8002,8 +8003,12 @@ fn main() -> wry::Result<()> {
                                 if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
                                     sess.last_applied_perf.borrow_mut().clear();
                                     sess.last_applied_zoom.set(-1.0);
+                                    sess.last_page_vol.set(f64::NAN);
                                 }
-                                if active_sid_of(view_mode) == Some(sid) || view_mode == ViewMode::MultiView {
+                                // 裏にいるゲームは表に出るまで設定を送らない。音量だけは今の値をすぐ送る（読み直しで元の大きさに戻るため）
+                                sync_page_volumes(&sessions, &settings);
+                                let detached = sessions.iter().any(|s| s.sid == sid && s.detached_win.is_some());
+                                if active_sid_of(view_mode) == Some(sid) || view_mode == ViewMode::MultiView || detached {
                                     sync_display(
                                         &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                                         &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,

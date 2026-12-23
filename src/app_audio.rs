@@ -62,6 +62,18 @@ pub(crate) fn page_vol(settings: &config::Settings, s: &Session) -> f64 {
     master * (s.volume as f64) / 100.0 * features::normalizer::shared_gain(s.sid, settings.v08.audio_normalizer_enabled) as f64 * duck_gain(settings, s.sid)
 }
 
+/// 表に出ていないゲームも含めて、変わった音量だけをページへ送る。
+/// 画面の設定（sync_display）は表のゲームにしか送らないので、これが無いと全体音量やミキサーの変更が裏のゲームに届かない
+pub(crate) fn sync_page_volumes(sessions: &[Session], settings: &config::Settings) {
+    for s in sessions {
+        let v = page_vol(settings, s);
+        if s.last_page_vol.get() != v {
+            crate::session::push_perf(&s.webview, &json!({ "session_vol": v }).to_string());
+            s.last_page_vol.set(v);
+        }
+    }
+}
+
 /// 専用環境のゲームの Windows セッション音量：全体音量 × ゲーム別音量 × 自動補正
 ///（全体音量を OS 側で当てるモードでも、専用環境はまとめて当てる処理から外しているのでここで掛ける）
 pub(crate) fn iso_vol(settings: &config::Settings, s: &Session) -> f32 {

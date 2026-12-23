@@ -290,6 +290,13 @@
         };
         HTMLMediaElement.prototype.__dfpPlayHooked = true;
       } catch (e) {}
+      // autoplay の付いた audio / video は play() を呼ばずに鳴り始めるので、鳴り始めの知らせでも音量を合わせる
+      document.addEventListener("play", (ev) => {
+        const m = ev.target;
+        if (!(m instanceof HTMLMediaElement)) return;
+        trackMedia(m);
+        if (sessionVol !== 1) applyMediaVol(m);
+      }, true);
     }
 
     const hookAC = (key) => {

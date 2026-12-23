@@ -48,8 +48,9 @@
       startWatch();
       const root = document.body || document.documentElement;
       if (root) payObserver.observe(root, { childList: true, subtree: true });
-      send({ t: "page_ready" });
     }
+    // 読み直すと、ページは起動した時の音量・FPS 上限などに戻る。今の値を本体に送り直してもらう（DMM 以外のゲームも）
+    if (isDmmGamePage || isExternalGame()) send({ t: "page_ready" });
     if (isDmmGamePage || isDmmBrowsePage || isExternalGame()) {
       startMetaWatch();
     }
