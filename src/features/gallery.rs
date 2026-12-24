@@ -380,7 +380,7 @@ pub fn mp4_duration(p: &Path) -> Option<f64> {
                 } else {
                     (u32::from_be_bytes(b[12..16].try_into().ok()?) as f64, u32::from_be_bytes(b[16..20].try_into().ok()?) as f64)
                 };
-                return (ts > 0.0).then(|| dur / ts);
+                return (ts > 0.0).then_some(dur / ts);
             }
             _ => pos += size,
         }
