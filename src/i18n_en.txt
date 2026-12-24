@@ -2075,3 +2075,5 @@ ffmpeg の仕上げが {} 秒で終わりませんでした。途中のファイ
 PC 版ゲームの題名が自動で付かなくなっていた不具合を修正（DMM のページの変更に対応）	Fixed PC game titles no longer being filled in automatically (adapted to changes on DMM's pages)
 別ウィンドウで開くと、設定・タイマー・プレイ時間が消し合うことがある不具合と、通知が二重に出る不具合を修正	Fixed separate game windows overwriting each other's settings, timers and play time, and duplicate notifications
 音量の変更が裏のゲームに届かない・読み直すと戻るなどの不具合を修正	Fixed volume changes not reaching background games and resetting after reload
+ギャラリーの ★ がすぐ付いて見えない・21 個目からのワークスペースが次の起動で消える不具合を修正	Fixed gallery stars not showing right away, and workspaces beyond the 20th disappearing after a restart
+消した PC 版ゲームが一覧に残る・一部の PC 版ゲームで録画や超解像が使えない不具合を修正	Fixed uninstalled PC games staying in the list, and recording and upscaling not working for some PC games

@@ -16,15 +16,25 @@ const KEEP_N: usize = 500;
 
 pub fn load(dir: &Path) {
     let p = dir.join("marks.json");
-    let v: Vec<i64> = crate::config::read_json(&p)
-        .and_then(|val| val.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()))
-        .unwrap_or_default();
     if let Ok(mut g) = MARKS.lock() {
-        *g = v;
+        *g = read(&p);
     }
     if let Ok(mut f) = FILE.lock() {
         *f = Some(p);
     }
+}
+
+fn read(p: &Path) -> Vec<i64> {
+    crate::config::read_json(p)
+        .and_then(|val| val.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()))
+        .unwrap_or_default()
+}
+
+/// ファイルにある分（別の窓が打ったしおり）を足して、時刻の順に並べる
+fn merge(v: &mut Vec<i64>, disk: Vec<i64>) {
+    v.extend(disk);
+    v.sort_unstable();
+    v.dedup();
 }
 
 fn prune(v: &mut Vec<i64>, now: i64) {
@@ -38,13 +48,23 @@ fn prune(v: &mut Vec<i64>, now: i64) {
 /// しおりを打つ（今の時刻）
 pub fn add(now: i64) {
     let Ok(mut g) = MARKS.lock() else { return };
+    let file = FILE.lock().ok().and_then(|f| f.clone());
     g.push(now);
+    merge(&mut g, file.as_deref().map(read).unwrap_or_default());
     prune(&mut g, now);
-    if let Some(p) = FILE.lock().ok().and_then(|f| f.clone()) {
+    if let Some(p) = file {
         let val = crate::jsonm::ToJsonVal::to_json_val(&*g);
         if let Ok(t) = serde_json::to_string(&val) {
             crate::bg_worker::write(p, t.into_bytes());
         }
+    }
+}
+
+/// 別の窓が打ったしおりを取り込む（ギャラリーを開くとき。描くたびには読まない）
+pub fn refresh() {
+    let disk = FILE.lock().ok().and_then(|f| f.clone()).map(|p| read(&p)).unwrap_or_default();
+    if let Ok(mut g) = MARKS.lock() {
+        merge(&mut g, disk);
     }
 }
 
@@ -78,6 +98,13 @@ mod tests {
         assert_eq!(offsets_in(&[1001], 1000, 60.0), vec![60.0]);
         assert_eq!(around(5.0, 60.0), (0.0, 15.0));
         assert_eq!(around(55.0, 60.0), (45.0, 60.0));
+    }
+
+    #[test]
+    fn keeps_marks_from_the_other_window() {
+        let mut mine = vec![10, 30];
+        merge(&mut mine, vec![10, 20]);
+        assert_eq!(mine, vec![10, 20, 30]);
     }
 
     #[test]

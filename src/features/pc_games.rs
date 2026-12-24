@@ -353,8 +353,10 @@ impl PcStore {
                 store.save(dir);
             }
         } else if !cfg!(test) {
-            let (added, updated) = store.merge_auto(super::stores::scan_steam());
-            if added > 0 || updated > 0 {
+            let steam = super::stores::scan_steam();
+            let gone = store.refresh_installed(&steam);
+            let (added, updated) = store.merge_auto(steam);
+            if added > 0 || updated > 0 || gone > 0 {
                 store.save(dir);
             }
         }
@@ -407,12 +409,38 @@ impl PcStore {
     /// 「再検出」ボタン：前に消したゲームも、ここで見つかれば戻す
     pub fn rescan_default(&mut self) -> (usize, usize) {
         self.removed_ids.clear();
-        self.merge_detected(scan_default())
+        let found = scan_default();
+        let gone = self.refresh_installed(&found);
+        let (added, updated) = self.merge_detected(found);
+        (added, updated + gone)
     }
 
     pub fn rescan_steam(&mut self) -> (usize, usize) {
         self.removed_ids.retain(|id| !id.starts_with("steam_"));
-        self.merge_detected(super::stores::scan_steam())
+        let found = super::stores::scan_steam();
+        let gone = self.refresh_installed(&found);
+        let (added, updated) = self.merge_detected(found);
+        (added, updated + gone)
+    }
+
+    /// もう入っていないゲームの「入っている」印を外す（検出は見つかった物しか返さないので、消した物が残り続ける）。
+    /// Steam は消してもフォルダに残り物があることが多いので、Steam の一覧（`found`）に無ければ外す。
+    /// ほかは、入れた場所も exe も無くなっていたら外す。外した数を返す
+    fn refresh_installed(&mut self, found: &[PcGame]) -> usize {
+        let mut n = 0;
+        for g in self.games.iter_mut().filter(|g| g.installed) {
+            let here = if g.game_type == "STEAM" {
+                found.iter().any(|f| f.id.eq_ignore_ascii_case(&g.id))
+            } else {
+                let (dir, exe) = (g.install_dir.trim(), g.exe_path.trim());
+                (dir.is_empty() && exe.is_empty()) || (!dir.is_empty() && Path::new(dir).is_dir()) || (!exe.is_empty() && Path::new(exe).is_file())
+            };
+            if !here {
+                g.installed = false;
+                n += 1;
+            }
+        }
+        n
     }
 
     /// 起動時の自動検出：ユーザーが消したゲームは戻さない
@@ -935,7 +963,8 @@ pub fn scan_running_pc_games(games: &[PcGame], prev: &HashMap<String, RunningPcG
         return HashMap::new();
     }
 
-    let mut matched: HashMap<String, u32> = HashMap::new();
+    // 同じ exe をいくつも動かすゲームがある（NW.js など）。全部集めてから、窓を持つものを選ぶ
+    let mut matched: HashMap<String, Vec<u32>> = HashMap::new();
     unsafe {
         let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
             return HashMap::new();
@@ -952,11 +981,11 @@ pub fn scan_running_pc_games(games: &[PcGame], prev: &HashMap<String, RunningPcG
                     if let Some(full) = process_image_path(pe.th32ProcessID) {
                         for g in cands {
                             if is_exe_of(&g.exe_path, &full, cands.len() == 1) {
-                                matched.entry(g.id.clone()).or_insert(pe.th32ProcessID);
+                                matched.entry(g.id.clone()).or_default().push(pe.th32ProcessID);
                             }
                         }
                     } else {
-                        matched.entry(cands[0].id.clone()).or_insert(pe.th32ProcessID);
+                        matched.entry(cands[0].id.clone()).or_default().push(pe.th32ProcessID);
                     }
                 }
                 if Process32NextW(snap, &mut pe).is_err() {
@@ -968,12 +997,13 @@ pub fn scan_running_pc_games(games: &[PcGame], prev: &HashMap<String, RunningPcG
     }
 
     let mut out = HashMap::new();
-    for (id, pid) in matched {
-        let old = prev.get(&id).filter(|r| r.pid == pid);
-        let hwnd = old
-            .map(|r| r.hwnd)
-            .filter(|&h| h != 0 && is_valid_window(h))
-            .unwrap_or_else(|| find_main_window_for_pid(pid));
+    for (id, pids) in matched {
+        let before = prev.get(&id).filter(|r| pids.contains(&r.pid));
+        let (pid, hwnd) = match before.filter(|r| r.hwnd != 0 && is_valid_window(r.hwnd)) {
+            Some(r) => (r.pid, r.hwnd),
+            None => pick_pid(before.map(|r| r.pid), &pids, find_main_window_for_pid),
+        };
+        let old = before.filter(|r| r.pid == pid);
         out.insert(
             id,
             RunningPcGame {
@@ -985,6 +1015,16 @@ pub fn scan_running_pc_games(games: &[PcGame], prev: &HashMap<String, RunningPcG
         );
     }
     out
+}
+
+/// 窓を持つプロセスを選ぶ（前に選んだものを先に見る）。どれも窓が無ければ、前のもの・無ければ最初のもの
+fn pick_pid(before: Option<u32>, pids: &[u32], window_of: impl Fn(u32) -> isize) -> (u32, isize) {
+    before
+        .into_iter()
+        .chain(pids.iter().copied())
+        .map(|p| (p, window_of(p)))
+        .find(|x| x.1 != 0)
+        .unwrap_or((before.or(pids.first().copied()).unwrap_or(0), 0))
 }
 
 /// 動いている exe（`full`）が、登録した exe か。「Game.exe」のようなよくある名前の別のソフトを、このゲームと取り違えない。
@@ -1222,6 +1262,29 @@ pub fn create_pc_shortcut(g: &PcGame) -> Result<PathBuf, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_the_process_that_has_a_window() {
+        let win = |p: u32| if p == 30 { 777 } else { 0 };
+        assert_eq!(pick_pid(None, &[10, 20, 30], win), (30, 777));
+        assert_eq!(pick_pid(Some(20), &[10, 20], win), (20, 0));
+        assert_eq!(pick_pid(None, &[10, 20], win), (10, 0));
+    }
+
+    #[test]
+    fn uninstalled_games_lose_the_mark() {
+        let d = crate::test_util::TestTempDir::new("pc_gone");
+        let here = d.to_string_lossy().into_owned();
+        let mk = |id: &str, kind: &str, dir: &str| PcGame::new_detected(id.into(), kind.into(), dir.into(), String::new(), String::new(), true);
+        let mut s = PcStore {
+            games: vec![mk("steam_1", "STEAM", &here), mk("steam_2", "STEAM", &here), mk("a", "GCL", "Z:/no/such/dir"), mk("b", "GCL", &here), mk("c", "CUSTOM", "")],
+            ..Default::default()
+        };
+        assert_eq!(s.refresh_installed(&[mk("steam_1", "STEAM", &here)]), 2);
+        let on: Vec<&str> = s.games.iter().filter(|g| g.installed).map(|g| g.id.as_str()).collect();
+        assert_eq!(on, ["steam_1", "b", "c"]);
+        assert_eq!(s.refresh_installed(&[mk("steam_1", "STEAM", &here)]), 0);
+    }
 
     #[test]
     fn same_exe_name_elsewhere_is_not_the_game() {

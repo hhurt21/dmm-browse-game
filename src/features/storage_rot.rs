@@ -55,7 +55,8 @@ pub fn load_favorites(app_dir: &Path) -> BTreeSet<String> {
 pub fn save_favorites(app_dir: &Path, favs: &BTreeSet<String>) {
     let val = serde_json::Value::Array(favs.iter().map(|s| serde_json::Value::String(s.clone())).collect());
     if let Ok(t) = serde_json::to_string_pretty(&val) {
-        crate::bg_worker::write(app_dir.join(FAV_FILE), t.into_bytes());
+        // すぐ後でギャラリーがこのファイルを読み直すので、裏方に回さずその場で書く
+        let _ = crate::config::atomic_write(&app_dir.join(FAV_FILE), t.as_bytes());
     }
 }
 

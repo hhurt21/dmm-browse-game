@@ -2602,7 +2602,8 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     features::FeatureEvent::AlertImage { sid, rule, grid } => {
-                        let Some(r) = settings.v08.alerts.get(rule).cloned() else { return };
+                        // 撮っている間にルールが消されて番号がずれたときは捨てる
+                        let Some(r) = settings.v08.alerts.get(rule).filter(|r| r.kind == "image").cloned() else { return };
                         if r.reference.is_empty() {
                             // 最初の 1 枚を見本にする
                             if let Some(m) = settings.v08.alerts.get_mut(rule) {
@@ -3268,6 +3269,7 @@ fn main() -> wry::Result<()> {
                         let live: Vec<usize> = sessions.iter().map(|s| s.sid).collect();
                         alert_color.retain(|(sid, _), _| live.contains(sid));
                         alert_audio.retain(|(sid, _), _| live.contains(sid));
+                        alert_image.retain(|(sid, _), _| live.contains(sid));
                         hud_stats.retain(|sid, _| live.contains(sid));
                         // #8 音量計の ON/OFF を各ページへ（10 秒ごと）
                         if feature_tick % 5 == 1 {
@@ -6357,13 +6359,18 @@ fn main() -> wry::Result<()> {
                                 }
                                 Some("alert_del") if idx < settings.v08.alerts.len() => {
                                     settings.v08.alerts.remove(idx);
+                                    // 番号がずれるので、覚えた状態は全部やり直す
                                     alert_color.clear();
+                                    alert_image.clear();
                                     alert_audio.clear();
                                 }
                                 Some("alert_toggle") if idx < settings.v08.alerts.len() => {
                                     let a = &mut settings.v08.alerts[idx];
                                     a.enabled = !a.enabled;
+                                    // 止めていた間の変化を「今変わった」と取り違えない
                                     alert_color.clear();
+                                    alert_image.clear();
+                                    alert_audio.clear();
                                 }
                                 _ => return,
                             }
@@ -6555,6 +6562,7 @@ fn main() -> wry::Result<()> {
                             refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
                         }
                         Some("gallery_list") => {
+                            features::marks::refresh();
                             let md = media_dirs_for(&settings, &dir, &clip_dir, &shot_dir);
                             let caps = recorder.capabilities();
                             if caps.ffmpeg_exe.is_none() {

@@ -126,7 +126,7 @@ pub fn load(dir: &Path) -> Vec<Workspace> {
     let Some(v) = crate::config::read_json(&dir.join("workspaces.json")) else {
         return Vec::new();
     };
-    v.as_array().map(|a| a.iter().filter_map(Workspace::from_json).take(20).collect()).unwrap_or_default()
+    v.as_array().map(|a| a.iter().filter_map(Workspace::from_json).collect()).unwrap_or_default()
 }
 
 pub fn save(dir: &Path, list: &[Workspace]) {
@@ -217,6 +217,19 @@ mod tests {
         w3.name = "攻略用".into();
         upsert(&mut list, w3);
         assert_eq!(list.len(), 2);
+    }
+
+    #[test]
+    fn many_workspaces_survive_restart() {
+        let dir = crate::test_util::TestTempDir::new("dfp_ws_many");
+        let mut list = Vec::new();
+        for i in 0..25 {
+            let mut w = sample();
+            w.name = format!("配置{i}");
+            upsert(&mut list, w);
+        }
+        std::fs::write(dir.join("workspaces.json"), Value::Array(list.iter().map(Workspace::to_value).collect()).to_string()).unwrap();
+        assert_eq!(load(&dir).len(), 25);
     }
 
     #[test]
