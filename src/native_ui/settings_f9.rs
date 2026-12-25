@@ -1505,6 +1505,11 @@ impl Settings {
         }
         c.h3(ui, "コントローラー・キーの割り当て（ゲームごと）");
         c.note(ui, "キーやコントローラーのボタンに「決まった場所を押す」「範囲のどこかをランダムに押す」「アプリの操作（F1〜F12）」を割り当てます。スティックでカーソルも動かせます。");
+        let pad_on = b_def(&s["pad_use"], true);
+        if c.chk(ui, "コントローラーを使う", pad_on, Some(tag_now())) {
+            ui.send_kv("pad_use", "on", json!(!pad_on));
+        }
+        c.note(ui, "OFF にすると、スティックのカーソル操作もボタンの割り当ても止まり、コントローラーを見に行きません。キーボードの割り当てはそのまま使えます。");
         match c.buttons(ui, &[("割り当て画面を開く（いま表示中のゲームの上に出ます）", Btn::Primary), ("📤 書き出す", Btn::Normal), ("📥 読み込む", Btn::Normal)]) {
             Some(0) => {
                 ui.send_t("pad_editor_open");

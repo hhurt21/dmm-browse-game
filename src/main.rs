@@ -1927,6 +1927,7 @@ fn main() -> wry::Result<()> {
             "fast_cors_stats": ({ let (h, ms) = features::fast_cors::stats(); json!({ "hits": h, "saved_ms": ms }) }),
             "fast_cors_hosts": features::fast_cors::list_hosts(),
             "hotkeys": settings.hotkeys.to_value(),
+            "pad_use": settings.padmap.pad,
             "storage_rot": settings.storage_rot.to_value(),
             "media_total_mb": features::storage_rot::total_media_mb(&dir_for_menu, &settings.recording.resolve_output_dirs(&dir_for_menu).0),
             "notify": settings.notify.to_value(),
@@ -7934,6 +7935,19 @@ fn main() -> wry::Result<()> {
                             features::padmap::set_active(&settings.padmap);
                             settings.save(&dir);
                         }
+                        Some("pad_use") => {
+                            settings.padmap.pad = v["on"].as_bool().unwrap_or(true);
+                            features::padmap::set_active(&settings.padmap);
+                            settings.save(&dir);
+                            if menu_open {
+                                push_menu(
+                                    &launcher_wv, &sessions, &games, view_mode, focused_sid, &settings, &timers,
+                                    boot_flags, true, None, is_fullscreen, click_through, clip_frames.len(),
+                                    crash_count, &last_crash_summary, &discord_rpc, last_cache_mb,
+                                    &last_burst_summary, &last_usage, &latest_release,
+                                );
+                            }
+                        }
                         Some("pad_export") => {
                             let msg = if settings.padmap.games.is_empty() {
                                 Some(("書き出すキーの割り当てがありません".to_string(), true))
@@ -7998,6 +8012,7 @@ fn main() -> wry::Result<()> {
                                 "cursor": settings.padmap.cursor,
                                 "enabled": settings.padmap.enabled,
                                 "pad": features::padmap::pad_connected(),
+                                "padUse": settings.padmap.pad,
                                 "actions": actions,
                                 "padNames": pad_names,
                             });
@@ -9017,6 +9032,7 @@ fn main() -> wry::Result<()> {
                             if let Some((new_games, new_settings, new_timers, new_groups)) = ok {
                                 games = new_games;
                                 settings = new_settings;
+                                features::padmap::set_active(&settings.padmap);
                                 adblock::set_dmm_block(settings.strip_outer_iframes);
                                 timers = new_timers;
                                 groups = new_groups;

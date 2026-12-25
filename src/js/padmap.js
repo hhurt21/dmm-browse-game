@@ -338,7 +338,9 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
       el(
         "div",
         { class: "sub" },
-        st.pad
+        !st.padUse
+          ? "コントローラー：OFF（F9 の設定で「コントローラーを使う」を ON にすると使えます）"
+          : st.pad
           ? "コントローラー：つながっています"
           : "コントローラー：見つかりません（キーボードの割り当ては使えます）",
       ),
@@ -372,7 +374,7 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
       ),
     );
     panel.append(tog);
-    if (st.cursor)
+    if (st.cursor && st.padUse)
       panel.append(
         el(
           "div",
@@ -617,6 +619,7 @@ button.warn{background:#6b2a2a;border-color:#c25b5b}
         cursor: !!d.cursor,
         enabled: d.enabled !== false,
         pad: !!d.pad,
+        padUse: d.padUse !== false,
         actions: d.actions || [],
         padNames: d.padNames || {},
         step: "list",
