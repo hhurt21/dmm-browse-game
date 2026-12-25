@@ -2080,3 +2080,6 @@ PC 版ゲームの題名が自動で付かなくなっていた不具合を修�
 音量の変更が裏のゲームに届かない・読み直すと戻るなどの不具合を修正	Fixed volume changes not reaching background games and resetting after reload
 ギャラリーの ★ がすぐ付いて見えない・21 個目からのワークスペースが次の起動で消える不具合を修正	Fixed gallery stars not showing right away, and workspaces beyond the 20th disappearing after a restart
 消した PC 版ゲームが一覧に残る・一部の PC 版ゲームで録画や超解像が使えない不具合を修正	Fixed uninstalled PC games staying in the list, and recording and upscaling not working for some PC games
+メモリの使いすぎを抑え、設定画面とゲーム一覧を軽くしました	Reduced memory use, and made the settings screen and game list lighter
+コントローラーを使わない設定を F9 に追加	Added a setting in F9 to turn off controller input
+録画が無音になる・ほかのゲームの録画まで止まる・設定が初期値に戻るなど、29 件の不具合を修正	Fixed 29 bugs, including silent recordings, recordings of other games stopping, and settings being reset
