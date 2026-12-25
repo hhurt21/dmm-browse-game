@@ -3,7 +3,7 @@ const exes={base:process.argv[2],head:process.argv[3]}; const on={};
 const srv=http.createServer((q,s)=>{if(q.url.startsWith('/ready'))on.ready?.();else if(q.url==='/')on.first?.();s.writeHead(200,{'content-type':'text/html'});s.end("<!doctype html><title>t</title><canvas width=960 height=640></canvas><script>fetch('/ready')</script>")}).listen(8099,'127.0.0.1');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)); const wait=(k,ms)=>new Promise((r,j)=>{const t=setTimeout(()=>j(new Error('timeout '+k)),ms);on[k]=()=>{clearTimeout(t);r(performance.now())}});
 const all={base:[],head:[]};
-for(let i=0;i<12;i++)for(const n of (i%2?['head','base']:['base','head'])){
+for(let i=0;i<8;i++)for(const n of (i%2?['head','base']:['base','head'])){
  const lad=path.join(process.env.RUNNER_TEMP,'lad-'+n), out=path.join(process.env.RUNNER_TEMP,`b-${n}.jsonl`); fs.rmSync(out,{force:true});
  const f=wait('first',40000),r=wait('ready',40000); f.catch(()=>{});r.catch(()=>{});
  const t0=performance.now(); const p=spawn(path.resolve(exes[n]),['--game=http://127.0.0.1:8099/','--no-boost','--bench','--bench-out='+out],{env:{...process.env,LOCALAPPDATA:lad},stdio:'ignore'});

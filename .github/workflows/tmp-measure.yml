@@ -6,6 +6,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
+      - run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
       - uses: dtolnay/rust-toolchain@stable
@@ -13,8 +14,8 @@ jobs:
         env: { CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16" }
         run: |
           git worktree add ../base origin/main
-          python tmp_measure/patch.py ../base base
-          python tmp_measure/patch.py . head
+          python tmp_measure/patch.py ../base base; if ($LASTEXITCODE) { exit 1 }
+          python tmp_measure/patch.py . head; if ($LASTEXITCODE) { exit 1 }
           $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP\t"
           New-Item -ItemType Directory exes | Out-Null
           foreach ($k in 'base','head') {

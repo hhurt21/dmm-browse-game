@@ -15,6 +15,7 @@ s=s.replace('mod test_util;','mod test_util;\n#[cfg(test)]\nmod tmp_bench;',1)
 open(p,'w',encoding='utf-8',newline='').write(s)
 p=root+'/src/bench_log.rs'; b=open(p,encoding='utf-8',newline='').read()
 b=b.replace('pub const LAST_MARK: &str = "s5_first_paint";','pub const LAST_MARK: &str = "s4_dom_ready";'); open(p,'w',encoding='utf-8',newline='').write(b)
+sys.stdout.reconfigure(encoding='utf-8')
 t=open(sys.path[0]+'/tmp_bench.rs',encoding='utf-8').read()
 if kind=='base':
     t=t.replace('/*ICONS*/','').replace('/*IC*/','d').replace('/*MEDIA*/','total_media_mb').replace('/*STAT*/','for g in j { if let Some(p) = g["icon_file"].as_str().filter(|p| !p.is_empty()) { let _ = std::hint::black_box(std::fs::metadata(p).and_then(|m| m.modified())); } }')
