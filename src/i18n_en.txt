@@ -393,6 +393,7 @@ FPS の報告が無いゲームは確かめられない
 コントローラー・キーの割り当て	Controller and key mapping
 {}（このゲームだけに使います）	{} (used only for this game)
 コントローラー：つながっています	Controller: connected
+コントローラー：OFF（F9 の設定で「コントローラーを使う」を ON にすると使えます）	Controller: OFF (turn on "Use controller" in F9 settings to use it)
 コントローラー：見つかりません（キーボードの割り当ては使えます）	Controller: not found (keyboard mappings still work)
 割り当てを使う：{}	Use mappings: {}
 スティックでカーソル操作：{}	Move the cursor with the stick: {}
@@ -1654,6 +1655,8 @@ Discord Webhook（任意）：	Discord webhook (optional):
 夜Hookのみ	Night hook only
 コントローラー・キーの割り当て（ゲームごと）	Controller & key mapping (per game)
 キーやコントローラーのボタンに「決まった場所を押す」「範囲のどこかをランダムに押す」「アプリの操作（F1〜F12）」を割り当てます。スティックでカーソルも動かせます。	Assign "click a fixed spot", "click a random spot in an area" or "app action (F1–F12)" to keys and controller buttons. The stick can also move the cursor.
+コントローラーを使う	Use controller
+OFF にすると、スティックのカーソル操作もボタンの割り当ても止まり、コントローラーを見に行きません。キーボードの割り当てはそのまま使えます。	When off, stick cursor control and button mappings stop, and the app does not check for a controller. Keyboard mappings keep working.
 割り当て画面を開く（いま表示中のゲームの上に出ます）	Open the mapping screen (shown over the current game)
 📤 書き出す	📤 Export
 📥 読み込む	📥 Import
