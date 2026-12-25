@@ -1866,7 +1866,8 @@ pub fn import_backup_json(
     let games = v["games"]
         .as_array()
         .map(|arr| arr.iter().filter_map(GameEntry::from_json).collect::<Vec<_>>())?;
-    let mut settings = Settings::default();
+    // 設定が入っていないファイルなら、今の設定を残す
+    let mut settings = Settings::load(dir);
     if let Some(sv) = v.get("settings").filter(|x| x.is_object()) {
         if let Ok(text) = serde_json::to_string(sv) {
             let _ = atomic_write(&dir.join("settings.json"), text.as_bytes());

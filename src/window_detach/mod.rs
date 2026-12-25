@@ -484,6 +484,10 @@ pub fn outer_bounds(id: usize) -> Option<[i32; 4]> {
     REG.with(|r| {
         let reg = r.borrow();
         let w = reg.wins.iter().find(|w| w.id == id)?;
+        // PiP 中は小さい窓の大きさではなく、PiP にする前の位置と大きさを覚える
+        if let Some(p) = w.pip {
+            return Some(p.saved);
+        }
         let p = w.window.outer_position().ok()?;
         let s = w.window.inner_size();
         Some([p.x, p.y, s.width as i32, s.height as i32])

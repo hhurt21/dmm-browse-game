@@ -172,10 +172,33 @@ fn keep_broken_copy(path: &Path, bytes: &[u8]) {
     }
 }
 
+/// 本体を読む。ウイルス対策ソフトやクラウド同期が一瞬開いているときは待ってやり直す。
+/// 控えがあるのに本体が無いのは、別の窓が入れ替えている途中のことがあるので、少しだけ待って見直す
+fn read_main(path: &Path) -> io::Result<Vec<u8>> {
+    let mut r = with_retry(|| fs::read(path));
+    for wait in [20u64, 60, 120] {
+        match &r {
+            Err(e) if e.kind() == io::ErrorKind::NotFound && backup_path(path, 1).exists() => {
+                std::thread::sleep(Duration::from_millis(wait));
+                r = with_retry(|| fs::read(path));
+            }
+            _ => break,
+        }
+    }
+    r
+}
+
 /// 読んで `parse` に渡す。本体が壊れている・空のときは控えを新しい順に試し、読めた控えを本体へ書き戻す。
 /// 本体が無い・どれも読めないときは None（呼び出し側が既定値で始める）
 pub fn read_with_rollback<T>(path: &Path, parse: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = match read_main(path) {
+        Ok(b) => b,
+        // 本体はあるのに開けないまま：既定値で始めると次の保存で設定やマイゲームが消えるので、控えを読む（本体には触らない）
+        Err(e) if retryable(&e) => {
+            return (1..=BACKUP_GENERATIONS).find_map(|g| parse(&fs::read(backup_path(path, g)).ok()?));
+        }
+        Err(_) => return None,
+    };
     if let Some(v) = parse(&bytes) {
         return Some(v);
     }
@@ -207,6 +230,43 @@ mod tests {
 
     fn parse_num(b: &[u8]) -> Option<u32> {
         std::str::from_utf8(b).ok()?.trim().parse().ok()
+    }
+
+    /// 別の窓が入れ替えている途中（本体の名前が一瞬だけ無い）に読んでも、無いことにしない
+    #[test]
+    fn waits_while_another_window_is_swapping() {
+        let d = tmpdir("swap");
+        let p = d.join("settings.json");
+        write_atomic(&p, b"1").unwrap();
+        write_atomic(&p, b"2").unwrap();
+        let away = d.join("away");
+        fs::rename(&p, &away).unwrap();
+        let (a, b) = (away.clone(), p.clone());
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            fs::rename(a, b).unwrap();
+        });
+        assert_eq!(read_with_rollback(&p, parse_num), Some(2));
+        t.join().unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// ほかのソフトが開いている間は待ち、開けるようになったら読む
+    #[cfg(windows)]
+    #[test]
+    fn waits_for_a_locked_file() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tmpdir("locked");
+        let p = d.join("games.json");
+        write_atomic(&p, b"7").unwrap();
+        let hold = fs::OpenOptions::new().read(true).share_mode(0).open(&p).unwrap();
+        let t = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(80));
+            drop(hold);
+        });
+        assert_eq!(read_with_rollback(&p, parse_num), Some(7));
+        t.join().unwrap();
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]
