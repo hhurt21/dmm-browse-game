@@ -893,7 +893,7 @@ pub fn attach_webview2(
         }
 
         if enable_cdp_watch {
-            cdp_call(&core, "Network.enable", "{}");
+            cdp_call(&core, "Network.enable", &crate::features::fast_cors::network_params().to_string());
             if runtime_log {
                 cdp_call(&core, "Runtime.enable", "{}");
             }

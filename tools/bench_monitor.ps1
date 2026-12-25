@@ -3,23 +3,29 @@
   #58 長時間プレイのメモリ・GPU メモリ・GDI/USER の数を一定の間隔で CSV に残す（3 つのアプリで同じスクリプト）。
 
 .DESCRIPTION
-  アプリ本体のプロセスと、同じ --user-data-dir を使う WebView2（msedgewebview2.exe）をまとめて数える。
-  1 行ごとに：時刻・経過分・プロセス数・コミット（MB）・ワーキングセット（MB）・GPU 専用メモリ（MB）・GDI・USER。
+  アプリ本体のプロセスと、そのアプリが起動した WebView2（msedgewebview2.exe）をまとめて数える。
+  Tsubu Browser など WebView2 を使うほかのアプリも、PID を渡せば同じ数え方で比べられる。
+  1 行ごとに：時刻・経過分・プロセス数・コミット（MB）・ワーキングセット（MB）・専用ワーキングセット（MB）・
+  GPU 専用メモリ（MB）・GDI・USER。
+  - commit_mb     … 確保した量。GameDeck などのタイトルバーの「メモリ」と同じ数え方
+  - private_ws_mb … いま RAM に載っている専用の量。タスク マネージャーの「メモリ」・Tsubu Browser の表示と同じ数え方
+  この 2 つは同じアプリでも大きく違うので、比べるときは同じ列どうしで見る。
   最後に「1 時間後 → 終わり」の増え方を表示する（漏れの目安。1 時間までは読み込みで増えるのが普通）。
 
   何も変えない・何も送らない。読むのは Windows のプロセス情報と性能カウンターだけ。
 
 .EXAMPLE
   # アプリを起動してから（PID はタスク マネージャーの「詳細」で見る）
-  pwsh -File tools\bench_monitor.ps1 -AppPid 12345 -UserDataDir "$env:LOCALAPPDATA\BrowserGameLauncher\WebView2"
+  pwsh -File tools\bench_monitor.ps1 -AppPid 12345
 
 .EXAMPLE
   # 10 分だけ 10 秒ごと（動作確認用）
-  pwsh -File tools\bench_monitor.ps1 -AppPid 12345 -UserDataDir "$env:LOCALAPPDATA\BrowserGameLauncher\WebView2" -IntervalSec 10 -DurationMin 10
+  pwsh -File tools\bench_monitor.ps1 -AppPid 12345 -IntervalSec 10 -DurationMin 10
 #>
 param(
     [Parameter(Mandatory = $true)][int]$AppPid,
-    [Parameter(Mandatory = $true)][string]$UserDataDir,
+    # 前の呼び方のために残してある（無くても、アプリから始まる親子関係で見つける）
+    [string]$UserDataDir = "",
     [int]$IntervalSec = 60,
     [int]$DurationMin = 240,
     [string]$Out = ""
@@ -39,20 +45,40 @@ if ($Out -eq "") {
     $Out = Join-Path (Get-Location) "bench_monitor-$AppPid-$stamp.csv"
 }
 
-# 比べやすいように、末尾の \ を外して小文字にしておく
+# アプリ本体から親子をたどって、自分が起動した WebView2 だけを集める（ほかのアプリの WebView2 は数えない）
 $udd = $UserDataDir.TrimEnd('\').ToLowerInvariant()
 
 function Get-TargetProcesses {
-    $all = Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue
-    $ids = @($AppPid)
-    foreach ($p in @($all)) {
-        if ($null -eq $p -or $null -eq $p.CommandLine) { continue }
-        $cl = $p.CommandLine.ToLowerInvariant()
-        if ($cl.Contains("--user-data-dir=`"$udd`"") -or $cl.Contains("--user-data-dir=$udd ") -or $cl.EndsWith("--user-data-dir=$udd")) {
-            $ids += [int]$p.ProcessId
+    $all = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue)
+    $ids = New-Object System.Collections.Generic.List[int]
+    $ids.Add($AppPid)
+    for ($i = 0; $i -lt $ids.Count; $i++) {
+        foreach ($p in $all) {
+            if ([int]$p.ParentProcessId -eq $ids[$i] -and -not $ids.Contains([int]$p.ProcessId)) { $ids.Add([int]$p.ProcessId) }
         }
     }
-    return $ids | Select-Object -Unique
+    if ($udd -ne "") {
+        # WebView2 は渡したフォルダの下に EBWebView を作り、そちらを --user-data-dir に書く
+        foreach ($p in $all) {
+            if ($null -eq $p.CommandLine -or $ids.Contains([int]$p.ProcessId)) { continue }
+            if ($p.CommandLine.ToLowerInvariant().Contains($udd + "\ebwebview")) { $ids.Add([int]$p.ProcessId) }
+        }
+    }
+    return $ids.ToArray()
+}
+
+function Get-PrivateWorkingSetMB([int[]]$ids) {
+    # 取れない PC では空にする
+    try {
+        $rows = Get-CimInstance Win32_PerfRawData_PerfProc_Process -Property IDProcess, WorkingSetPrivate -ErrorAction Stop
+    } catch {
+        return ""
+    }
+    $sum = 0.0
+    foreach ($r in $rows) {
+        if ($ids -contains [int]$r.IDProcess) { $sum += [double]$r.WorkingSetPrivate }
+    }
+    return [math]::Round($sum / 1MB, 1)
 }
 
 function Get-GpuDedicatedMB([int[]]$ids) {
@@ -93,6 +119,7 @@ function Get-Sample([datetime]$t0) {
         processes     = $alive
         commit_mb     = [math]::Round($commit / 1MB, 1)
         workingset_mb = [math]::Round($ws / 1MB, 1)
+        private_ws_mb = Get-PrivateWorkingSetMB $ids
         gpu_dedicated_mb = Get-GpuDedicatedMB $ids
         gdi           = $gdi
         user          = $user
@@ -113,8 +140,8 @@ while ((Get-Date) -lt $end) {
     $row = Get-Sample $t0
     $rows.Add($row)
     $row | Export-Csv -Path $Out -NoTypeInformation -Append -Encoding utf8
-    Write-Host ("{0}  {1,6} 分  proc {2,2}  commit {3,8} MB  ws {4,8} MB  gpu {5,7}  gdi {6,5}  user {7,5}" -f `
-        $row.time, $row.elapsed_min, $row.processes, $row.commit_mb, $row.workingset_mb, $row.gpu_dedicated_mb, $row.gdi, $row.user)
+    Write-Host ("{0}  {1,6} 分  proc {2,2}  commit {3,8} MB  ws {4,8} MB  private-ws {5,8} MB  gpu {6,7}  gdi {7,5}  user {8,5}" -f `
+        $row.time, $row.elapsed_min, $row.processes, $row.commit_mb, $row.workingset_mb, $row.private_ws_mb, $row.gpu_dedicated_mb, $row.gdi, $row.user)
     if (-not $row.app_alive) {
         Write-Host "アプリが終了したので止めます"
         break
@@ -131,6 +158,9 @@ if ($null -ne $base -and $null -ne $last -and $last.elapsed_min -gt $base.elapse
     Write-Host ("1 時間後 → 終わり（{0:N1} 時間）の増え方" -f $hours)
     Write-Host ("  コミット      {0:+0.0;-0.0} MB（1 時間あたり {1:+0.0;-0.0} MB）" -f ($last.commit_mb - $base.commit_mb), (($last.commit_mb - $base.commit_mb) / $hours))
     Write-Host ("  ワーキングセット {0:+0.0;-0.0} MB" -f ($last.workingset_mb - $base.workingset_mb))
+    if ($base.private_ws_mb -ne "" -and $last.private_ws_mb -ne "") {
+        Write-Host ("  専用ワーキングセット {0:+0.0;-0.0} MB" -f ($last.private_ws_mb - $base.private_ws_mb))
+    }
     if ($base.gpu_dedicated_mb -ne "" -and $last.gpu_dedicated_mb -ne "") {
         Write-Host ("  GPU 専用      {0:+0.0;-0.0} MB" -f ($last.gpu_dedicated_mb - $base.gpu_dedicated_mb))
     }

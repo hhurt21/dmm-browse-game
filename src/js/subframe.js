@@ -52,6 +52,7 @@
       connect("https://artemis." + m[1], "use-credentials");
       connect("https://artemis." + m[1], "anonymous");
       connect("https://web-api." + m[1], "use-credentials");
+      connect("https://osapi.games.dmm.com");
       return;
     }
     if (location.protocol !== "https:") return;

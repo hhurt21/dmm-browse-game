@@ -306,6 +306,8 @@ fn main() -> wry::Result<()> {
     }
     sidekit::apply_cfg(&settings.kit);
     let mut kit_tick: u32 = 0;
+    // 裏へ回ってからメモリを返し終えた専用環境（ブラウザープロセスの番号）
+    let mut iso_trimmed: Vec<u32> = Vec::new();
     if settings.clear_cache_next_boot && !opt.child {
         winutil::clear_webview_cache(&webview_dir);
         settings.clear_cache_next_boot = false;
@@ -2975,10 +2977,7 @@ fn main() -> wry::Result<()> {
                                                 &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
                                             );
                                             spawn_volume_apply(settings.volume, 700, settings.master_volume_internal);
-                                            std::thread::spawn(|| {
-                                                std::thread::sleep(Duration::from_millis(500));
-                                                let _ = mem::trim_process_tree_memory();
-                                            });
+                                            // ここで全プロセスのメモリを Windows へ返すと、開いたばかりのゲームまで読み戻しで重くなるので、何もしない
                                             notice = Some((format!("「{nm}」のメモリが {mb} MB になったため WebView2 を作り直しました"), Instant::now() + Duration::from_secs(8)));
                                         }
                                         Err(_) => {
@@ -3430,16 +3429,19 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     kit.refresh_dirty_stats(&dir);
-                    // v1.4.0（F-08）専用環境のゲームが裏にいる間は、1 分ごとにその環境のプロセスのメモリを返す
+                    // v1.4.0（F-08）専用環境のゲームが裏へ回ったら、その環境のプロセスのメモリを 1 回だけ返す。
+                    // 1 分ごとに繰り返すと、裏で動き続けるゲームが使用中のメモリを何度も読み戻すことになる
                     if kit_tick.is_multiple_of(30) {
                         let roots: Vec<u32> = sessions
                             .iter()
                             .filter(|s| memory_opt::stage_of(s.sid).0 != memory_opt::Stage::Active && !recorder.is_busy_for_sid(s.sid))
                             .filter_map(|s| s.audio_root)
                             .collect();
-                        if !roots.is_empty() {
+                        let fresh: Vec<u32> = roots.iter().copied().filter(|r| !iso_trimmed.contains(r)).collect();
+                        iso_trimmed = roots;
+                        if !fresh.is_empty() && settings.memory_opt.background_trim_working_set {
                             bg_worker::run(move || {
-                                let pids: Vec<u32> = roots.into_iter().flat_map(mem::webview_tree_of).collect();
+                                let pids: Vec<u32> = fresh.into_iter().flat_map(mem::webview_tree_of).collect();
                                 mem::trim_pids(&pids);
                             });
                         }
@@ -7414,10 +7416,14 @@ fn main() -> wry::Result<()> {
                                         view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
                                     );
                                 }
-                                std::thread::spawn(|| {
-                                    std::thread::sleep(Duration::from_millis(500));
-                                    let _ = mem::trim_process_tree_memory();
-                                });
+                                // 残っているゲームがあるときは返さない（遊んでいるゲームのメモリまで追い出され、直後の操作が重くなる）。
+                                // 閉じたゲームの分は、そのプロセスが終わった時点で戻っている
+                                if sessions.is_empty() {
+                                    std::thread::spawn(|| {
+                                        std::thread::sleep(Duration::from_millis(500));
+                                        let _ = mem::trim_process_tree_memory();
+                                    });
+                                }
                                 apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                 push_launcher(
                                     &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
@@ -7495,10 +7501,7 @@ fn main() -> wry::Result<()> {
                                             ));
                                         }
                                     }
-                                    std::thread::spawn(|| {
-                                        std::thread::sleep(Duration::from_millis(500));
-                                        let _ = mem::trim_process_tree_memory();
-                                    });
+                                    // ここで全プロセスのメモリを Windows へ返すと、開いたばかりのゲームまで読み戻しで重くなるので、何もしない
                                     apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                     push_launcher(
                                         &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
