@@ -18,6 +18,47 @@ pub(crate) fn spawn_volume_apply(vol_pct: u8, delay_ms: u64, internal: bool) {
     });
 }
 
+/// 使う人が自分で消した音（F4・--mute・ボスキー）。録画中のゲームでも止め、録画にも入れない
+pub(crate) fn user_muted(settings: &config::Settings, boss_hidden: bool) -> bool {
+    boss_hidden || settings.muted || features::idle::start_muted()
+}
+
+/// メインの録画機がどの音を録っているか
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum RecAudio {
+    Off,
+    Game(usize),
+    /// 窓まるごと（全体管理ビューの録画）
+    WholeWindow,
+    /// PC 版ゲーム（このアプリの消音とは関係がない）
+    PcGame,
+}
+
+impl RecAudio {
+    /// `full_inset` は窓まるごとの録画のときだけ 0 以上（REC_FULL_INSET）
+    pub(crate) fn of(is_recording: bool, replay_active: bool, target: Option<usize>, full_inset: i32) -> Self {
+        match target {
+            Some(sid) if is_recording || replay_active => RecAudio::Game(sid),
+            None if is_recording && full_inset >= 0 => RecAudio::WholeWindow,
+            None if is_recording => RecAudio::PcGame,
+            _ => RecAudio::Off,
+        }
+    }
+
+    pub(crate) fn covers(self, sid: usize) -> bool {
+        self == RecAudio::Game(sid)
+    }
+
+    /// 録画ファイルの音を無音にするか。自動の消音（裏に回ったときなど）では無音にしない
+    pub(crate) fn file_muted(self, user_mute: bool, tile_muted: impl Fn(usize) -> bool) -> bool {
+        match self {
+            RecAudio::PcGame => false,
+            RecAudio::Game(sid) => user_mute || tile_muted(sid),
+            _ => user_mute,
+        }
+    }
+}
+
 /// ページへ送る FPS 上限：放置省電力中は落とす（録画中・音が鳴っているゲームはそのまま）
 pub(crate) fn page_fps(settings: &config::Settings, s: Option<&Session>, base: u32, rec_target: Option<usize>, rec_on: bool) -> u32 {
     let Some(s) = s else { return base };
@@ -114,4 +155,32 @@ pub(crate) fn mixer_json(sessions: &[Session], settings: &config::Settings) -> V
             "gain": features::normalizer::shared_gain(s.sid, norm),
         })).collect::<Vec<_>>(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recording_follows_only_the_players_own_mute() {
+        let game = RecAudio::of(true, false, Some(3), -1);
+        assert_eq!(game, RecAudio::Game(3));
+        assert!(game.covers(3) && !game.covers(4));
+        assert!(!game.file_muted(false, |_| false));
+        assert!(game.file_muted(true, |_| false), "F4 の消音は録画も無音");
+        assert!(game.file_muted(false, |s| s == 3), "録っているゲームのタイルの消音");
+        assert!(!game.file_muted(false, |s| s == 4), "ほかのゲームの消音は関係ない");
+        // リプレイ待機だけでも同じ扱い
+        assert_eq!(RecAudio::of(false, true, Some(3), -1), RecAudio::Game(3));
+        assert_eq!(RecAudio::of(false, false, Some(3), -1), RecAudio::Off);
+    }
+
+    #[test]
+    fn pc_game_recording_is_never_silenced() {
+        assert_eq!(RecAudio::of(true, false, None, 0), RecAudio::WholeWindow);
+        let pc = RecAudio::of(true, false, None, -1);
+        assert_eq!(pc, RecAudio::PcGame);
+        assert!(!pc.file_muted(true, |_| true));
+        assert!(RecAudio::WholeWindow.file_muted(true, |_| false));
+    }
 }

@@ -205,6 +205,11 @@ pub(crate) fn request_close(main_hwnd: isize) {
 
 /// ボスキーで隠していた状態を、ボスキー以外（トレイ・タイマー・exe をもう一度起動）から解くときの後始末。
 /// 分離ウィンドウを戻し、止めていたリプレイ待機を再開する（しないと窓が消えたまま・待機が止まったままになる）
+/// トレイのアイコンを消してよいか。「トレイに隠す」ときと、クリック透過中（トレイから解除できる）は残す
+pub(crate) fn tray_can_hide(settings: &config::Settings, click_through: bool) -> bool {
+    !settings.minimize_to_tray && !click_through
+}
+
 pub(crate) fn end_boss_hide(was_hidden: bool, recorder: &recorder::RecordingController, vm: ViewMode) {
     if !was_hidden {
         return;
@@ -627,44 +632,44 @@ pub(crate) fn sync_detached_views(
             "unregistered_game": s.unregistered_game,
             "disabled_fkeys": settings.disabled_fkeys,
             "color": color_json,
-            "bar_state": {
-                "show_keybar": settings.show_keybar,
-                "help": help_open,
-                "full_dmm": s.on_game_host && !s.game_only,
-                "pin": settings.always_on_top,
-                "muted": settings.muted || features::idle::start_muted(),
-                "quality": settings.effective_quality_modified(entry),
-                "launcher": false,
-                "multi_view": false,
-                "mv_fullscreen": false,
-                "clip_rec": clip_rec_on,
-                "rec_active": rec.is_recording && rec_here,
-                "rec_elapsed": rec.elapsed_secs,
-                "rec_limit": rec.limit_secs,
-                "rec_codec": rec.codec_badge,
-                "rec_fps": rec.fps,
-                "replay_active": rec.replay_active && rec_here,
-                "replay_paused": rec.replay_paused,
-                "replay_secs": rec.replay_buffered_secs,
-                "replay_mb": rec.replay_memory_mb,
-                "replay_target_secs": settings.recording.replay_buffer.effective_secs(),
-                "running_count": tabs.len(),
-                "sessions": tabs,
-                "active_sid": s.sid,
-                "menu": menu_open,
-                "fullscreen": w.fullscreen,
-                "pip": w.pip.is_some(),
-                "gpu_follow": settings.gpu_follow_detached,
-                "pip_opacity": w.pip.map(|p| p.opacity).unwrap_or(100),
-                "pip_through": w.pip.map(|p| p.click_through).unwrap_or(false),
-                "detached": true,
-                "detached_compact": tabs_compact(settings, w.tabs.len()),
-            },
+            "bar_state": { "mv_fullscreen": false },
         })
         .to_string();
-        if let Ok(pv) = serde_json::from_str::<Value>(&payload) {
-            native_host::detached_bar(w.hwnd, s.sid, &pv["bar_state"], settings.disabled_fkeys, native_host::bar_px(bh, dpi));
-        }
+        // キーバーの中身はページへ送らない（main.rs の sync_display と同じ）
+        let bar_state = json!({
+            "show_keybar": settings.show_keybar,
+            "help": help_open,
+            "full_dmm": s.on_game_host && !s.game_only,
+            "pin": settings.always_on_top,
+            "muted": settings.muted || features::idle::start_muted(),
+            "quality": settings.effective_quality_modified(entry),
+            "launcher": false,
+            "multi_view": false,
+            "mv_fullscreen": false,
+            "clip_rec": clip_rec_on,
+            "rec_active": rec.is_recording && rec_here,
+            "rec_elapsed": rec.elapsed_secs,
+            "rec_limit": rec.limit_secs,
+            "rec_codec": rec.codec_badge,
+            "rec_fps": rec.fps,
+            "replay_active": rec.replay_active && rec_here,
+            "replay_paused": rec.replay_paused,
+            "replay_secs": rec.replay_buffered_secs,
+            "replay_mb": rec.replay_memory_mb,
+            "replay_target_secs": settings.recording.replay_buffer.effective_secs(),
+            "running_count": tabs.len(),
+            "sessions": tabs,
+            "active_sid": s.sid,
+            "menu": menu_open,
+            "fullscreen": w.fullscreen,
+            "pip": w.pip.is_some(),
+            "gpu_follow": settings.gpu_follow_detached,
+            "pip_opacity": w.pip.map(|p| p.opacity).unwrap_or(100),
+            "pip_through": w.pip.map(|p| p.click_through).unwrap_or(false),
+            "detached": true,
+            "detached_compact": tabs_compact(settings, w.tabs.len()),
+        });
+        native_host::detached_bar(w.hwnd, s.sid, &bar_state, settings.disabled_fkeys, native_host::bar_px(bh, dpi));
         let mut last = s.last_applied_perf.borrow_mut();
         if *last != payload {
             crate::session::push_perf(&s.webview, &payload);
@@ -775,21 +780,11 @@ pub(crate) fn layout_views(
     native_host::layout_main();
 }
 
-pub(crate) fn close_modals(
-    _launcher_wv: &Option<native_host::LauncherUi>,
-    sessions: &[Session],
-    vm: ViewMode,
-    menu_open: &mut bool,
-    help_open: &mut bool,
-) {
+/// F9・F1 を閉じる。どちらも別の窓なので、どの画面から切り替えるときも実際に閉じる
+pub(crate) fn close_modals(menu_open: &mut bool, help_open: &mut bool) {
     if *menu_open || *help_open {
-        let prev_wv = match vm {
-            ViewMode::Single(id) => sessions.iter().find(|s| s.sid == id).map(|s| &s.webview),
-            ViewMode::Launcher | ViewMode::MultiView => None,
-        };
-        if let Some(_wv) = prev_wv {
-            { native_host::help(false); native_host::menu(&json!({ "open": false })); };
-        }
+        native_host::help(false);
+        native_host::menu(&json!({ "open": false }));
         *menu_open = false;
         *help_open = false;
     }
@@ -862,7 +857,7 @@ pub(crate) fn switch_view(
     is_fullscreen: bool,
     next_mode: ViewMode,
 ) {
-    close_modals(launcher_wv, sessions, *view_mode, menu_open, help_open);
+    close_modals(menu_open, help_open);
     // 分離ウィンドウのゲームは本体には無い。本体を 1 本表示にすると真っ黒になるので、その窓を前へ出す
     if let ViewMode::Single(id) = next_mode {
         if show_detached(sessions, settings, id) {

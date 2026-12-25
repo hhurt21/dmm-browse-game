@@ -159,7 +159,8 @@ pub fn load_last_session(dir: &Path) -> Option<Workspace> {
 }
 
 pub fn last_session_count(dir: &Path) -> usize {
-    load_last_session(dir).map(|w| w.all_games().len()).unwrap_or(0)
+    static LAST: std::sync::Mutex<Option<(crate::config::FileStamp, usize)>> = std::sync::Mutex::new(None);
+    crate::config::cached_by_file(&LAST, &dir.join(LAST_SESSION_FILE), || load_last_session(dir).map(|w| w.all_games().len()).unwrap_or(0))
 }
 
 #[cfg(test)]

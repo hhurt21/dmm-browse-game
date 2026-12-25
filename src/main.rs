@@ -297,6 +297,7 @@ fn main() -> wry::Result<()> {
     // ゲーム画面の表示範囲（ページの点）。コントローラー・キー割り当てのクリック位置に使う
     let mut pad_rects: HashMap<usize, (f64, f64, f64, f64)> = HashMap::new();
     features::storage_rot::maybe_cleanup_async(&dir, &settings.recording.resolve_output_dirs(&dir).0, &settings.storage_rot);
+    features::storage_rot::count_later(&dir, &settings.recording.resolve_output_dirs(&dir).0);
     if !opt.child {
         crash_dumps::prune_async(webview_dir.clone(), dir.join("udf_isolated"));
     }
@@ -713,7 +714,7 @@ fn main() -> wry::Result<()> {
     let mut recorder = recorder::RecordingController::spawn(
         dir.clone(),
         upscaler.frame_tap(),
-        settings.muted,
+        settings.muted || features::idle::start_muted(),
         move |ev| {
             let _ = rec_proxy.send_event(UserEvent::Recorder(ev));
         },
@@ -818,6 +819,8 @@ fn main() -> wry::Result<()> {
     let mut hud_stats: HashMap<usize, features::hud::TileStat> = HashMap::new();
     let mut workspaces = features::workspace::load(&dir);
     let mut feature_tick: u64 = 0;
+    // 音量計をページへ「ON」と送ってあるか（OFF のままなら何も送らない）
+    let mut meter_was_on = false;
     // v1.6.0（②）GPU の重さの見張り（⑤）時間差で読み直すゲームの列
     let mut adaptive = features::adaptive::Adaptive::default();
     let mut stagger_queue: Vec<usize> = Vec::new();
@@ -863,21 +866,27 @@ fn main() -> wry::Result<()> {
     let target_sid_for_focus = focus_target;
 
     let rec_ui_mute = recorder.ui_state_arc();
+    let rec_muted_flag = recorder.muted_arc();
     let apply_effective_mute = move |sessions: &[Session],
                                 settings: &config::Settings,
                                 is_focused: bool,
                                 boss_hidden: bool,
                                 vm: ViewMode,
                                 fsid: Option<usize>| {
-        let global_bg = boss_hidden || features::idle::yield_muted() || features::idle::start_muted() || settings.muted || (settings.auto_mute_bg && !is_focused);
+        let user_mute = user_muted(settings, boss_hidden);
+        let auto_mute = features::idle::yield_muted() || (settings.auto_mute_bg && !is_focused);
         let active_audio_sid = window_detach::foreground_active_sid().or(match vm {
             ViewMode::Single(id) => Some(id),
             ViewMode::MultiView => fsid.filter(|id| sessions.iter().any(|s| s.sid == *id)).or_else(|| sessions.first().map(|s| s.sid)),
             ViewMode::Launcher => None,
         });
-        let rec_target = rec_ui_mute.lock().ok().and_then(|g| (g.is_recording || g.replay_active).then_some(g.target_sid).flatten())
-            // ボスキーで隠しているときは、録画中でも必ず音を止める
-            .filter(|_| !boss_hidden);
+        let rec = rec_ui_mute
+            .lock()
+            .map(|g| RecAudio::of(g.is_recording, g.replay_active, g.target_sid, REC_FULL_INSET.load(Ordering::Relaxed)))
+            .unwrap_or(RecAudio::Off);
+        let tile_muted = |sid: usize| sessions.iter().any(|s| s.sid == sid && s.muted);
+        rec_muted_flag.store(rec.file_muted(user_mute, tile_muted), Ordering::Release);
+        recorder::sync_solo_muted(|sid| user_mute || tile_muted(sid));
         let new_active = active_audio_sid.map(|x| x + 1).unwrap_or(0);
         let duck_changed = ACTIVE_AUDIO.swap(new_active, Ordering::Relaxed) != new_active;
         if duck_changed && settings.duck_inactive_pct > 0 {
@@ -887,36 +896,12 @@ fn main() -> wry::Result<()> {
         for s in sessions {
             if let Some(c) = s.core.as_ref() {
                 let inactive_mute = settings.mute_inactive_games && settings.duck_inactive_pct == 0 && active_audio_sid != Some(s.sid);
-                // v1.0 8章④：ゲーム別音量 0 もエンジン側で消音。録画中のゲームは消音しない（無音録画を防ぐ）
-                set_webview_muted(
-                    c,
-                    runtime_opt::engine_mute(&settings.runtime_opt, global_bg || s.muted || inactive_mute, s.volume, rec_target == Some(s.sid)),
-                );
+                // v1.0 8章④：ゲーム別音量 0 もエンジン側で消音。自動の消音は録画中のゲームには効かせない（無音録画を防ぐ）
+                let recorded = recorder::is_solo_recording(s.sid) || rec.covers(s.sid);
+                let auto = (auto_mute && !(recorded || rec == RecAudio::WholeWindow)) || (inactive_mute && !recorded);
+                set_webview_muted(c, runtime_opt::engine_mute(&settings.runtime_opt, user_mute || s.muted, auto, s.volume, recorded));
             }
         }
-    };
-
-    let sync_recorder_mute = |rec: &recorder::RecordingController,
-                              sessions: &[Session],
-                              settings: &config::Settings,
-                              is_focused: bool,
-                              boss_hidden: bool,
-                              vm: ViewMode,
-                              fsid: Option<usize>| {
-        let global_bg = boss_hidden || settings.muted || (settings.auto_mute_bg && !is_focused);
-        let rec_sid = rec.ui_state().target_sid;
-        let sess_muted = rec_sid
-            .and_then(|id| sessions.iter().find(|s| s.sid == id))
-            .map(|s| {
-                let active_audio_sid = match vm {
-                    ViewMode::Single(id) => Some(id),
-                    ViewMode::MultiView => fsid.filter(|id| sessions.iter().any(|x| x.sid == *id)).or_else(|| sessions.first().map(|x| x.sid)),
-                    ViewMode::Launcher => None,
-                };
-                s.muted || (settings.mute_inactive_games && settings.duck_inactive_pct == 0 && active_audio_sid != Some(s.sid))
-            })
-            .unwrap_or(false);
-        rec.set_muted(global_bg || sess_muted);
     };
 
     let last_title = std::cell::RefCell::new(String::new());
@@ -1056,8 +1041,10 @@ fn main() -> wry::Result<()> {
             .as_ref()
             .map(|(tag, url)| json!({ "tag": tag, "url": url }))
             .unwrap_or(Value::Null);
+        // アイコンの有無は 1 回の一覧でまとめて見る（ゲームごとに何度もファイルを確かめない）
+        let icons = config::IconIndex::scan(&dir_for_launcher);
         let payload = json!({
-            "games": games.iter().map(|g| g.to_launcher_json(&dir_for_launcher, &settings.res_target)).collect::<Vec<_>>(),
+            "games": games.iter().map(|g| g.to_launcher_json(&icons, &settings.res_target)).collect::<Vec<_>>(),
             "groups": groups.iter().map(config::GameGroup::to_json).collect::<Vec<_>>(),
             "catalog": config::catalog_json(&dir_for_launcher),
             "running": running,
@@ -1513,41 +1500,43 @@ fn main() -> wry::Result<()> {
             "unregistered_game": unreg,
             "disabled_fkeys": settings.disabled_fkeys,
             "color": color_json,
-            "bar_state": {
-                "show_keybar": settings.show_keybar,
-                "help": help_open,
-                "full_dmm": on_game_host && !game_only,
-                "pin": settings.always_on_top,
-                "muted": settings.muted || features::idle::start_muted(),
-                "quality": settings.effective_quality_modified(active_entry),
-                "launcher": on_launcher,
-                "multi_view": vm == ViewMode::MultiView,
-                "mv_fullscreen": mv_fs,
-                "clip_rec": clip_rec_on,
-                "rec_active": rec_ui_now.is_recording,
-                "rec_elapsed": rec_ui_now.elapsed_secs,
-                "rec_limit": rec_ui_now.limit_secs,
-                "rec_codec": rec_ui_now.codec_badge,
-                "rec_fps": rec_ui_now.fps,
-                "rec_full": rec_ui_now.is_recording && rec_ui_now.target_sid.is_none(),
-                "upscale_status": upscale::status_text(),
-                "perf_graph": settings.perf_graph,
-                "perf_diag": ({
-                    let d = features::perf_diag::snapshot();
-                    json!({ "net": d.net_lvl, "gpu": d.gpu_lvl, "mem": d.mem_lvl, "tip": features::perf_diag::tooltip(&d) })
-                }),
-                "solo_rec": recorder::solo_count(),
-                "replay_active": rec_ui_now.replay_active,
-                "replay_paused": rec_ui_now.replay_paused,
-                "replay_secs": rec_ui_now.replay_buffered_secs,
-                "replay_mb": rec_ui_now.replay_memory_mb,
-                "replay_target_secs": settings.recording.replay_buffer.effective_secs(),
-                "running_count": sessions.len(),
-                "sessions": bar_sessions,
-                "active_sid": active_bar_sid,
-                "menu": menu_open,
-                "fullscreen": is_fullscreen,
-            },
+            "bar_state": { "mv_fullscreen": mv_fs },
+        });
+        // キーバーの中身（録画の秒数など毎秒変わるもの）はページへ送らない。送ると、そのたびにゲームの配置を全部やり直させてしまう
+        let bar_state = json!({
+            "show_keybar": settings.show_keybar,
+            "help": help_open,
+            "full_dmm": on_game_host && !game_only,
+            "pin": settings.always_on_top,
+            "muted": settings.muted || features::idle::start_muted(),
+            "quality": settings.effective_quality_modified(active_entry),
+            "launcher": on_launcher,
+            "multi_view": vm == ViewMode::MultiView,
+            "mv_fullscreen": mv_fs,
+            "clip_rec": clip_rec_on,
+            "rec_active": rec_ui_now.is_recording,
+            "rec_elapsed": rec_ui_now.elapsed_secs,
+            "rec_limit": rec_ui_now.limit_secs,
+            "rec_codec": rec_ui_now.codec_badge,
+            "rec_fps": rec_ui_now.fps,
+            "rec_full": rec_ui_now.is_recording && rec_ui_now.target_sid.is_none(),
+            "upscale_status": upscale::status_text(),
+            "perf_graph": settings.perf_graph,
+            "perf_diag": ({
+                let d = features::perf_diag::snapshot();
+                json!({ "net": d.net_lvl, "gpu": d.gpu_lvl, "mem": d.mem_lvl, "tip": features::perf_diag::tooltip(&d) })
+            }),
+            "solo_rec": recorder::solo_count(),
+            "replay_active": rec_ui_now.replay_active,
+            "replay_paused": rec_ui_now.replay_paused,
+            "replay_secs": rec_ui_now.replay_buffered_secs,
+            "replay_mb": rec_ui_now.replay_memory_mb,
+            "replay_target_secs": settings.recording.replay_buffer.effective_secs(),
+            "running_count": sessions.len(),
+            "sessions": bar_sessions,
+            "active_sid": active_bar_sid,
+            "menu": menu_open,
+            "fullscreen": is_fullscreen,
         });
         if let Some(wv) = active_wv {
             let payload_str = payload.to_string();
@@ -1558,7 +1547,7 @@ fn main() -> wry::Result<()> {
             }
         }
         // v1.0：キーバーはネイティブ（ページには描かない）
-        native_host::main_bar(&payload["bar_state"], settings.disabled_fkeys, native_host::bar_px(if mv_fs { 0.0 } else { bh }, window.scale_factor()));
+        native_host::main_bar(&bar_state, settings.disabled_fkeys, native_host::bar_px(if mv_fs { 0.0 } else { bh }, window.scale_factor()));
         native_host::mixer_update(mixer_json(sessions, settings));
         sync_iso_volumes(sessions, settings);
         sync_page_volumes(sessions, settings);
@@ -1928,7 +1917,7 @@ fn main() -> wry::Result<()> {
             "hotkeys": settings.hotkeys.to_value(),
             "pad_use": settings.padmap.pad,
             "storage_rot": settings.storage_rot.to_value(),
-            "media_total_mb": features::storage_rot::total_media_mb(&dir_for_menu, &settings.recording.resolve_output_dirs(&dir_for_menu).0),
+            "media_total_mb": features::storage_rot::media_mb_now(&dir_for_menu, &settings.recording.resolve_output_dirs(&dir_for_menu).0),
             "notify": settings.notify.to_value(),
             "defender_cmd": "Add-MpPreference -ExclusionPath '%LOCALAPPDATA%\\BrowserGameLauncher\\WebView2'",
         });
@@ -2321,7 +2310,7 @@ fn main() -> wry::Result<()> {
                         let before = solo_recs.len();
                         solo_recs.retain(|_, (at, r)| r.ui_state().is_recording || at.elapsed() < Duration::from_secs(5));
                         if solo_recs.len() != before {
-                            recorder::set_solo_sids(solo_recs.keys().copied().collect());
+                            recorder::set_solo_recs(solo_recs.iter().map(|(sid, (_, r))| (*sid, r.muted_arc())).collect());
                         }
                     }
                     match rev {
@@ -2340,6 +2329,8 @@ fn main() -> wry::Result<()> {
                                 ));
                             }
                         }
+                        // 録画・リプレイ待機が始まった／終わったら、消音のかけ方を合わせ直す
+                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_display(
                             &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                             &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
@@ -2451,6 +2442,7 @@ fn main() -> wry::Result<()> {
                             true
                         };
                         // v1.0 8章⑤：ANGLE を変えたゲームが起動直後に落ちたら標準へ戻す
+                        let mut angle_reset: Option<String> = None;
                         if let WebViewId::Session(sid) = from {
                             if is_gpu || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED.0 {
                                 if let Some(sess) = sessions.iter().find(|s| s.sid == sid) {
@@ -2462,10 +2454,7 @@ fn main() -> wry::Result<()> {
                                                 config::save_games(&dir, &games);
                                             }
                                             let _ = watch_tx.send(WatchCmd::Write("angle_fallback", json!({ "game": eid, "from": old })));
-                                            notice = Some((
-                                                format!("ANGLE「{old}」で起動できなかったため標準（d3d11）に戻しました。いったん停止してから起動し直してください"),
-                                                Instant::now() + Duration::from_secs(10),
-                                            ));
+                                            angle_reset = Some(old);
                                         }
                                     }
                                 }
@@ -2509,7 +2498,9 @@ fn main() -> wry::Result<()> {
                         };
                         crash_count = crash_count.saturating_add(1);
                         last_crash_summary = format!("{target_name}: {kind_label} (code={code})");
-                        let msg = if gpu_soft {
+                        let msg = if let Some(old) = &angle_reset {
+                            format!("ANGLE「{old}」で起動できなかったため標準（d3d11）に戻しました。いったん停止してから起動し直してください")
+                        } else if gpu_soft {
                             format!("⚠️「{target_name}」で{kind_label}が発生したため、読み直さずに描画をつなぎ直しました（累計 {crash_count} 回）")
                         } else if do_reload {
                             format!("⚠️「{target_name}」で{kind_label}が発生したため自動復旧しました（累計 {crash_count} 回）")
@@ -2936,7 +2927,7 @@ fn main() -> wry::Result<()> {
                                         (entry, url, s.label(), s.detached_win)
                                     };
                                     let _ = watch_tx.send(WatchCmd::RemoveSession(sid));
-                                    let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                    let eff_muted = user_muted(&settings, boss_hidden) || (settings.auto_mute_bg && !is_focused);
                                     match spawn_session_webview(
                                         &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                         entry, &proxy, &watch_tx, disabled_fkeys.clone(),
@@ -3273,11 +3264,15 @@ fn main() -> wry::Result<()> {
                         alert_image.retain(|(sid, _), _| live.contains(sid));
                         hud_stats.retain(|sid, _| live.contains(sid));
                         // #8 音量計の ON/OFF を各ページへ（10 秒ごと）
+                        // 使っていない間は何も送らない（切った直後の 1 回だけ、止める合図を送る）
                         if feature_tick % 5 == 1 {
                             let on = settings.v08.audio_normalizer_enabled;
-                            for s in &sessions {
-                                let _ = s.webview.evaluate_script(&format!("window.__apAudioMeter && window.__apAudioMeter({on})"));
+                            if on || meter_was_on {
+                                for s in &sessions {
+                                    let _ = s.webview.evaluate_script(&format!("window.__apAudioMeter && window.__apAudioMeter({on})"));
+                                }
                             }
+                            meter_was_on = on;
                             features::normalizer::shared_forget(&live);
                         }
                     }
@@ -3506,10 +3501,11 @@ fn main() -> wry::Result<()> {
                             app_layout::end_boss_hide(boss_hidden, &recorder, view_mode);
                             boss_hidden = false;
                             hidden_in_tray = false;
-                            if !settings.minimize_to_tray {
+                            if tray_can_hide(&settings, click_through) {
                                 tray.hide();
                             }
                             window.set_visible(true);
+                            native_host::restore_popups();
                             window.set_minimized(false);
                             window.set_focus();
                             // 分離ウィンドウのゲームなら、本体の表示は変えずにその窓を前へ出す
@@ -3807,14 +3803,14 @@ fn main() -> wry::Result<()> {
                         app_layout::end_boss_hide(boss_hidden, &recorder, view_mode);
                         boss_hidden = false;
                         hidden_in_tray = false;
-                        if !settings.minimize_to_tray {
+                        if tray_can_hide(&settings, click_through) {
                             tray.hide();
                         }
                         window.set_visible(true);
+                        native_host::restore_popups();
                         window.set_minimized(false);
                         window.set_focus();
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_display(
                             &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                             &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
@@ -3825,8 +3821,11 @@ fn main() -> wry::Result<()> {
                         app_layout::end_boss_hide(boss_hidden, &recorder, view_mode);
                         boss_hidden = false;
                         hidden_in_tray = false;
-                        tray.hide();
+                        if tray_can_hide(&settings, click_through) {
+                            tray.hide();
+                        }
                         window.set_visible(true);
+                        native_host::restore_popups();
                         window.set_minimized(false);
                         window.set_focus();
                         if is_child_window {
@@ -3840,7 +3839,6 @@ fn main() -> wry::Result<()> {
                                 &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
                             );
                             apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                            sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                             push_launcher(
                                 &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
                                 focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
@@ -3862,7 +3860,6 @@ fn main() -> wry::Result<()> {
                             settings.save(&dir);
                         }
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_display(
                             &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                             &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
@@ -4116,8 +4113,8 @@ fn main() -> wry::Result<()> {
                         boss_hidden = !boss_hidden;
                         window_detach::set_all_visible(!boss_hidden);
                         if boss_hidden {
-                            menu_open = false;
-                            help_open = false;
+                            app_layout::close_modals(&mut menu_open, &mut help_open);
+                            native_host::hide_popups(true);
                             hidden_in_tray = true;
                             tray.show();
                             window.set_visible(false);
@@ -4133,10 +4130,11 @@ fn main() -> wry::Result<()> {
                             }
                         } else {
                             hidden_in_tray = false;
-                            if !settings.minimize_to_tray {
+                            if tray_can_hide(&settings, click_through) {
                                 tray.hide();
                             }
                             window.set_visible(true);
+                            native_host::restore_popups();
                             window.set_minimized(false);
                             window.set_focus();
                             if view_mode != ViewMode::Launcher {
@@ -4144,7 +4142,6 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_display(
                             &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                             &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
@@ -4166,7 +4163,7 @@ fn main() -> wry::Result<()> {
                         winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, click_through);
                         if click_through {
                             tray.show();
-                        } else if !settings.minimize_to_tray && !hidden_in_tray {
+                        } else if tray_can_hide(&settings, click_through) && !hidden_in_tray {
                             tray.hide();
                         }
                         notice = Some((
@@ -4316,7 +4313,6 @@ fn main() -> wry::Result<()> {
                                 sess, &window, &sessions, &settings, view_mode, spotlight_sid,
                                 is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
                             );
-                            sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                             features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
                             recorder.start_recording(tgt, {
                                 let rs = recorder.ui_state();
@@ -4360,7 +4356,6 @@ fn main() -> wry::Result<()> {
                                 sess, &window, &sessions, &settings, view_mode, spotlight_sid,
                                 is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
                             );
-                            sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                             settings.recording.replay_buffer.enabled = true;
                             settings.save(&dir);
                             features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
@@ -4430,6 +4425,7 @@ fn main() -> wry::Result<()> {
                         // 分離ウィンドウで Ctrl+M：メインウィンドウの全体管理ビューへフォーカスを移す
                         window_detach::clear_foreground();
                         window.set_visible(true);
+                        native_host::restore_popups();
                         window.set_minimized(false);
                         window.set_focus();
                         if view_mode != ViewMode::MultiView && !is_child_window {
@@ -4614,6 +4610,7 @@ fn main() -> wry::Result<()> {
                             // F7：メインウィンドウのランチャーへ
                             window_detach::clear_foreground();
                             window.set_visible(true);
+                            native_host::restore_popups();
                             window.set_minimized(false);
                             window.set_focus();
                             if !is_child_window && view_mode != ViewMode::Launcher {
@@ -4693,7 +4690,6 @@ fn main() -> wry::Result<()> {
                             settings.save(&dir);
                         }
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_display(
                             &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                             &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
@@ -5452,7 +5448,7 @@ fn main() -> wry::Result<()> {
                                     } else {
                                         let sid = next_sid;
                                         next_sid += 1;
-                                        let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused);
+                                        let eff_muted = user_muted(&settings, boss_hidden) || (settings.auto_mute_bg && !is_focused);
                                         match spawn_session_webview(
                                             &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, url, None,
                                             &proxy, &watch_tx, disabled_fkeys.clone(), fkey_edge,
@@ -5528,7 +5524,7 @@ fn main() -> wry::Result<()> {
                                         let sid = next_sid;
                                         next_sid += 1;
                                         let url = entry.url();
-                                        let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                        let eff_muted = user_muted(&settings, boss_hidden) || (settings.auto_mute_bg && !is_focused);
                                         match spawn_session_webview(
                                             &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                             Some(entry), &proxy, &watch_tx, disabled_fkeys.clone(),
@@ -5616,7 +5612,7 @@ fn main() -> wry::Result<()> {
                                 let sid = next_sid;
                                 next_sid += 1;
                                 let url = entry.url();
-                                let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                let eff_muted = user_muted(&settings, boss_hidden) || (settings.auto_mute_bg && !is_focused);
                                 if let Ok(sess) = spawn_session_webview(
                                     &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                     Some(entry.clone()), &proxy, &watch_tx,
@@ -5708,7 +5704,7 @@ fn main() -> wry::Result<()> {
                                         let sid = next_sid;
                                         next_sid += 1;
                                         let url = cloned.url();
-                                        let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                        let eff_muted = user_muted(&settings, boss_hidden) || (settings.auto_mute_bg && !is_focused);
                                         if let Ok(sess) = spawn_session_webview(
                                             &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                             Some(cloned), &proxy, &watch_tx,
@@ -5833,7 +5829,7 @@ fn main() -> wry::Result<()> {
                                         let px = proxy.clone();
                                         // #75 超解像の取り込み口は本録画のもの。共用すると個別録画の開始・終了で本録画の取り込みが切れる
                                         let own_tap = Arc::new(recorder::UpscalerFrameTap::new());
-                                        let r = recorder::RecordingController::spawn(dir.clone(), own_tap, settings.muted, move |ev| {
+                                        let r = recorder::RecordingController::spawn(dir.clone(), own_tap, user_muted(&settings, boss_hidden) || sess.muted, move |ev| {
                                             let _ = px.send_event(UserEvent::Recorder(ev));
                                         });
                                         r.start_recording(
@@ -5841,7 +5837,8 @@ fn main() -> wry::Result<()> {
                                             memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, false, None),
                                         );
                                         solo_recs.insert(req_sid, (Instant::now(), r));
-                                        recorder::set_solo_sids(solo_recs.keys().copied().collect());
+                                        recorder::set_solo_recs(solo_recs.iter().map(|(sid, (_, r))| (*sid, r.muted_arc())).collect());
+                                        apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                         notice = Some((
                                             format!("● 個別録画を開始しました（{}・同時 {} 本）", sess.label(), solo_recs.len() + 1),
                                             Instant::now() + Duration::from_secs(4),
@@ -5852,7 +5849,6 @@ fn main() -> wry::Result<()> {
                                         sess, &window, &sessions, &settings, view_mode, spotlight_sid,
                                         is_fullscreen, menu_open, help_open, hidden_in_tray, gpu_runtime_paused,
                                     );
-                                    sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                     features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
                             recorder.start_recording(tgt, {
                                 let rs = recorder.ui_state();
@@ -5898,7 +5894,6 @@ fn main() -> wry::Result<()> {
                                     bottom_inset_px: (bh * window.scale_factor()).round().max(0.0) as u32,
                                     use_upscaler_tap: false,
                                 };
-                                sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                 // 録り始める前に、今見えている全部のゲームの目隠しを窓の中の位置へ写しておく
                                 REC_FULL_INSET.store(tgt.bottom_inset_px as i32, Ordering::Relaxed);
                                 sync_display(
@@ -7149,7 +7144,7 @@ fn main() -> wry::Result<()> {
                                 let url = sessions[idx].webview.url().ok().filter(|u| u.starts_with("http")).unwrap_or_else(|| e.url());
                                 let _ = watch_tx.send(WatchCmd::RemoveSession(sid));
                                 session_stalls.remove(&sid);
-                                let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                let eff_muted = user_muted(&settings, boss_hidden) || (settings.auto_mute_bg && !is_focused);
                                 match spawn_session_webview(
                                     &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, sid, &url,
                                     Some(e), &proxy, &watch_tx, disabled_fkeys.clone(),
@@ -7447,7 +7442,7 @@ fn main() -> wry::Result<()> {
                                     let fresh_entry = entry.map(|e| {
                                         games.iter().find(|g| g.id == e.id && g.host == e.host).cloned().unwrap_or(e)
                                     });
-                                    let eff_muted = settings.muted || (settings.auto_mute_bg && !is_focused) || boss_hidden;
+                                    let eff_muted = user_muted(&settings, boss_hidden) || (settings.auto_mute_bg && !is_focused);
                                     match spawn_session_webview(
                                         &window, &mut web_context, &mut shared_env, &args, &settings, &auth_path, new_sid, &url,
                                         fresh_entry, &proxy, &watch_tx, disabled_fkeys.clone(),
@@ -8076,7 +8071,8 @@ fn main() -> wry::Result<()> {
                                             size_changed = true;
                                         }
                                     }
-                                    if (active_sid_of(view_mode) == Some(sid) || view_mode == ViewMode::MultiView) && size_changed {
+                                    let detached = sessions.iter().any(|s| s.sid == sid && s.detached_win.is_some());
+                                    if (active_sid_of(view_mode) == Some(sid) || view_mode == ViewMode::MultiView || detached) && size_changed {
                                         if active_sid_of(view_mode) == Some(sid) && major_size_changed && settings.auto_optimal_res {
                                             let _ = apply_optimal_window_size(&window, nw, nh, &settings, is_fullscreen);
                                         }
@@ -8516,6 +8512,11 @@ fn main() -> wry::Result<()> {
                             if let Some(b) = v["click_through"].as_bool() {
                                 click_through = b;
                                 winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, click_through);
+                                if click_through {
+                                    tray.show();
+                                } else if tray_can_hide(&settings, click_through) && !hidden_in_tray {
+                                    tray.hide();
+                                }
                                 notice = Some((
                                     if click_through {
                                         "クリック透過を ON にしました（Ctrl+Shift+T またはトレイ右クリックで解除）".into()
@@ -8554,7 +8555,6 @@ fn main() -> wry::Result<()> {
                                     features::idle::set_start_muted(false);
                                 }
                                 apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                                sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                             }
                             if let Some(b) = v["master_volume_internal"].as_bool() {
                                 settings.master_volume_internal = b;
@@ -8685,7 +8685,7 @@ fn main() -> wry::Result<()> {
                             if let Some(b) = v["tray_always"].as_bool() {
                                 settings.tray_always = b;
                                 tray.set_always(b);
-                                if !b && !settings.minimize_to_tray && !hidden_in_tray && !click_through {
+                                if !b && tray_can_hide(&settings, click_through) && !hidden_in_tray {
                                     tray.hide();
                                 }
                             }
@@ -8980,7 +8980,7 @@ fn main() -> wry::Result<()> {
                         Some("open_game_settings") => {
                             let key = v["key"].as_str().unwrap_or("");
                             if let Some(g) = games.iter().find(|g| g.key() == key) {
-                                let mut j = g.to_launcher_json(&dir, &settings.res_target);
+                                let mut j = g.to_launcher_json(&config::IconIndex::scan(&dir), &settings.res_target);
                                 j["res_target"] = json!(settings.res_target);
                                 j["res_target_label"] = json!(config::res_target_label(&settings.res_target));
                                 native_host::game_modal(j);
@@ -9122,6 +9122,7 @@ fn main() -> wry::Result<()> {
                             hidden_in_tray = true;
                             tray.show();
                             window.set_visible(false);
+                            native_host::hide_popups(false);
                             native_host::loading_hud_hide();
                             sync_display(
                                 &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
@@ -9628,7 +9629,6 @@ fn main() -> wry::Result<()> {
                             refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
                         }
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         if released || (f && settings.gpu_follow_detached) {
                             sync_display(
                                 &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
@@ -9711,7 +9711,6 @@ fn main() -> wry::Result<()> {
                         refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
                     }
                     apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
-                    sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                     sync_display(
                         &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                         &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,

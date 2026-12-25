@@ -45,6 +45,10 @@ struct Host {
     modal: isize,
     side: isize,
     palette: isize,
+    /// 本体と一緒に隠した窓（本体を出したら戻す）
+    put_away: Vec<isize>,
+    /// ボスキーで隠している間は、お知らせも出さない
+    boss: bool,
     /// 分離ウィンドウ（tao の HWND）→ そのキーバー
     det_bars: HashMap<isize, isize>,
 }
@@ -298,7 +302,7 @@ pub fn toast(text: &str, action: Option<(String, Value)>, ms: u64, warn: bool) {
 
 pub fn toast_multi(text: &str, actions: Vec<(String, Value)>, ms: u64, warn: bool) {
     // v1.3.0 #23：録画中・おやすみ中は出さない（画面に映り込まないように）
-    if crate::sidekit::quiet() {
+    if crate::sidekit::quiet() || h(|x| x.boss) {
         return;
     }
     let t = ensure_popup(|x| &mut x.toast, |o| {
@@ -527,13 +531,13 @@ fn with_launcher(f: impl FnOnce(&mut Launcher)) {
 pub fn launcher_data(mut payload: Value) {
     // アイコンのファイルが更新されていたら読み直させる
     thread_local! {
-        static SEEN: RefCell<HashMap<String, std::time::SystemTime>> = RefCell::new(HashMap::new());
+        static SEEN: RefCell<HashMap<String, u64>> = RefCell::new(HashMap::new());
     }
     if let Some(gs) = payload["games"].as_array() {
         for g in gs {
             let Some(p) = g["icon_file"].as_str().filter(|p| !p.is_empty()) else { continue };
-            let Ok(mt) = std::fs::metadata(p).and_then(|m| m.modified()) else { continue };
-            let changed = SEEN.with(|s| s.borrow_mut().insert(p.to_string(), mt).map(|old| old != mt).unwrap_or(false));
+            let ver = g["icon_ver"].as_u64().unwrap_or(0);
+            let changed = SEEN.with(|s| s.borrow_mut().insert(p.to_string(), ver).map(|old| old != ver).unwrap_or(false));
             if changed {
                 native_ui::forget_image(p);
             }
@@ -631,6 +635,31 @@ pub fn palette_toggle(commands: Vec<Value>) {
     let w = (palette::W * s) as i32;
     place(p, (cx + (cw - w) / 2, cy + (60.0 * s) as i32, w, (palette::H * s) as i32), owner);
     native_ui::show_active(p);
+}
+
+/// 本体を隠すとき、本体の上に出ている小窓も隠す（本体を隠しただけでは画面に残る）。
+/// 設定（F9）とキー一覧は閉じ、サイドパネルとゲーム個別設定は `restore_popups` で戻す
+pub fn hide_popups(boss: bool) {
+    let (keep, close) = h(|x| ([x.side, x.modal], [x.settings, x.help, x.mixer, x.palette, x.toast, x.banner]));
+    for w in keep.into_iter().filter(|w| native_ui::is_visible(*w)) {
+        native_ui::show(w, false);
+        h(|x| x.put_away.push(w));
+    }
+    for w in close {
+        native_ui::show(w, false);
+    }
+    h(|x| x.boss = boss);
+}
+
+/// 本体を出したとき、一緒に隠した小窓を戻す
+pub fn restore_popups() {
+    let back = h(|x| {
+        x.boss = false;
+        std::mem::take(&mut x.put_away)
+    });
+    for w in back {
+        native_ui::show(w, true);
+    }
 }
 
 pub fn palette_hide() {
@@ -961,5 +990,34 @@ pub fn loading_hud_reposition() {
     if rect != prev_rect {
         h(|x| x.loading_rect = rect);
         place(hw, rect, owner);
+    }
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    /// ボスキー：サイドパネルと設定を隠し、戻すのはサイドパネルだけ（F9 は閉じた扱い）
+    #[test]
+    fn boss_key_takes_popups_along() {
+        let new = || native_ui::create_owned(0, WS_POPUP, WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, (0, 0, 10, 10), "popup-test", Box::new(volume_mixer::Mixer::default()));
+        let (side, settings) = (new(), new());
+        assert!(side != 0 && settings != 0);
+        h(|x| {
+            x.side = side;
+            x.settings = settings;
+        });
+        native_ui::show(side, true);
+        native_ui::show(settings, true);
+        hide_popups(true);
+        assert!(!native_ui::is_visible(side) && !native_ui::is_visible(settings));
+        assert!(h(|x| x.boss));
+        // 隠している間にもう一度押されても、戻す窓は忘れない
+        hide_popups(true);
+        restore_popups();
+        assert!(native_ui::is_visible(side) && !native_ui::is_visible(settings));
+        assert!(!h(|x| x.boss));
+        native_ui::destroy(side);
+        native_ui::destroy(settings);
     }
 }
