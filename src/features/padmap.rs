@@ -4,6 +4,7 @@
 //!   「アプリの操作（F1〜F12）」を割り当てる。割り当てはゲームごとに settings.json の `padmap` へ保存する。
 //! - コントローラーの左スティックでマウスカーソルを動かし、A で左クリック・B で右クリック・右スティックでスクロール
 //!   （そのボタンに割り当てがあるときは割り当てを優先）。
+//! - F9 の「コントローラーを使う」が OFF の間はコントローラーを一切見ない（キーの割り当てだけ動く）。
 //! - 監視は専用スレッドで約 125 回／秒。アプリのウィンドウが前面にあるときだけ動く。
 //! - 押す場所はゲーム画面（ページ側が知らせる表示範囲）に対する割合（0〜1）で持つので、窓の大きさが変わってもずれない。
 
@@ -51,6 +52,8 @@ pub struct Bind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PadMap {
+    /// コントローラーを使う。OFF の間はつながっているかも見ない（キーの割り当ては enabled のほう）
+    pub pad: bool,
     pub enabled: bool,
     /// スティックでカーソルを動かす
     pub cursor: bool,
@@ -61,7 +64,7 @@ pub struct PadMap {
 
 impl Default for PadMap {
     fn default() -> Self {
-        PadMap { enabled: true, cursor: true, speed: 1400, games: BTreeMap::new() }
+        PadMap { pad: true, enabled: true, cursor: true, speed: 1400, games: BTreeMap::new() }
     }
 }
 
@@ -124,6 +127,7 @@ impl PadMap {
             }
         }
         PadMap {
+            pad: v["pad"].as_bool().unwrap_or(d.pad),
             enabled: v["enabled"].as_bool().unwrap_or(d.enabled),
             cursor: v["cursor"].as_bool().unwrap_or(d.cursor),
             speed: v["speed"].as_u64().map(|s| s.clamp(200, 4000) as u32).unwrap_or(d.speed),
@@ -134,7 +138,7 @@ impl PadMap {
     pub fn to_value(&self) -> Value {
         let games: serde_json::Map<String, Value> =
             self.games.iter().map(|(k, l)| (k.clone(), Value::Array(l.iter().map(Bind::to_value).collect()))).collect();
-        json!({ "enabled": self.enabled, "cursor": self.cursor, "speed": self.speed, "games": games })
+        json!({ "pad": self.pad, "enabled": self.enabled, "cursor": self.cursor, "speed": self.speed, "games": games })
     }
 
     pub fn binds(&self, game: &str) -> &[Bind] {
@@ -498,7 +502,12 @@ pub fn spawn(out: impl Fn(PadOut) -> bool + Send + 'static) {
             let now = std::time::Instant::now();
             // つながっていないときは XInput を 1 秒に 1 回だけ見る（つなぐまで CPU を使わない）
             let should_probe = pad_present || last_pad_probe.is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(1));
-            let pad = if should_probe {
+            let pad = if !map.pad {
+                // 使わない設定：XInput を呼ばない。押したままだったクリックは下で離す
+                pad_present = false;
+                last_pad_probe = None;
+                None
+            } else if should_probe {
                 let p = read_pad();
                 pad_present = p.is_some();
                 if !pad_present {
@@ -642,6 +651,19 @@ mod tests {
         assert_eq!(b[2].input, "pad:A");
         assert_eq!(b[2].action, Action::Click { x: 1.0, y: 0.0, w: 0.0, h: 0.0 });
         assert_eq!(PadMap::from_json(&m.to_value()), m);
+    }
+
+    #[test]
+    fn pad_switch_defaults_on_and_is_kept() {
+        // この項目がない前の版の設定は、これまでどおり使う
+        assert!(PadMap::from_json(&json!({ "enabled": true, "cursor": true })).pad);
+        assert!(PadMap::from_json(&Value::Null).pad);
+        let mut m = PadMap { pad: false, ..PadMap::default() };
+        assert!(!PadMap::from_json(&m.to_value()).pad);
+        // キーの割り当てのオン／オフとは別。割り当ての読み込みでも変わらない
+        assert!(PadMap::from_json(&m.to_value()).enabled);
+        assert_eq!(m.import_text(r#"{"games":{"g1":[{"in":"key:65","do":"app","id":"F5"}]}}"#), Ok(1));
+        assert!(!m.pad);
     }
 
     #[test]
