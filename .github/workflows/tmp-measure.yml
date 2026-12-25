@@ -1,0 +1,27 @@
+name: tmp-measure
+on: { push: { branches: [tmp-measure-2] } }
+permissions: { contents: read }
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: pwsh
+        env: { CARGO_PROFILE_RELEASE_LTO: "off", CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16" }
+        run: |
+          git worktree add ../base origin/main
+          python tmp_measure/patch.py ../base base
+          python tmp_measure/patch.py . head
+          $env:CARGO_TARGET_DIR="$env:RUNNER_TEMP\t"
+          New-Item -ItemType Directory exes | Out-Null
+          foreach ($k in 'base','head') {
+            Push-Location $(if ($k -eq 'base') { '../base' } else { '.' })
+            cargo build --release; if ($LASTEXITCODE) { exit 1 }
+            Copy-Item "$env:CARGO_TARGET_DIR\release\browser-game-launcher.exe" "$env:GITHUB_WORKSPACE\exes\$k.exe"
+            cargo test --release tmp_bench -- --nocapture | Select-String BENCH | ForEach-Object { "$k $_" }
+            Pop-Location
+          }
+      - run: node tmp_measure/run.mjs exes/base.exe exes/head.exe
