@@ -99,6 +99,25 @@ pub fn read_json(path: &Path) -> Option<Value> {
     crate::config_store::read_with_rollback(path, parse_json)
 }
 
+/// ファイルが変わったかどうかの目印（パス・大きさ・更新時刻。無いファイルは None）
+pub type FileStamp = (PathBuf, Option<(u64, std::time::SystemTime)>);
+
+/// ファイルが変わっていなければ、前に読んで作った値をそのまま返す
+pub fn cached_by_file<T: Clone>(slot: &std::sync::Mutex<Option<(FileStamp, T)>>, path: &Path, make: impl FnOnce() -> T) -> T {
+    // 目印は読む前に取る（読んでいる間に変わったら、次に読み直す）
+    let stamp: FileStamp = (path.to_path_buf(), fs::metadata(path).ok().and_then(|m| Some((m.len(), m.modified().ok()?))));
+    if let Some((at, v)) = slot.lock().ok().as_deref().and_then(|g| g.as_ref()) {
+        if *at == stamp {
+            return v.clone();
+        }
+    }
+    let v = make();
+    if let Ok(mut g) = slot.lock() {
+        *g = Some((stamp, v.clone()));
+    }
+    v
+}
+
 pub fn parse_json(bytes: &[u8]) -> Option<Value> {
     let body = bytes.strip_prefix(b"\xEF\xBB\xBF".as_slice()).unwrap_or(bytes);
     if body.iter().all(|b| b.is_ascii_whitespace()) {
@@ -296,13 +315,14 @@ impl GameEntry {
         })
     }
 
-    pub fn to_launcher_json(&self, dir: &Path, res_target: &str) -> Value {
+    pub fn to_launcher_json(&self, icons: &IconIndex, res_target: &str) -> Value {
         let mut v = self.to_json();
         if let Some(m) = v.as_object_mut() {
-            let icon_file = game_icon_path(dir, self).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+            let (icon_file, icon_ver) = icons.find(self).unwrap_or_default();
             let (ew, eh) = self.effective_size();
             let (opt_w, opt_h) = optimal_game_resolution(ew, eh, res_target, None);
             m.insert("icon_file".into(), json!(icon_file));
+            m.insert("icon_ver".into(), json!(icon_ver));
             m.insert("has_custom_quality".into(), json!(self.has_custom_quality()));
             m.insert("aspect_label".into(), json!(aspect_label(ew, eh)));
             m.insert("optimal_w".into(), json!(opt_w));
@@ -521,11 +541,15 @@ pub fn merge_catalog(base: &mut Vec<Value>, extra: &Value) -> usize {
 
 /// 検索に出すカタログ：内蔵＋（あれば）catalog.json
 pub fn catalog_json(dir: &Path) -> Value {
-    let mut base = preset_catalog_json().as_array().cloned().unwrap_or_default();
-    if let Some(v) = read_json(&dir.join("catalog.json")) {
-        merge_catalog(&mut base, &v);
-    }
-    Value::Array(base)
+    static LAST: std::sync::Mutex<Option<(FileStamp, Value)>> = std::sync::Mutex::new(None);
+    let path = dir.join("catalog.json");
+    cached_by_file(&LAST, &path, || {
+        let mut base = preset_catalog_json().as_array().cloned().unwrap_or_default();
+        if let Some(v) = read_json(&path) {
+            merge_catalog(&mut base, &v);
+        }
+        Value::Array(base)
+    })
 }
 
 pub fn lookup_catalog_name(dir: &Path, id: &str, host: &str) -> Option<String> {
@@ -607,10 +631,47 @@ pub fn save_game_icon_data_uri(dir: &Path, entry: &GameEntry, data_uri: &str) ->
 }
 
 /// 保存済みアイコンのファイル（ネイティブ UI はファイルから直接読む）
+const ICON_EXTS: [&str; 4] = ["gif", "png", "jpg", "webp"];
+
+/// アイコンのフォルダの一覧（ファイル名 → 更新時刻）。ランチャーを描き直すたびにゲームの数 × 5 回ファイルを確かめるのをやめ、1 回で済ませる
+#[derive(Default)]
+pub struct IconIndex {
+    dir: PathBuf,
+    files: std::collections::HashMap<String, u64>,
+}
+
+impl IconIndex {
+    pub fn scan(dir: &Path) -> Self {
+        let idir = icons_dir(dir);
+        let files = fs::read_dir(&idir)
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        let m = e.metadata().ok().filter(|m| m.is_file() && m.len() > 0)?;
+                        let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                        Some((e.file_name().to_string_lossy().to_lowercase(), t))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        IconIndex { dir: idir, files }
+    }
+
+    /// （ファイル, 更新時刻）。探す順は `game_icon_path` と同じ
+    pub fn find(&self, entry: &GameEntry) -> Option<(String, u64)> {
+        let stem = entry.safe_icon_stem();
+        ICON_EXTS.iter().find_map(|ext| {
+            let name = format!("{stem}.{ext}");
+            let t = *self.files.get(&name.to_lowercase())?;
+            Some((self.dir.join(name).to_string_lossy().into_owned(), t))
+        })
+    }
+}
+
 pub fn game_icon_path(dir: &Path, entry: &GameEntry) -> Option<PathBuf> {
     let idir = icons_dir(dir);
     let stem = entry.safe_icon_stem();
-    ["gif", "png", "jpg", "webp"]
+    ICON_EXTS
         .iter()
         .map(|ext| idir.join(format!("{stem}.{ext}")))
         .find(|p| fs::metadata(p).map(|m| m.len() > 0).unwrap_or(false))
@@ -1914,6 +1975,48 @@ mod tests {
         assert_eq!(super::sanitize_color("red"), "");
         assert_eq!(super::sanitize_color("#12345g"), "");
         assert_eq!(super::sanitize_color("#000;x"), "");
+    }
+
+    /// まとめて見るアイコン一覧が、1 つずつ確かめるのと同じファイルを選ぶ
+    #[test]
+    fn icon_index_picks_the_same_file() {
+        let dir = crate::test_util::TestTempDir::new("icon_index");
+        let idir = super::icons_dir(&dir);
+        std::fs::create_dir_all(&idir).unwrap();
+        let g = |id: &str| super::GameEntry::new_basic(id.into(), id.into(), super::HOST_FANZA.into(), 0, 0, 0);
+        let (a, b, c, d) = (g("aaa"), g("bbb"), g("ccc"), g("ddd"));
+        for (e, exts) in [(&a, &["png", "gif"][..]), (&b, &["webp"][..])] {
+            for ext in exts {
+                std::fs::write(idir.join(format!("{}.{ext}", e.safe_icon_stem())), b"x").unwrap();
+            }
+        }
+        // 0 バイトのファイルは無いのと同じ
+        std::fs::write(idir.join(format!("{}.png", c.safe_icon_stem())), b"").unwrap();
+        let ix = super::IconIndex::scan(&dir);
+        for e in [&a, &b, &c, &d] {
+            assert_eq!(ix.find(e).map(|f| f.0), super::game_icon_path(&dir, e).map(|p| p.to_string_lossy().into_owned()), "{}", e.id);
+        }
+        assert!(ix.find(&a).is_some_and(|f| f.0.ends_with(".gif") && f.1 > 0));
+    }
+
+    /// 控えは、ファイルが変わったら読み直す。変わらなければ読まない
+    #[test]
+    fn cached_file_is_read_again_only_when_it_changed() {
+        let dir = crate::test_util::TestTempDir::new("file_cache");
+        let p = dir.join("a.json");
+        let slot = std::sync::Mutex::new(None);
+        let made = std::cell::Cell::new(0);
+        let get = || super::cached_by_file(&slot, &p, || {
+            made.set(made.get() + 1);
+            std::fs::read_to_string(&p).unwrap_or_default()
+        });
+        assert_eq!((get(), get(), made.get()), (String::new(), String::new(), 1));
+        std::fs::write(&p, "one").unwrap();
+        assert_eq!((get(), get(), made.get()), ("one".into(), "one".into(), 2));
+        std::fs::write(&p, "three").unwrap();
+        assert_eq!((get(), made.get()), ("three".into(), 3));
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!((get(), made.get()), (String::new(), 4));
     }
 
     #[test]
