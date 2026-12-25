@@ -52,6 +52,10 @@ function Get-TargetProcesses {
     $all = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction SilentlyContinue)
     $ids = New-Object System.Collections.Generic.List[int]
     $ids.Add($AppPid)
+    # 管理者で動かしたときなど、親がアプリにならないことがある。どのアプリの WebView2 かは、つなぎ先の番号でも分かる
+    foreach ($p in $all) {
+        if ($p.CommandLine -match "--mojo-named-platform-channel-pipe=$AppPid\.") { $ids.Add([int]$p.ProcessId) }
+    }
     for ($i = 0; $i -lt $ids.Count; $i++) {
         foreach ($p in $all) {
             if ([int]$p.ParentProcessId -eq $ids[$i] -and -not $ids.Contains([int]$p.ProcessId)) { $ids.Add([int]$p.ProcessId) }
