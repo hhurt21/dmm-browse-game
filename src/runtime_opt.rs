@@ -169,12 +169,10 @@ pub fn should_fallback_angle(backend: &str, secs_since_spawn: u64) -> bool {
     backend != "default" && secs_since_spawn <= 30
 }
 
-/// ④ エンジン側ミュートにするか：録画対象は消音しない（無音録画の事故を防ぐ）
-pub fn engine_mute(cfg: &RuntimeOptConfig, want_muted: bool, volume: u8, is_recording_target: bool) -> bool {
-    if is_recording_target {
-        return false;
-    }
-    want_muted || (cfg.sync_webview_engine_mute && volume == 0)
+/// ④ エンジン側ミュートにするか。`user_muted`（F4・タイルの消音・ボスキー）は録画中でも必ず止める。
+/// `auto_muted`（裏に回ったとき・選んでいないゲーム）と音量 0 は、録画対象には効かせない（無音録画の事故を防ぐ）
+pub fn engine_mute(cfg: &RuntimeOptConfig, user_muted: bool, auto_muted: bool, volume: u8, is_recording_target: bool) -> bool {
+    user_muted || (!is_recording_target && (auto_muted || (cfg.sync_webview_engine_mute && volume == 0)))
 }
 
 // ---- v1.5.0（F-11）PC に合わせた初期設定 ----
@@ -361,13 +359,16 @@ mod tests {
     }
 
     #[test]
-    fn recording_target_is_never_engine_muted() {
+    fn recording_target_is_muted_only_by_the_player() {
         let c = RuntimeOptConfig::default();
-        assert!(engine_mute(&c, true, 100, false));
-        assert!(engine_mute(&c, false, 0, false));
-        assert!(!engine_mute(&c, true, 0, true));
+        assert!(engine_mute(&c, false, true, 100, false));
+        assert!(engine_mute(&c, false, false, 0, false));
+        // 自動の消音・音量 0 は録画中のゲームに効かせない
+        assert!(!engine_mute(&c, false, true, 0, true));
+        // F4・タイルの消音は録画中でも音が止まる
+        assert!(engine_mute(&c, true, false, 100, true));
         let off = RuntimeOptConfig { sync_webview_engine_mute: false, ..c };
-        assert!(!engine_mute(&off, false, 0, false));
+        assert!(!engine_mute(&off, false, false, 0, false));
     }
 
     #[test]

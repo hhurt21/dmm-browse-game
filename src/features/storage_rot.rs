@@ -122,7 +122,8 @@ fn collect_media(app_dir: &Path, rec_dir: &Path) -> Vec<MediaEntry> {
             let Ok(rd) = std::fs::read_dir(&dir) else { continue };
             for e in rd.flatten() {
                 let p = e.path();
-                if p.is_dir() {
+                // 一覧に付いてくる種類で見分ける（1 つずつファイルを開いて確かめない）。リンクだけは先を見る
+                if e.file_type().is_ok_and(|t| t.is_dir() || (t.is_symlink() && p.is_dir())) {
                     stack.push(p);
                     continue;
                 }
@@ -167,8 +168,48 @@ pub fn total_media_mb(app_dir: &Path, rec_dir: &Path) -> u64 {
     collect_media(app_dir, rec_dir).iter().map(|e| e.size).sum::<u64>() / (1024 * 1024)
 }
 
+/// 数え終わった合計（数えたフォルダ, 時刻, MB）
+type Counted = ((PathBuf, PathBuf), std::time::Instant, u64);
+static COUNTED: std::sync::Mutex<Option<Counted>> = std::sync::Mutex::new(None);
+static COUNTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+const RECOUNT_AFTER: Duration = Duration::from_secs(5);
+
+fn count_and_keep(app_dir: &Path, rec_dir: &Path) -> u64 {
+    let mb = total_media_mb(app_dir, rec_dir);
+    if let Ok(mut g) = COUNTED.lock() {
+        *g = Some(((app_dir.to_path_buf(), rec_dir.to_path_buf()), std::time::Instant::now(), mb));
+    }
+    mb
+}
+
+/// 設定画面に出す合計。前に数えた値をすぐ返し、古ければ裏で数え直す（設定を動かすたびに全部のファイルを数えない）
+pub fn media_mb_now(app_dir: &Path, rec_dir: &Path) -> u64 {
+    use std::sync::atomic::Ordering;
+    let last = COUNTED.lock().ok().and_then(|g| g.as_ref().filter(|(k, _, _)| k.0 == app_dir && k.1 == rec_dir).map(|(_, at, mb)| (at.elapsed(), *mb)));
+    let Some((age, mb)) = last else { return count_and_keep(app_dir, rec_dir) };
+    if age >= RECOUNT_AFTER && !COUNTING.swap(true, Ordering::AcqRel) {
+        let (a, r) = (app_dir.to_path_buf(), rec_dir.to_path_buf());
+        std::thread::spawn(move || {
+            count_and_keep(&a, &r);
+            COUNTING.store(false, Ordering::Release);
+        });
+    }
+    mb
+}
+
 pub fn run_cleanup(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig) -> (usize, u64) {
-    run_cleanup_at(app_dir, rec_dir, cfg, SystemTime::now())
+    let done = run_cleanup_at(app_dir, rec_dir, cfg, SystemTime::now());
+    count_and_keep(app_dir, rec_dir);
+    done
+}
+
+/// 起動が落ち着いてから一度数えておく（F9 を最初に開いたときも待たせない）
+pub fn count_later(app_dir: &Path, rec_dir: &Path) {
+    let (a, r) = (app_dir.to_path_buf(), rec_dir.to_path_buf());
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(8));
+        media_mb_now(&a, &r);
+    });
 }
 
 fn run_cleanup_at(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfig, now: SystemTime) -> (usize, u64) {
@@ -237,6 +278,21 @@ pub fn maybe_cleanup_async(app_dir: &Path, rec_dir: &Path, cfg: &StorageRotConfi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 設定画面の合計：2 回目からは控えを返し、整理のあとは新しい値になる
+    #[test]
+    fn total_is_kept_and_refreshed_after_cleanup() {
+        let app = crate::test_util::TestTempDir::new("rot_total");
+        let shots = app.join("shots").join("aigis").join("2026-12");
+        std::fs::create_dir_all(&shots).unwrap();
+        std::fs::write(shots.join("a.png"), vec![0u8; 2 * 1024 * 1024]).unwrap();
+        let rec = app.join("recordings");
+        assert_eq!(media_mb_now(&app, &rec), 2);
+        std::fs::write(shots.join("b.png"), vec![0u8; 3 * 1024 * 1024]).unwrap();
+        assert_eq!(media_mb_now(&app, &rec), 2, "数えた直後は控えのまま");
+        run_cleanup(&app, &rec, &StorageRotConfig { enabled: true, max_gb: 0, max_days: 0 });
+        assert_eq!(media_mb_now(&app, &rec), 5);
+    }
 
     #[test]
     fn custom_recording_dir_counts_only_app_recordings() {

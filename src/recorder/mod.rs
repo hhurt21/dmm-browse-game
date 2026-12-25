@@ -130,20 +130,30 @@ enum WorkerCmd {
 }
 
 /// 個別録画（メインの録画機とは別に、ゲームごとに追加した録画機）で録っているゲーム
-static SOLO_SIDS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+static SOLO_RECS: Mutex<Vec<(usize, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
 
-pub fn set_solo_sids(v: Vec<usize>) {
-    if let Ok(mut g) = SOLO_SIDS.lock() {
+/// 個別録画の一覧（ゲームと、その録画の消音の印）を入れ替える
+pub fn set_solo_recs(v: Vec<(usize, Arc<AtomicBool>)>) {
+    if let Ok(mut g) = SOLO_RECS.lock() {
         *g = v;
     }
 }
 
+/// 個別録画の消音を合わせる（消音中のゲームは無音で録る）
+pub fn sync_solo_muted(muted: impl Fn(usize) -> bool) {
+    if let Ok(g) = SOLO_RECS.lock() {
+        for (sid, flag) in g.iter() {
+            flag.store(muted(*sid), Ordering::Release);
+        }
+    }
+}
+
 pub fn is_solo_recording(sid: usize) -> bool {
-    SOLO_SIDS.lock().map(|g| g.contains(&sid)).unwrap_or(false)
+    SOLO_RECS.lock().map(|g| g.iter().any(|(s, _)| *s == sid)).unwrap_or(false)
 }
 
 pub fn solo_count() -> usize {
-    SOLO_SIDS.lock().map(|g| g.len()).unwrap_or(0)
+    SOLO_RECS.lock().map(|g| g.len()).unwrap_or(0)
 }
 
 pub struct RecordingController {
@@ -228,8 +238,9 @@ impl RecordingController {
             || is_solo_recording(sid)
     }
 
-    pub fn set_muted(&self, muted: bool) {
-        self.muted_flag.store(muted, Ordering::Release);
+    /// true の間、録画ファイルの音は無音になる
+    pub fn muted_arc(&self) -> Arc<AtomicBool> {
+        self.muted_flag.clone()
     }
 
     pub fn start_recording(&self, target: CaptureTarget, cfg: RecordingConfig) {
