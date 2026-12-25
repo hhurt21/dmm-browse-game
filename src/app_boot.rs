@@ -118,6 +118,9 @@ pub(crate) fn browser_args(normal: bool, s: &config::Settings, vram_budget_mb: u
         if any_fast_cors {
             disable.push("IsolateOrigins");
             disable.push("site-per-process");
+            // 外枠のページで先につないだ接続を、ゲームの枠でも使う（枠ごとにつなぎ直すと 1 回 約 0.12 秒かかる。docs/POLICY.md に開示）
+            disable.push("PartitionConnectionsByNetworkIsolationKey");
+            disable.push("SplitHostCacheByNetworkIsolationKey");
         }
         if !s.split_services {
             disable.push("AudioServiceOutOfProcess");
@@ -319,7 +322,7 @@ mod migrate_tests {
         let _ = std::fs::remove_dir_all(&b);
     }
 
-    /// Site Isolation を切るのは「ボタンの反応を速くする」が ON のときだけ（docs/POLICY.md）
+    /// Site Isolation と接続の仕切りを切るのは「ボタンの反応を速くする」が ON のときだけ（docs/POLICY.md）
     #[test]
     fn site_isolation_off_only_with_fast_cors() {
         let mut s = config::Settings::default();
@@ -327,8 +330,10 @@ mod migrate_tests {
             s.split_renderer = split;
             let off = browser_args(false, &s, 1024, false, false);
             assert!(!off.contains("--disable-site-isolation-trials") && !off.contains("IsolateOrigins"), "{off}");
+            assert!(!off.contains("PartitionConnectionsByNetworkIsolationKey") && !off.contains("SplitHostCacheByNetworkIsolationKey"), "{off}");
             let on = browser_args(false, &s, 1024, false, true);
             assert!(on.contains("--disable-site-isolation-trials") && on.contains("IsolateOrigins"), "{on}");
+            assert!(on.contains("PartitionConnectionsByNetworkIsolationKey") && on.contains("SplitHostCacheByNetworkIsolationKey"), "{on}");
         }
     }
 }

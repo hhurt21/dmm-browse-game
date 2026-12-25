@@ -437,6 +437,14 @@ fn send(c11: &ICoreWebView2_11, session: &str, method: &str, params: &Value) {
     }
 }
 
+/// `Network.enable` に渡す引数（通信の見張り＝session.rs と共用）。
+/// 何も渡さないと、ブラウザは「あとで中身を見せて」に備えて、届いたデータの写しをゲームのプロセスの中に
+/// 最大 200 MB（1 件 20 MB まで）残し続ける。このアプリは通信の出入りだけを見て中身は読まないので、写しは残させない
+/// （知らせの届き方は変わらない。2026-12-25 に Chromium 158 で確かめた）
+pub fn network_params() -> Value {
+    json!({ "maxTotalBufferSize": 0, "maxResourceBufferSize": 0, "maxPostDataSize": 0 })
+}
+
 fn auto_attach() -> Value {
     json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true })
 }
@@ -464,7 +472,7 @@ pub fn install(core: &ICoreWebView2, cdp_watch_on: bool) {
     }
     send(&c11, "", "Target.setAutoAttach", &auto_attach());
     if own_root_net {
-        send(&c11, "", "Network.enable", &json!({ "maxPostDataSize": 0 }));
+        send(&c11, "", "Network.enable", &network_params());
     }
     if pats.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
         send(&c11, "", "Fetch.enable", &json!({ "patterns": pats }));
@@ -509,7 +517,8 @@ fn subscribe(core: &ICoreWebView2, method: &'static str, id: u64) {
                     if unsafe { a2.SessionId(&mut p) }.is_ok() { unsafe { take_pwstr(p) } } else { String::new() }
                 })
                 .unwrap_or_default();
-            let v: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
+            // 知りたいのは確認（OPTIONS）の通信だけ。ほかの通信は UI スレッドで JSON を読まない（素材の多いゲームで効く）
+            let v: Value = if needs_parse(method, &json) { serde_json::from_str(&json).unwrap_or(Value::Null) } else { Value::Null };
             dbg(&format!("< {method} @{session} {}", json.chars().take(160).collect::<String>()));
             on_event(id, method, &session, &v);
         }
@@ -521,6 +530,11 @@ fn subscribe(core: &ICoreWebView2, method: &'static str, id: u64) {
             crate::session::keep_hook(core, crate::session::Hook::DevTools(rx, token));
         }
     }
+}
+
+/// 中身まで読む必要がある知らせか。読まない知らせは空の値で `on_event` に渡す（見張りを終える時刻の判断だけに使う）
+fn needs_parse(method: &str, json: &str) -> bool {
+    method != "Network.requestWillBeSent" || json.contains("\"OPTIONS\"")
 }
 
 fn on_event(id: u64, method: &str, session: &str, p: &Value) {
@@ -573,7 +587,7 @@ fn on_event(id: u64, method: &str, session: &str, p: &Value) {
                     out.push((c.c11.clone(), s2.clone(), "Fetch.enable", json!({ "patterns": pats })));
                 }
                 if c.net_on {
-                    out.push((c.c11.clone(), s2.clone(), "Network.enable", json!({ "maxPostDataSize": 0 })));
+                    out.push((c.c11.clone(), s2.clone(), "Network.enable", network_params()));
                 }
                 if !c.sessions.contains(&s2) {
                     c.sessions.push(s2);
@@ -622,6 +636,22 @@ fn on_event(id: u64, method: &str, session: &str, p: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 通信の中身の写しを残させない（消すと 1 ゲームあたり最大 200 MB 増える）
+    #[test]
+    fn network_watch_keeps_no_bodies() {
+        let p = network_params();
+        assert_eq!(p["maxTotalBufferSize"], 0);
+        assert_eq!(p["maxResourceBufferSize"], 0);
+    }
+
+    #[test]
+    fn only_preflights_are_parsed() {
+        let ev = "Network.requestWillBeSent";
+        assert!(needs_parse(ev, r#"{"requestId":"1","request":{"url":"https://a.example/x","method":"OPTIONS"}}"#));
+        assert!(!needs_parse(ev, r#"{"requestId":"1","request":{"url":"https://a.example/x.png","method":"GET"}}"#));
+        assert!(needs_parse("Fetch.requestPaused", r#"{"requestId":"1"}"#));
+    }
 
     fn preflight(url: &str) -> Value {
         json!({ "url": url, "method": "OPTIONS", "headers": {

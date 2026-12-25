@@ -361,7 +361,12 @@ fn run_actions(actions: Vec<Action>, sessions: &[Session], phys: PhysicalSize<u3
                 crate::runtime_opt::uncap(sid);
                 crate::runtime_opt::set_mini(sid, false);
                 log_event(json!({ "act": "stage0_restore", "sid": sid, "from": stage_name(was), "eco_off": eco_pids.len() }));
-                working_set::queue_eco(eco_pids, false);
+                let trimmed = was == Stage::HiddenLight && RT.with(|rt| rt.borrow().cfg.background_trim_working_set);
+                working_set::queue_eco(eco_pids.clone(), false);
+                if trimmed {
+                    // 省メモリ中に Windows へ返したメモリを、最初のクリックより前に読み戻しておく
+                    working_set::queue_fetch(eco_pids);
+                }
                 if let Some(s) = sessions.iter().find(|s| s.sid == sid) {
                     if let Some(c) = s.core.as_ref() {
                         if was == Stage::HiddenSuspend {
