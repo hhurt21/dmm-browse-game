@@ -4113,11 +4113,12 @@ fn main() -> wry::Result<()> {
                         boss_hidden = !boss_hidden;
                         window_detach::set_all_visible(!boss_hidden);
                         if boss_hidden {
-                            app_layout::close_modals(&mut menu_open, &mut help_open);
-                            native_host::hide_popups(true);
                             hidden_in_tray = true;
                             tray.show();
                             window.set_visible(false);
+                            // F9・サイドパネルなどは別の窓なので、本体と一緒に隠す
+                            app_layout::close_modals(&mut menu_open, &mut help_open);
+                            native_host::hide_popups(true);
                             recorder.on_boss_key(settings.recording.replay_buffer.clear_on_boss_key);
                             // #77 個別録画も止めて保存する
                             for (_, r) in solo_recs.values() {
