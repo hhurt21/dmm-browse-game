@@ -79,6 +79,142 @@ pub(crate) fn game_origin(
     (((size.width / z) - game_w).max(0.0) / 2.0, ((avail_h / z) - game_h).max(0.0) / 2.0)
 }
 
+/// 撮影・GIF クリップで切り抜く範囲（ページの点）
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ShotArea {
+    pub origin: (f64, f64),
+    pub css_w: f64,
+    pub css_h: f64,
+    pub crop: bool,
+}
+
+/// `w`×`h`（うちゲームの置き場の高さ `avail`）の画面の中のゲームの位置
+fn centered_shot_area(w: f64, h: f64, avail: f64, z: f64, gw: f64, gh: f64, crop: bool) -> ShotArea {
+    let z = z.max(0.1);
+    ShotArea {
+        origin: (((w / z) - gw).max(0.0) / 2.0, ((avail / z) - gh).max(0.0) / 2.0),
+        css_w: w / z,
+        css_h: h / z,
+        crop,
+    }
+}
+
+/// 今見えている置き方（分離ウィンドウ・全体管理ビュー・単体表示）での、このゲームの撮影範囲。
+/// 全体管理ビューでタイルが無いとき（まだ並べていない）は None
+pub(crate) fn shot_area(
+    window: &Window,
+    sessions: &[Session],
+    settings: &config::Settings,
+    vm: ViewMode,
+    spotlight: Option<usize>,
+    is_fullscreen: bool,
+    s: &Session,
+) -> Option<ShotArea> {
+    let bh = bar_height(settings.show_keybar);
+    let eff_int = settings.effective_integer_scale(s.entry.as_ref());
+    let (gw, gh) = (s.cur_w.max(320) as f64, s.cur_h.max(240) as f64);
+    let crop = s.on_game_host && s.game_only;
+    if let Some(info) = s.detached_win.and_then(window_detach::info) {
+        let lw = info.inner.width as f64 / info.dpi.max(0.5);
+        let lh = info.inner.height as f64 / info.dpi.max(0.5);
+        let avail = (lh - bh).max(160.0);
+        let z = if crop { fit_zoom_area(lw, avail, eff_int, gw, gh) } else { 1.0 };
+        return Some(centered_shot_area(lw, lh, avail, z, gw, gh, crop));
+    }
+    if vm == ViewMode::MultiView {
+        let tiles = compute_tiles(window, sessions, settings, spotlight, is_fullscreen);
+        let t = tiles.iter().find(|x| x.sid == s.sid)?;
+        let (w, h) = (t.w as f64, t.game_h() as f64);
+        let z = if crop { fit_zoom_area(w, h, eff_int, gw, gh) } else { 1.0 };
+        return Some(centered_shot_area(w, h, h, z, gw, gh, crop));
+    }
+    let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
+    if crop && settings.stretch_fill && !eff_int {
+        let sy = ((sz.height - bh).max(160.0) / gh.max(1.0)).clamp(0.4, 4.0);
+        return Some(ShotArea { origin: (0.0, 0.0), css_w: gw, css_h: (sz.height / sy).max(gh), crop: true });
+    }
+    let z = if s.on_game_host { fit_zoom(window, s.game_only, eff_int, bh, gw, gh) } else { 1.0 }.max(0.1);
+    let origin = game_origin(window, s.game_only, eff_int, false, bh, gw, gh);
+    Some(ShotArea { origin, css_w: sz.width / z, css_h: sz.height / z, crop })
+}
+
+/// 設定のうち、ほかの部品が自分で覚えているもの（起動時と、バックアップの復元のときに配る）
+pub(crate) fn apply_settings_everywhere(settings: &config::Settings, games: &[config::GameEntry]) {
+    adblock::set_dmm_block(settings.strip_outer_iframes);
+    shots::SHOT_BY_GAME.store(settings.shot_by_game, Ordering::Relaxed);
+    window_detach::snap::set_enabled(settings.snap_detached);
+    features::fast_cors::set_enabled(settings.any_fast_cors(games));
+    features::hotkeys::set_active(&settings.hotkeys);
+    features::padmap::set_active(&settings.padmap);
+    sidekit::apply_cfg(&settings.kit);
+    native_host::set_loading_hud_pos(settings.loading_hud_pos);
+}
+
+/// 並んでいるゲームを順に回るときの次のゲーム。今のゲームが並びに無いときは先頭から
+pub(crate) fn cycle_sid(sids: &[usize], cur: Option<usize>, forward: bool) -> Option<usize> {
+    let n = sids.len();
+    if n == 0 {
+        return None;
+    }
+    let next = match cur.and_then(|c| sids.iter().position(|s| *s == c)) {
+        Some(i) if forward => (i + 1) % n,
+        Some(i) => (i + n - 1) % n,
+        None if forward => 0,
+        None => n - 1,
+    };
+    Some(sids[next])
+}
+
+/// ゲームを閉じる・開き直すとき、どの録画を止めるか（本体の録画・リプレイを止めるか）。
+/// ほかのゲームの録画と、ほかのゲームが残る全画面録画は続ける
+fn main_recorder_uses(st: &recorder::RecorderUiState, sid: usize, others: bool) -> bool {
+    match st.target_sid {
+        Some(t) => t == sid && (st.is_recording || st.replay_active),
+        None => st.is_recording && !others,
+    }
+}
+
+/// このゲームを録っている録画だけを止めて保存する（個別録画も）。`others`＝ほかに動いているゲームがあるか
+pub(crate) fn stop_recorders_of(
+    recorder: &recorder::RecordingController,
+    solo: &HashMap<usize, (Instant, recorder::RecordingController)>,
+    sid: usize,
+    others: bool,
+    clear_replay: bool,
+) {
+    if let Some((_, r)) = solo.get(&sid) {
+        r.stop_recording();
+    }
+    if main_recorder_uses(&recorder.ui_state(), sid, others) {
+        recorder.stop_recording();
+        recorder.stop_replay(clear_replay);
+    }
+}
+
+/// 窓の × を押したのと同じ終わり方を頼む（隠れている窓にも届く）
+pub(crate) fn request_close(main_hwnd: isize) {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::PostMessageW(
+            Some(windows::Win32::Foundation::HWND(main_hwnd as *mut _)),
+            windows::Win32::UI::WindowsAndMessaging::WM_CLOSE,
+            windows::Win32::Foundation::WPARAM(0),
+            windows::Win32::Foundation::LPARAM(0),
+        );
+    }
+}
+
+/// ボスキーで隠していた状態を、ボスキー以外（トレイ・タイマー・exe をもう一度起動）から解くときの後始末。
+/// 分離ウィンドウを戻し、止めていたリプレイ待機を再開する（しないと窓が消えたまま・待機が止まったままになる）
+pub(crate) fn end_boss_hide(was_hidden: bool, recorder: &recorder::RecordingController, vm: ViewMode) {
+    if !was_hidden {
+        return;
+    }
+    window_detach::set_all_visible(true);
+    if vm != ViewMode::Launcher {
+        recorder.set_paused(false);
+    }
+}
+
 pub(crate) fn compute_tiles(
     window: &Window,
     sessions: &[Session],
@@ -701,6 +837,16 @@ pub(crate) fn next_waiting(sids: &[usize], cur: Option<usize>, waiting: impl Fn(
     }
 
 #[allow(clippy::too_many_arguments)]
+/// 分離ウィンドウにあるゲームなら、その窓を前に出してタブを切り替える（分離していなければ false）
+pub(crate) fn show_detached(sessions: &[Session], settings: &config::Settings, sid: usize) -> bool {
+    let Some(wid) = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.detached_win) else { return false };
+    window_detach::set_active(wid, sid);
+    window_detach::focus(wid);
+    window_detach::mark_foreground(wid);
+    layout_detached_windows(sessions, settings);
+    true
+}
+
 pub(crate) fn switch_view(
     window: &Window,
     launcher_host: &Option<winutil::ChildHost>,
@@ -717,6 +863,13 @@ pub(crate) fn switch_view(
     next_mode: ViewMode,
 ) {
     close_modals(launcher_wv, sessions, *view_mode, menu_open, help_open);
+    // 分離ウィンドウのゲームは本体には無い。本体を 1 本表示にすると真っ黒になるので、その窓を前へ出す
+    if let ViewMode::Single(id) = next_mode {
+        if show_detached(sessions, settings, id) {
+            mru_note(id);
+            return;
+        }
+    }
     *view_mode = next_mode;
     if let ViewMode::Single(id) = next_mode {
         mru_note(id);
@@ -746,6 +899,39 @@ pub(crate) fn switch_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shot_area_leaves_out_the_bar_and_centers() {
+        // 1280x756 の窓（下 36px はキーバー）に 960x640 のゲーム：高さで決まり、左右に余白
+        let a = centered_shot_area(1280.0, 756.0, 720.0, 720.0 / 640.0, 960.0, 640.0, true);
+        assert!((a.origin.0 - (1280.0 / 1.125 - 960.0) / 2.0).abs() < 1e-6);
+        assert!(a.origin.1.abs() < 1e-6);
+        assert!((a.css_h - 756.0 / 1.125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cycle_stays_among_the_games_in_the_main_window() {
+        assert_eq!(cycle_sid(&[1, 3, 4], Some(1), true), Some(3));
+        assert_eq!(cycle_sid(&[1, 3, 4], Some(1), false), Some(4));
+        // 今のゲーム（2）が分離ウィンドウへ移っていて並びに無い
+        assert_eq!(cycle_sid(&[1, 3], Some(2), true), Some(1));
+        assert_eq!(cycle_sid(&[1, 3], None, false), Some(3));
+        assert_eq!(cycle_sid(&[], Some(1), true), None);
+    }
+
+    #[test]
+    fn closing_a_game_stops_only_its_own_recording() {
+        let mut st = recorder::RecorderUiState { is_recording: true, target_sid: Some(1), ..Default::default() };
+        assert!(main_recorder_uses(&st, 1, true));
+        assert!(!main_recorder_uses(&st, 2, true), "別のゲームの録画は止めない");
+        // 全画面録画は、ほかのゲームが残っていれば続ける
+        st.target_sid = None;
+        assert!(!main_recorder_uses(&st, 1, true));
+        assert!(main_recorder_uses(&st, 1, false));
+        let st = recorder::RecorderUiState { replay_active: true, target_sid: Some(2), ..Default::default() };
+        assert!(main_recorder_uses(&st, 2, true));
+        assert!(!main_recorder_uses(&st, 1, true));
+    }
 
     #[test]
     fn next_waiting_goes_round_and_skips_current() {

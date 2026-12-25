@@ -276,7 +276,6 @@ fn main() -> wry::Result<()> {
             gpu.map(|(n, v)| format!("（{n}・VRAM {} GB）", (v + 512) / 1024)).unwrap_or_default()
         ));
     }
-    shots::SHOT_BY_GAME.store(settings.shot_by_game, Ordering::Relaxed);
     let mut games = config::load_games(&dir);
     config::track_shared(&dir, &settings, &games);
     // 本体と別ウィンドウのうち、通知を出す 1 つ
@@ -293,18 +292,14 @@ fn main() -> wry::Result<()> {
     // v1.3.0 専ブラ機能（デイリー・スタミナ・周回）
     let mut kit = sidekit::KitData::load(&dir);
     features::marks::load(&dir);
-    window_detach::snap::set_enabled(settings.snap_detached);
-    features::fast_cors::set_enabled(settings.any_fast_cors(&games));
+    app_layout::apply_settings_everywhere(&settings, &games);
     features::fast_cors::set_dir(dir.clone(), &["millennium-war.net"]);
-    features::hotkeys::set_active(&settings.hotkeys);
-    features::padmap::set_active(&settings.padmap);
     // ゲーム画面の表示範囲（ページの点）。コントローラー・キー割り当てのクリック位置に使う
     let mut pad_rects: HashMap<usize, (f64, f64, f64, f64)> = HashMap::new();
     features::storage_rot::maybe_cleanup_async(&dir, &settings.recording.resolve_output_dirs(&dir).0, &settings.storage_rot);
     if !opt.child {
         crash_dumps::prune_async(webview_dir.clone(), dir.join("udf_isolated"));
     }
-    sidekit::apply_cfg(&settings.kit);
     let mut kit_tick: u32 = 0;
     // 裏へ回ってからメモリを返し終えた専用環境（ブラウザープロセスの番号）
     let mut iso_trimmed: Vec<u32> = Vec::new();
@@ -1497,6 +1492,7 @@ fn main() -> wry::Result<()> {
             ), rec_ui_now.target_sid, rec_ui_now.is_recording || rec_ui_now.replay_active),
             "session_vol": cur_sess.map(|s| page_vol(settings, s)).unwrap_or(active_vol_f),
             "css_filter": eff_css,
+            "bar_color": settings.bar_color,
             "gpu_capture": single_gpu_allowed,
             "fps_report": settings.freeze_guard.draw_hang_detect_enabled,
             "multi_view": false,
@@ -1814,6 +1810,7 @@ fn main() -> wry::Result<()> {
                 "on_close_detached": settings.window_detach.on_close_detached,
                 "show_tab_bar_single": settings.window_detach.show_tab_bar_single,
                 "remember_detached_bounds": settings.window_detach.remember_detached_bounds,
+                "separate_audio": settings.window_detach.separate_audio,
             },
             "detached_count": window_detach::count(),
             "idle_active": features::idle::is_active(),
@@ -2021,6 +2018,8 @@ fn main() -> wry::Result<()> {
                         if let Some(sess) = sessions.iter_mut().find(|s| s.sid == sid) {
                             let is_external = sess.entry.as_ref().map(|g| !g.is_dmm()).unwrap_or(false);
                             sess.on_game_host = is_external || on_game;
+                            // 手で読み直したときも「読み直したばかり」にする（予防の読み直しがすぐ重ならないように）
+                            sess.fresh_at = Instant::now();
                             // 入力欄にカーソルがあるまま読み直すと、割り当てが止まったままになる
                             features::padmap::set_typing(false);
                             sess.last_applied_zoom.set(-1.0);
@@ -2042,6 +2041,7 @@ fn main() -> wry::Result<()> {
                                             sess.cur_ox = found.offset_x;
                                             sess.cur_oy = found.offset_y;
                                             sess.muted = found.muted;
+                                            sess.volume = found.volume;
                                             settings.last_game_key = found.key();
                                             settings.save(&dir);
                                             sess.entry = Some(found);
@@ -2070,10 +2070,9 @@ fn main() -> wry::Result<()> {
                                 sess.unregistered_game = false;
                                 session_stalls.remove(&sid);
                             }
-                            if settings.keep_bg_active {
-                                if let Some(c) = sess.core.as_ref() {
-                                    set_webview_focus_emulation(c, true);
-                                }
+                            // ゲームごとの「裏でも動かす」の設定が全体の設定より優先（移動した先のゲームの設定で当て直す）
+                            if let Some(c) = sess.core.as_ref() {
+                                set_webview_focus_emulation(c, settings.effective_keep_bg_active(sess.entry.as_ref()));
                             }
                         }
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
@@ -2165,7 +2164,9 @@ fn main() -> wry::Result<()> {
                                 .map(|t| t.elapsed() >= Duration::from_secs(15))
                                 .unwrap_or(false)
                             {
-                                if settings.mem_auto_reload {
+                                // 録画・リプレイ待機中のゲームは読み直さない（ほかの自動の読み直しと同じ）。そのときは下の知らせだけ出す
+                                let busy = target_sid_for_focus(view_mode, focused_sid, &sessions).map(|id| recorder.is_busy_for_sid(id)).unwrap_or(false);
+                                if settings.mem_auto_reload && !busy {
                                     let can_reload = last_auto_reload
                                         .map(|t| t.elapsed() >= AUTO_RELOAD_GAP)
                                         .unwrap_or(true);
@@ -2426,10 +2427,7 @@ fn main() -> wry::Result<()> {
                         || kind == COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED.0
                     {
                         if let WebViewId::Session(sid) = from {
-                            if recorder.is_busy_for_sid(sid) {
-                                recorder.stop_recording();
-                                recorder.stop_replay(false);
-                            }
+                            app_layout::stop_recorders_of(&recorder, &solo_recs, sid, sessions.iter().any(|s| s.sid != sid), false);
                         } else if recorder.ui_state().is_recording {
                             recorder.stop_recording();
                         }
@@ -2945,7 +2943,10 @@ fn main() -> wry::Result<()> {
                                         fkey_edge, bar_height(settings.show_keybar), game_only_js(),
                                         effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                     ) {
-                                        Ok(sess) => {
+                                        Ok(mut sess) => {
+                                            // タイルの消音・音量は、作り直しても引き継ぐ（消していたゲームが急に鳴らないように）
+                                            sess.muted = sessions[idx].muted;
+                                            sess.volume = sessions[idx].volume;
                                             let old = std::mem::replace(&mut sessions[idx], sess);
                                             drop(old);
                                             session_stalls.remove(&sid);
@@ -3502,6 +3503,7 @@ fn main() -> wry::Result<()> {
                             }
                         }
                         if need_focus_win {
+                            app_layout::end_boss_hide(boss_hidden, &recorder, view_mode);
                             boss_hidden = false;
                             hidden_in_tray = false;
                             if !settings.minimize_to_tray {
@@ -3510,6 +3512,10 @@ fn main() -> wry::Result<()> {
                             window.set_visible(true);
                             window.set_minimized(false);
                             window.set_focus();
+                            // 分離ウィンドウのゲームなら、本体の表示は変えずにその窓を前へ出す
+                            if target_switch_sid.map(|t| app_layout::show_detached(&sessions, &settings, t)).unwrap_or(false) {
+                                target_switch_sid = None;
+                            }
                             if let Some(tsid) = target_switch_sid {
                                 let next_vm = if view_mode == ViewMode::MultiView {
                                     focused_sid = Some(tsid);
@@ -3798,6 +3804,7 @@ fn main() -> wry::Result<()> {
                         native_host::mixer_at_cursor(mixer_json(&sessions, &settings));
                     }
                     winutil::TrayAction::Show => {
+                        app_layout::end_boss_hide(boss_hidden, &recorder, view_mode);
                         boss_hidden = false;
                         hidden_in_tray = false;
                         if !settings.minimize_to_tray {
@@ -3807,6 +3814,7 @@ fn main() -> wry::Result<()> {
                         window.set_minimized(false);
                         window.set_focus();
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                        sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_display(
                             &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
                             &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
@@ -3814,6 +3822,7 @@ fn main() -> wry::Result<()> {
                         refresh_loading_hud(main_hwnd, view_mode, &sessions, &session_loads, &settings, boss_hidden || hidden_in_tray);
                     }
                     winutil::TrayAction::Launcher => {
+                        app_layout::end_boss_hide(boss_hidden, &recorder, view_mode);
                         boss_hidden = false;
                         hidden_in_tray = false;
                         tray.hide();
@@ -3831,6 +3840,7 @@ fn main() -> wry::Result<()> {
                                 &mut menu_open, &mut help_open, is_fullscreen, ViewMode::Launcher,
                             );
                             apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
+                            sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                             push_launcher(
                                 &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
                                 focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
@@ -3844,8 +3854,13 @@ fn main() -> wry::Result<()> {
                         }
                     }
                     winutil::TrayAction::ToggleMute => {
-                        settings.muted = !settings.muted;
-                        settings.save(&dir);
+                        if features::idle::start_muted() {
+                            // --mute で始めた消音を解く（F4 と同じ。設定は変えない）
+                            features::idle::set_start_muted(false);
+                        } else {
+                            settings.muted = !settings.muted;
+                            settings.save(&dir);
+                        }
                         apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                         sync_display(
@@ -3858,20 +3873,8 @@ fn main() -> wry::Result<()> {
                         let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleClickThrough));
                     }
                     winutil::TrayAction::Exit => {
-                        window.set_visible(false);
-                        winutil::hide_all_tops();
-                        upscaler.shutdown();
-                        for (_, r) in solo_recs.values_mut() {
-                        r.stop_and_finalize(Duration::from_secs(3));
-                    }
-                    recorder.stop_and_finalize(Duration::from_secs(3));
-                        tray.shutdown();
-                        discord_rpc.shutdown();
-                        bg_worker::flush(Duration::from_millis(1500));
-                        winutil::exit_after(500);
-                        native_ui::shutdown();
-                        bench_log::flush();
-                        *control_flow = ControlFlow::Exit;
+                        // 窓の × と同じ終わり方にする（窓の位置・前回のゲーム・プレイ時間などの保存を飛ばさない）
+                        app_layout::request_close(main_hwnd);
                     }
                 },
                 UserEvent::Pad(o) => match o {
@@ -4019,27 +4022,12 @@ fn main() -> wry::Result<()> {
                         let _ = proxy.send_event(UserEvent::Hotkey(HotkeyAction::ToggleClipRec));
                         return;
                     }
-                    let bh = bar_height(settings.show_keybar);
                     if let Some(s) = target_sid_for_focus(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter().find(|x| x.sid == id)) {
                         if let Some(c) = s.core.as_ref() {
                             clip_in_flight = true;
-                            let entry = s.entry.as_ref();
-                            let eff_int = settings.effective_integer_scale(entry);
-                            let gw = s.cur_w.max(320) as f64;
-                            let gh = s.cur_h.max(240) as f64;
-                            let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
-                            if view_mode == ViewMode::MultiView {
-                                let tiles = compute_tiles(&window, &sessions, &settings, spotlight_sid, is_fullscreen);
-                                if let Some(t) = tiles.iter().find(|x| x.sid == s.sid) {
-                                    let z = if s.on_game_host && s.game_only { fit_zoom_area(t.w as f64, t.game_h() as f64, eff_int, gw, gh) } else { 1.0 };
-                                    let ox = ((t.w as f64 / z) - gw).max(0.0) / 2.0;
-                                    let oy = ((t.game_h() as f64 / z) - gh).max(0.0) / 2.0;
-                                    cdp_clip_frame(c, &proxy, Some(s.sid), (ox, oy), t.w as f64 / z, t.game_h() as f64 / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
-                                }
-                            } else {
-                                let z = (if !s.on_game_host { 1.0 } else { fit_zoom(&window, s.game_only, eff_int, bh, gw, gh) }).max(0.1);
-                                let origin = game_origin(&window, s.game_only, eff_int, false, bh, gw, gh);
-                                cdp_clip_frame(c, &proxy, Some(s.sid), origin, sz.width / z, sz.height / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
+                            match app_layout::shot_area(&window, &sessions, &settings, view_mode, spotlight_sid, is_fullscreen, s) {
+                                Some(a) => cdp_clip_frame(c, &proxy, Some(s.sid), a.origin, a.css_w, a.css_h, s.cur_w, s.cur_h, a.crop),
+                                None => clip_in_flight = false,
                             }
                         }
                     }
@@ -4501,13 +4489,9 @@ fn main() -> wry::Result<()> {
                         if !sessions.is_empty() && !is_child_window {
                             gpu_runtime_paused = false;
                             let cur = target_sid_for_focus(view_mode, focused_sid, &sessions);
-                            let idx = cur.and_then(|id| sessions.iter().position(|s| s.sid == id)).unwrap_or(0);
-                            let next_idx = if matches!(act, HotkeyAction::CycleNext) {
-                                (idx + 1) % sessions.len()
-                            } else {
-                                (idx + sessions.len() - 1) % sessions.len()
-                            };
-                            let nsid = sessions[next_idx].sid;
+                            // 分離ウィンドウのゲームは本体に無いので飛ばす（1 本表示にすると真っ黒になる）
+                            let main_sids: Vec<usize> = sessions.iter().filter(|s| s.detached_win.is_none()).map(|s| s.sid).collect();
+                            let Some(nsid) = app_layout::cycle_sid(&main_sids, cur, matches!(act, HotkeyAction::CycleNext)) else { return };
                             if view_mode == ViewMode::MultiView {
                                 focused_sid = Some(nsid);
                                 if let Some(s) = sessions.iter().find(|x| x.sid == nsid) {
@@ -4523,7 +4507,7 @@ fn main() -> wry::Result<()> {
                                     &upscaler, &settings, menu_open, help_open, is_fullscreen, hidden_in_tray, is_focused, gpu_runtime_paused,
                                 );
                             } else {
-                                if let Some(s) = sessions.get(next_idx) {
+                                if let Some(s) = sessions.iter().find(|s| s.sid == nsid) {
                                     if settings.auto_optimal_res && s.on_game_host {
                                         let _ = apply_optimal_window_size(&window, s.cur_w, s.cur_h, &settings, is_fullscreen);
                                     }
@@ -4586,6 +4570,11 @@ fn main() -> wry::Result<()> {
                     HotkeyAction::JumpIndex(idx) => {
                         if let Some(s) = sessions.get(idx) {
                             let nsid = s.sid;
+                            // 分離ウィンドウのゲームは、本体の表示を変えずにその窓を前へ出す
+                            if sessions.iter().any(|s| s.sid == nsid && s.detached_win.is_some()) {
+                                let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "launcher_switch_session", "sid": nsid }).to_string() });
+                                return;
+                            }
                             if !is_child_window {
                                 gpu_runtime_paused = false;
                                 if settings.auto_optimal_res && s.on_game_host && view_mode != ViewMode::MultiView {
@@ -4746,7 +4735,8 @@ fn main() -> wry::Result<()> {
                     }
                     0x75 => {
                         gpu_runtime_paused = false;
-                        if let Some(sess) = active_sid_of(view_mode).and_then(|id| sessions.iter_mut().find(|s| s.sid == id)) {
+                        // 全体管理ビューで選んでいるゲーム・前に出している分離ウィンドウのゲームの個別画質も戻す
+                        if let Some(sess) = target_sid_for_focus(view_mode, focused_sid, &sessions).and_then(|id| sessions.iter_mut().find(|s| s.sid == id)) {
                             if let Some(cur) = sess.entry.as_mut() {
                                 if cur.has_custom_quality() {
                                     cur.gpu_upscale = Some("off".into());
@@ -4892,7 +4882,9 @@ fn main() -> wry::Result<()> {
                             let entry = s.entry.as_ref();
                             let eff_gpu = settings.effective_gpu_upscale(entry);
                             let gpu_mode = upscale::GpuMode::parse(eff_gpu);
+                            // 分離ウィンドウのゲームは超解像の対象外。ここで頼むと本体の別のゲームが写る
                             let gpu_active = !gpu_runtime_paused
+                                && s.detached_win.is_none()
                                 && view_mode != ViewMode::MultiView
                                 && gpu_mode != upscale::GpuMode::Off
                                 && s.on_game_host
@@ -4901,39 +4893,8 @@ fn main() -> wry::Result<()> {
                             if gpu_active && settings.shot_upscaled {
                                 upscaler.request_screenshot();
                             } else if let Some(c) = s.core.as_ref() {
-                                let bh = bar_height(settings.show_keybar);
-                                let eff_int = settings.effective_integer_scale(entry);
-                                let gw = s.cur_w.max(320) as f64;
-                                let gh = s.cur_h.max(240) as f64;
-                                let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
-                                if let Some(info) = s.detached_win.and_then(window_detach::info) {
-                                    let lw = info.inner.width as f64 / info.dpi.max(0.5);
-                                    let lh = info.inner.height as f64 / info.dpi.max(0.5);
-                                    let avail = (lh - bh).max(160.0);
-                                    let z = if s.on_game_host && s.game_only { fit_zoom_area(lw, avail, eff_int, gw, gh) } else { 1.0 };
-                                    let ox = ((lw / z) - gw).max(0.0) / 2.0;
-                                    let oy = ((avail / z) - gh).max(0.0) / 2.0;
-                                    cdp_shot(c, &proxy, Some(s.sid), (ox, oy), lw / z, lh / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
-                                } else if view_mode == ViewMode::MultiView {
-                                    let tiles = compute_tiles(&window, &sessions, &settings, spotlight_sid, is_fullscreen);
-                                    if let Some(t) = tiles.iter().find(|x| x.sid == s.sid) {
-                                        let z = if s.on_game_host && s.game_only {
-                                            fit_zoom_area(t.w as f64, t.game_h() as f64, eff_int, gw, gh)
-                                        } else {
-                                            1.0
-                                        };
-                                        let ox = ((t.w as f64 / z) - gw).max(0.0) / 2.0;
-                                        let oy = ((t.game_h() as f64 / z) - gh).max(0.0) / 2.0;
-                                        cdp_shot(c, &proxy, Some(s.sid), (ox, oy), t.w as f64 / z, t.game_h() as f64 / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
-                                    }
-                                } else if s.on_game_host && s.game_only && settings.stretch_fill && !eff_int {
-                                    let avail_h = (sz.height - bh).max(160.0);
-                                    let sy = (avail_h / gh.max(1.0)).clamp(0.4, 4.0);
-                                    cdp_shot(c, &proxy, Some(s.sid), (0.0, 0.0), gw, (sz.height / sy).max(gh), s.cur_w, s.cur_h, true);
-                                } else {
-                                    let z = (if !s.on_game_host { 1.0 } else { fit_zoom(&window, s.game_only, eff_int, bh, gw, gh) }).max(0.1);
-                                    let origin = game_origin(&window, s.game_only, eff_int, false, bh, gw, gh);
-                                    cdp_shot(c, &proxy, Some(s.sid), origin, sz.width / z, sz.height / z, s.cur_w, s.cur_h, s.on_game_host && s.game_only);
+                                if let Some(a) = app_layout::shot_area(&window, &sessions, &settings, view_mode, spotlight_sid, is_fullscreen, s) {
+                                    cdp_shot(c, &proxy, Some(s.sid), a.origin, a.css_w, a.css_h, s.cur_w, s.cur_h, a.crop);
                                 }
                             }
                         }
@@ -5162,6 +5123,9 @@ fn main() -> wry::Result<()> {
                         Some("mv_close_all") => {
                             recorder.stop_recording();
                             recorder.stop_replay(true);
+                            for (_, r) in solo_recs.values() {
+                                r.stop_recording();
+                            }
                             let count = sessions.len();
                             for s in &sessions {
                                 let _ = watch_tx.send(WatchCmd::RemoveSession(s.sid));
@@ -5580,6 +5544,11 @@ fn main() -> wry::Result<()> {
                                         }
                                     };
                                     if let Some(sid) = target_sid {
+                                        // 分離ウィンドウのゲームは、本体の表示を変えずにその窓を前へ出す
+                                        if sessions.iter().any(|s| s.sid == sid && s.detached_win.is_some()) {
+                                            let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "launcher_switch_session", "sid": sid }).to_string() });
+                                            return;
+                                        }
                                         if view_mode != ViewMode::MultiView && settings.auto_optimal_res {
                                             if let Some(s) = sessions.iter().find(|x| x.sid == sid) {
                                                 let _ = apply_optimal_window_size(&window, s.cur_w, s.cur_h, &settings, is_fullscreen);
@@ -5790,6 +5759,11 @@ fn main() -> wry::Result<()> {
                         Some("jump_game_key") => {
                             let key = v["key"].as_str().unwrap_or("");
                             if let Some(tsid) = sessions.iter().find(|s| s.key() == key).map(|s| s.sid) {
+                                // 分離ウィンドウのゲームは、本体の表示を変えずにその窓を前へ出す
+                                if sessions.iter().any(|s| s.sid == tsid && s.detached_win.is_some()) {
+                                    let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: json!({ "t": "launcher_switch_session", "sid": tsid }).to_string() });
+                                    return;
+                                }
                                 let next_vm = if view_mode == ViewMode::MultiView {
                                     focused_sid = Some(tsid);
                                     ViewMode::MultiView
@@ -7182,7 +7156,9 @@ fn main() -> wry::Result<()> {
                                     fkey_edge, bar_height(settings.show_keybar), game_only_js(),
                                     effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                 ) {
-                                    Ok(sess) => {
+                                    Ok(mut sess) => {
+                                        sess.muted = sessions[idx].muted;
+                                        sess.volume = sessions[idx].volume;
                                         let old = std::mem::replace(&mut sessions[idx], sess);
                                         drop(old);
                                         // 古いプロセスに付けた CPU 上限・極小リサイズの覚えを捨てる
@@ -7352,11 +7328,7 @@ fn main() -> wry::Result<()> {
                         Some("launcher_switch_session") => {
                             if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
                                 // 分離ウィンドウにあるゲームは、その窓を前に出してタブを切り替える
-                                if let Some(wid) = sessions.iter().find(|s| s.sid == sid).and_then(|s| s.detached_win) {
-                                    window_detach::set_active(wid, sid);
-                                    window_detach::focus(wid);
-                                    window_detach::mark_foreground(wid);
-                                    layout_detached_windows(&sessions, &settings);
+                                if app_layout::show_detached(&sessions, &settings, sid) {
                                     apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                     sync_display(
                                         &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
@@ -7385,10 +7357,7 @@ fn main() -> wry::Result<()> {
                         }
                         Some("launcher_close_session") => {
                             if let Some(sid) = v["sid"].as_u64().map(|n| n as usize) {
-                                if recorder.is_busy_for_sid(sid) {
-                                    recorder.stop_recording();
-                                    recorder.stop_replay(true);
-                                }
+                                app_layout::stop_recorders_of(&recorder, &solo_recs, sid, sessions.iter().any(|s| s.sid != sid), true);
                                 let closed_name = sessions.iter().find(|s| s.sid == sid).map(|s| s.label());
                                 let _ = watch_tx.send(WatchCmd::RemoveSession(sid));
                                 session_stalls.remove(&sid);
@@ -7454,8 +7423,14 @@ fn main() -> wry::Result<()> {
                                     (entry, url, nm)
                                 });
                                 if let Some((entry, url, nm)) = old_info {
+                                    app_layout::stop_recorders_of(&recorder, &solo_recs, sid, sessions.iter().any(|s| s.sid != sid), true);
                                     let was_mv = view_mode == ViewMode::MultiView;
-                                    if !was_mv {
+                                    // タイルの並びとタイルの消音は、開き直しても変えない
+                                    let old_idx = sessions.iter().position(|s| s.sid == sid).unwrap_or(sessions.len());
+                                    let old_muted = sessions.get(old_idx).map(|s| s.muted);
+                                    let old_win = sessions.get(old_idx).and_then(|s| s.detached_win);
+                                    let old_bounds = old_win.and_then(window_detach::outer_bounds);
+                                    if !was_mv && old_win.is_none() {
                                         switch_view(
                                             &window, &launcher_host, &launcher_wv, &sessions, &settings,
                                             &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
@@ -7479,17 +7454,30 @@ fn main() -> wry::Result<()> {
                                         fkey_edge, bar_height(settings.show_keybar), game_only_js(),
                                         effective_cdp, effective_runtime, eff_muted, &mut isolated_envs, &dir,
                                     ) {
-                                        Ok(sess) => {
-                                            sessions.push(sess);
+                                        Ok(mut sess) => {
+                                            if let Some(m) = old_muted {
+                                                sess.muted = m;
+                                            }
+                                            sessions.insert(old_idx.min(sessions.len()), sess);
                                             spawn_volume_apply(settings.volume, 700, settings.master_volume_internal);
                                             if spotlight_sid == Some(sid) { spotlight_sid = Some(new_sid); }
                                             if focused_sid == Some(sid) { focused_sid = Some(new_sid); }
-                                            let next_vm = if was_mv { ViewMode::MultiView } else { ViewMode::Single(new_sid) };
+                                            // 分離ウィンドウのゲームのときは、本体の表示は変えない
+                                            let next_vm = if was_mv || old_win.is_some() { view_mode } else { ViewMode::Single(new_sid) };
                                             switch_view(
                                                 &window, &launcher_host, &launcher_wv, &sessions, &settings,
                                                 &mut view_mode, &mut focused_sid, &mut last_single_sid, spotlight_sid,
                                                 &mut menu_open, &mut help_open, is_fullscreen, next_vm,
                                             );
+                                            // 分離ウィンドウにあったゲームは、元の窓（閉じていれば同じ場所の新しい窓）へ戻す
+                                            if let Some(wid) = old_win {
+                                                let body = if window_detach::info(wid).is_some() {
+                                                    json!({ "t": "detach_move", "sid": new_sid, "target": "win", "win": wid })
+                                                } else {
+                                                    json!({ "t": "detach_move", "sid": new_sid, "target": "new", "bounds": old_bounds })
+                                                };
+                                                let _ = proxy.send_event(UserEvent::Ipc { from: WebViewId::Launcher, body: body.to_string() });
+                                            }
                                             notice = Some((
                                                 format!("「{nm}」を再起動しました"),
                                                 Instant::now() + Duration::from_secs(4),
@@ -8561,6 +8549,10 @@ fn main() -> wry::Result<()> {
                             }
                             if let Some(b) = v["muted"].as_bool() {
                                 settings.muted = b;
+                                if !b {
+                                    // --mute で始めた消音も一緒に解く（解かないと「音あり」にしても鳴らない）
+                                    features::idle::set_start_muted(false);
+                                }
                                 apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                 sync_recorder_mute(&recorder, &sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                             }
@@ -8661,6 +8653,7 @@ fn main() -> wry::Result<()> {
                             if let Some(b) = v["always_on_top"].as_bool() {
                                 settings.always_on_top = b;
                                 window.set_always_on_top(b);
+                                window_detach::set_all_always_on_top(b);
                             }
                             if let Some(b) = v["show_keybar"].as_bool() {
                                 settings.show_keybar = b;
@@ -8668,6 +8661,13 @@ fn main() -> wry::Result<()> {
                                 if (new_bh - old_bh).abs() > 0.5 && !window.is_maximized() && !is_fullscreen {
                                     let sz = window.inner_size().to_logical::<f64>(window.scale_factor());
                                     window.set_inner_size(LogicalSize::new(sz.width, (sz.height + (new_bh - old_bh)).max(360.0)));
+                                }
+                                // 最大化・全画面では大きさが変わらず置き直しが来ないので、ここでタイルを並べ直す
+                                if view_mode == ViewMode::MultiView {
+                                    layout_views(
+                                        &window, &launcher_host, &launcher_wv, &sessions, &settings,
+                                        view_mode, spotlight_sid, menu_open, help_open, is_fullscreen,
+                                    );
                                 }
                             }
                             if let Some(b) = v["launch_new_window"].as_bool() { settings.launch_new_window = b; }
@@ -9035,14 +9035,17 @@ fn main() -> wry::Result<()> {
                             if let Some((new_games, new_settings, new_timers, new_groups)) = ok {
                                 games = new_games;
                                 settings = new_settings;
-                                features::padmap::set_active(&settings.padmap);
-                                adblock::set_dmm_block(settings.strip_outer_iframes);
                                 timers = new_timers;
                                 groups = new_groups;
                                 gpu_runtime_paused = false;
+                                // 起動時に一度だけ配っている設定も配り直す（しないと再起動するまで前の設定のまま動く）
+                                app_layout::apply_settings_everywhere(&settings, &games);
+                                auto_reload_secs = settings.auto_reload_secs;
+                                tray.set_always(settings.tray_always);
+                                spawn_volume_apply(settings.volume, 0, settings.master_volume_internal);
                                 disabled_fkeys.store(settings.disabled_fkeys, Ordering::Relaxed);
                                 window.set_always_on_top(settings.always_on_top);
-                        window_detach::set_all_always_on_top(settings.always_on_top);
+                                window_detach::set_all_always_on_top(settings.always_on_top);
                                 winutil::apply_window_opacity_and_passthrough(main_hwnd, settings.win_opacity, click_through);
                                 apply_effective_mute(&sessions, &settings, is_focused, boss_hidden, view_mode, focused_sid);
                                 push_launcher(
@@ -9692,6 +9695,11 @@ fn main() -> wry::Result<()> {
                 }
                 WindowEvent::Focused(f) => {
                     is_focused = f;
+                    // 隠している間に exe をもう一度起動すると、別のプロセスが窓だけを前へ出す。
+                    // 隠した扱いのまま（消音・超解像の停止など）にならないよう、トレイから出したときと同じ後始末をする
+                    if f && (boss_hidden || hidden_in_tray) && window.is_visible() {
+                        let _ = proxy.send_event(UserEvent::Tray(winutil::TrayAction::Show));
+                    }
                     // 全画面のアプリから戻ったら、見回りを待たずにすぐ元の速さへ戻す（待つと最大 4 秒ほど 15fps のまま）
                     if f && yield_state.release() {
                         features::idle::set_yield(false, false);

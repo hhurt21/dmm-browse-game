@@ -513,18 +513,18 @@ pub fn cdp_clip_frame(
     let p = HSTRING::from(r#"{"format":"png","fromSurface":true}"#);
     let px = proxy.clone();
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |res, json| {
-        if res.is_ok() && !json.is_empty() {
-            let _ = px.send_event(UserEvent::ClipFrame {
-                sid,
-                json,
-                origin,
-                css_w,
-                css_h,
-                game_w,
-                game_h,
-                crop,
-            });
-        }
+        // 失敗も空で知らせる（知らせないと「撮影待ち」のまま、残りの時間を 1 枚も撮れない）
+        let json = if res.is_ok() { json } else { String::new() };
+        let _ = px.send_event(UserEvent::ClipFrame {
+            sid,
+            json,
+            origin,
+            css_w,
+            css_h,
+            game_w,
+            game_h,
+            crop,
+        });
         Ok(())
     }));
     unsafe {
