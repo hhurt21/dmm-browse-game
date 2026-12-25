@@ -1,0 +1,22 @@
+name: tmp-measure
+on: { pull_request: }
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ github.event.pull_request.head.sha }}" }
+      - uses: actions/checkout@v4
+        with: { ref: main, path: base }
+      - uses: dtolnay/rust-toolchain@stable
+      - shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = "$env:RUNNER_TEMP\t"
+          $env:CARGO_PROFILE_RELEASE_LTO = "off"; $env:CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+          Push-Location base; cargo build --release; Pop-Location
+          Copy-Item "$env:RUNNER_TEMP\t\release\browser-game-launcher.exe" "$env:RUNNER_TEMP\base.exe"
+          cargo build --release
+          Copy-Item "$env:RUNNER_TEMP\t\release\browser-game-launcher.exe" "$env:RUNNER_TEMP\head.exe"
+          Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}' -ErrorAction SilentlyContinue | Select-Object pv
+          node tmp_measure/run.mjs "$env:RUNNER_TEMP\base.exe" "$env:RUNNER_TEMP\head.exe"
