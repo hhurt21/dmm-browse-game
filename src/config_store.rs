@@ -176,7 +176,8 @@ fn keep_broken_copy(path: &Path, bytes: &[u8]) {
 /// 控えがあるのに本体が無いのは、別の窓が入れ替えている途中のことがあるので、少しだけ待って見直す
 fn read_main(path: &Path) -> io::Result<Vec<u8>> {
     let mut r = with_retry(|| fs::read(path));
-    for wait in [20u64, 60, 120] {
+    // 混んでいる PC では入れ替えに 0.2 秒以上かかることがある。早く諦めると既定値で始まり、設定が消えたように見える
+    for wait in [20u64, 60, 120, 250, 500] {
         match &r {
             Err(e) if e.kind() == io::ErrorKind::NotFound && backup_path(path, 1).exists() => {
                 std::thread::sleep(Duration::from_millis(wait));
