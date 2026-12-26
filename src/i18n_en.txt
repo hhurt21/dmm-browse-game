@@ -2086,3 +2086,5 @@ PC 版ゲームの題名が自動で付かなくなっていた不具合を修�
 ラグの印と画面をログに記録しました	Logged a lag mark and a picture of the screen
 「{}」のメモリが残り少なくなりました（{}/{} MB）。区切りのよい所で F5 で読み直してください	"{}" is running low on its own memory ({}/{} MB). Press F5 to reload at a good stopping point
 「{}」の中身が止まりました（メモリ {}/{} MB）。F5 で読み直してください	"{}" has stopped inside (memory {}/{} MB). Press F5 to reload
+ゲームのメモリが上限に近づいたら、F5 での読み直しをすすめる知らせを追加（一部のゲームだけ）	Added a notice suggesting F5 when a game is close to its own memory limit (some games only)
+F8 の記録に、ゲーム画面・ゲームのメモリ・最後の通信を追加（固まったときの原因を調べるため）	F8 now also records the screen, game memory and last requests, to help find why a game froze
