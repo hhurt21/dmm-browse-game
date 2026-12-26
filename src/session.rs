@@ -349,6 +349,8 @@ pub struct Session {
     pub detached_win: Option<usize>,
     /// v1.0 7章：最後に描画の要求（FPS>0）が報告された時刻
     pub last_draw_at: Option<std::time::Instant>,
+    /// ゲーム自身のメモリ（上限が決まっているゲームだけ）
+    pub game_mem: crate::freeze_guard::GameMem,
     /// v1.0 7章：起動または最後に読み直した時刻（予防リフレッシュの基準）
     pub fresh_at: std::time::Instant,
     pub spawned_at: std::time::Instant,
@@ -564,6 +566,28 @@ pub fn clear_dmm_shell_cache(core: &ICoreWebView2) {
         "Storage.clearDataForOrigin",
         r#"{"origin":"https://play.games.dmm.co.jp","storageTypes":"cache_storage,service_workers"}"#,
     );
+}
+
+/// F8：止まったときの画面を logs に残す（原因を調べるため。新しい 10 枚だけ・外へは送らない）
+pub fn lag_shot(core: &ICoreWebView2, logs: std::path::PathBuf, name: String) {
+    let m = HSTRING::from("Page.captureScreenshot");
+    let p = HSTRING::from(r#"{"format":"png","fromSurface":true}"#);
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |res, json| {
+        if res.is_ok() {
+            std::thread::spawn(move || {
+                let png = serde_json::from_str::<serde_json::Value>(&json)
+                    .ok()
+                    .and_then(|v| crate::codec::base64_decode(v["data"].as_str()?));
+                if let Some(png) = png {
+                    crate::watch::save_lag_shot(&logs, &name, &png);
+                }
+            });
+        }
+        Ok(())
+    }));
+    unsafe {
+        let _ = core.CallDevToolsProtocolMethod(&m, &p, &done);
+    }
 }
 
 pub fn cdp_shot(
@@ -1116,6 +1140,7 @@ pub fn spawn_session_webview(
         raster_key: std::cell::Cell::new(0),
         detached_win: None,
         last_draw_at: None,
+        game_mem: Default::default(),
         fresh_at: std::time::Instant::now(),
         spawned_at: std::time::Instant::now(),
     })
@@ -1125,7 +1150,7 @@ pub fn spawn_session_webview(
 /// #31：ゲームのページ（WebView）から受けてよい連絡の種類。
 /// ランチャーの操作（ゲームの起動・削除・設定の書き換えなど）はアプリの中からだけ送るので、
 /// ページから同じ名前の連絡が来ても受けない
-const PAGE_MSG_TYPES: &[&str] = &["audio_level", "auto_full", "esc", "game_meta", "hard_reload", "mode", "pad_capture", "pad_editor_closed", "pad_rect", "pad_save", "pad_typing", "page_ready", "quick_add_current", "quick_add_detail", "rect_selected", "size", "tile_focus", "tile_fps"];
+const PAGE_MSG_TYPES: &[&str] = &["audio_level", "auto_full", "esc", "game_error", "game_mem", "game_meta", "hard_reload", "mode", "pad_capture", "pad_editor_closed", "pad_rect", "pad_save", "pad_typing", "page_ready", "quick_add_current", "quick_add_detail", "rect_selected", "size", "tile_focus", "tile_fps"];
 /// DMM のページ（dmm.com / dmm.co.jp）からだけ受ける連絡
 const DMM_ONLY_MSG_TYPES: &[&str] = &["quick_add_detail"];
 

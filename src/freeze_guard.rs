@@ -610,3 +610,61 @@ mod tests {
         assert_eq!(w.pick(30, &[(1, false, false), (3, false, true)], m(62)), Some(1));
     }
 }
+
+// ---- ゲーム自身のメモリ（上限が決まっているゲーム） ----
+
+/// 使用量がこの割合（%）を超えたら知らせる
+const GAME_MEM_WARN_PCT: u64 = 90;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GameMemAlert {
+    /// 上限が近い
+    Low,
+    /// メモリ切れなどでゲームの中身が止まった
+    Stopped,
+}
+
+/// ゲームが使っているメモリ（MB）。上限が決まっているゲームだけ、ページから届く
+#[derive(Clone, Copy, Default, Debug)]
+pub struct GameMem {
+    pub used: u32,
+    pub max: u32,
+    pub stopped: bool,
+    warned: bool,
+}
+
+impl GameMem {
+    /// 新しい数字を覚え、知らせることがあれば返す（同じことは 1 回だけ。読み直して減ったらまた知らせる）
+    pub fn note(&mut self, used: u32, max: u32, stopped: bool) -> Option<GameMemAlert> {
+        let newly_stopped = stopped && !self.stopped;
+        self.used = used;
+        self.max = max;
+        self.stopped = stopped;
+        if newly_stopped {
+            return Some(GameMemAlert::Stopped);
+        }
+        let near = max > 0 && used as u64 * 100 >= max as u64 * GAME_MEM_WARN_PCT;
+        let first = near && !self.warned && !stopped;
+        self.warned = near;
+        first.then_some(GameMemAlert::Low)
+    }
+}
+
+#[cfg(test)]
+mod game_mem_tests {
+    use super::*;
+
+    #[test]
+    fn warns_once_near_the_limit_and_again_after_reload() {
+        let mut m = GameMem::default();
+        assert_eq!(m.note(148, 768, false), None);
+        assert_eq!(m.note(691, 768, false), None, "90% の手前");
+        assert_eq!(m.note(692, 768, false), Some(GameMemAlert::Low));
+        assert_eq!(m.note(700, 768, false), None, "同じことは 1 回だけ");
+        assert_eq!(m.note(765, 768, true), Some(GameMemAlert::Stopped));
+        assert_eq!(m.note(765, 768, true), None);
+        assert_eq!(m.note(40, 768, false), None, "読み直した");
+        assert_eq!(m.note(700, 768, false), Some(GameMemAlert::Low));
+        assert_eq!(GameMem::default().note(0, 0, false), None);
+    }
+}

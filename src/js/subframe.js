@@ -439,6 +439,59 @@
       }
     };
 
+    // ゲームが止まったときに原因を調べるための知らせ（ログに残すだけ。ゲームの動きは変えない）
+    const tellDiag = (m) => {
+      try {
+        if (window.top === window) send(m);
+        else window.top.postMessage({ __dfpDiag: m }, "*");
+      } catch (e) {}
+    };
+    let errCount = 0;
+    let errSince = 0;
+    window.addEventListener("error", (ev) => {
+      if (!ev || !ev.message) return;
+      const now = Date.now();
+      if (now - errSince > 60000) {
+        errSince = now;
+        errCount = 0;
+      }
+      if (++errCount > 5) return;
+      let text = String(ev.message);
+      try { if (ev.error && ev.error.stack) text += " | " + ev.error.stack; } catch (e) {}
+      // アドレスの ? より後ろ（ログインの印が入ることがある）は残さない
+      tellDiag({ t: "game_error", text: text.replace(/[?#][^\s:)]*/g, "").slice(0, 400) });
+    });
+    // 使えるメモリの上限が決まっているゲーム（古い Emscripten 製）だけ、使用量の数字を見る。書き換えはしない
+    let memFixed = null;
+    let memLast = "";
+    setInterval(() => {
+      try {
+        const p = window.DYNAMICTOP_PTR;
+        const h = window.HEAP32;
+        if (typeof p !== "number" || !h || !h.length) return;
+        if (memFixed === null) {
+          const grow = window._emscripten_resize_heap;
+          memFixed = typeof grow === "function" && /abortOnCannotGrowMemory/.test(Function.prototype.toString.call(grow));
+        }
+        if (!memFixed) return;
+        const used = Math.round((h[p >> 2] >>> 0) / 1048576);
+        const max = Math.round(h.byteLength / 1048576);
+        const abort = window.ABORT === true;
+        const key = used + "/" + max + "/" + abort;
+        if (key === memLast) return;
+        memLast = key;
+        tellDiag({ t: "game_mem", used, max, abort });
+      } catch (e) {}
+    }, 15000);
+    if (window.top === window && window.__dfpMsgHub) {
+      window.__dfpMsgHub((ev) => {
+        const m = ev && ev.data && ev.data.__dfpDiag;
+        if (!m || typeof m !== "object") return;
+        if (m.t === "game_error") send({ t: "game_error", text: String(m.text).slice(0, 400) });
+        else if (m.t === "game_mem") send({ t: "game_mem", used: Number(m.used) || 0, max: Number(m.max) || 0, abort: m.abort === true });
+      });
+    }
+
     const origRAF = window.requestAnimationFrame;
     const origCAF = window.cancelAnimationFrame;
     if (typeof origRAF === "function" && typeof origCAF === "function") {
@@ -467,7 +520,11 @@
         rafCallbacks.clear();
         for (const [vid, cb] of batch) {
           if (pendingCancels.delete(vid)) continue;
-          try { cb(ts); } catch (e) {}
+          // エラーは握りつぶさず、ふつうのページと同じように知らせる（隠すと、ゲームが止まった理由が分からない）
+          try { cb(ts); } catch (e) {
+            if (typeof window.reportError === "function") window.reportError(e);
+            else setTimeout(() => { throw e; }, 0);
+          }
         }
       };
       window.requestAnimationFrame = function (cb) {

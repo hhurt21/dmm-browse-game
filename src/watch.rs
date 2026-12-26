@@ -84,6 +84,9 @@ fn split_url(url: &str) -> (String, String) {
     (host, path)
 }
 
+/// F8 で残す「最後に終わった通信」の数
+const RECENT_KEEP: usize = 12;
+
 struct Req {
     host: String,
     path: String,
@@ -423,6 +426,8 @@ struct SessionWatch {
     exc_window: Instant,
     burst: Option<Burst>,
     game_requests: u64,
+    /// 最後に終わった通信（F8 で残す。相手・場所・かかった秒だけ）
+    recent: std::collections::VecDeque<(Instant, Value)>,
 }
 
 impl SessionWatch {
@@ -435,7 +440,27 @@ impl SessionWatch {
             exc_window: Instant::now(),
             burst: None,
             game_requests: 0,
+            recent: Default::default(),
         }
+    }
+
+    fn note_done(&mut self, r: &Req, ok: bool) {
+        if self.recent.len() >= RECENT_KEEP {
+            self.recent.pop_front();
+        }
+        self.recent.push_back((Instant::now(), json!({
+            "host": r.host, "path": r.path, "type": r.kind, "status": r.status,
+            "secs": secs1(r.start.elapsed()), "ok": ok,
+        })));
+    }
+
+    /// 最後に終わった通信（新しい順。ago = 何秒前に終わったか）
+    fn recent_summary(&self) -> Value {
+        Value::Array(self.recent.iter().rev().map(|(at, v)| {
+            let mut v = v.clone();
+            v["ago"] = json!(secs1(at.elapsed()));
+            v
+        }).collect())
     }
 
     fn reset(&mut self) {
@@ -459,6 +484,32 @@ impl SessionWatch {
                 .collect(),
         )
     }
+}
+
+/// F8 の画面の名前（例：lag-2026-12-26_17-36-29.png）
+pub fn lag_shot_name() -> String {
+    let (_, t) = now_local();
+    format!("lag-{}.png", t.get(..19).unwrap_or(&t).replace(' ', "_").replace(':', "-"))
+}
+
+/// F8 の画面を残す。古いものは消して 10 枚までにする
+pub fn save_lag_shot(dir: &std::path::Path, name: &str, png: &[u8]) {
+    let _ = fs::create_dir_all(dir);
+    if fs::write(dir.join(name), png).is_err() {
+        return;
+    }
+    let mut old: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| is_lag_shot(p)).collect())
+        .unwrap_or_default();
+    old.ssort();
+    let extra = old.len().saturating_sub(10);
+    for p in &old[..extra] {
+        let _ = fs::remove_file(p);
+    }
+}
+
+fn is_lag_shot(p: &std::path::Path) -> bool {
+    p.file_name().and_then(|n| n.to_str()).map(|n| n.starts_with("lag-") && n.ends_with(".png")).unwrap_or(false)
 }
 
 pub struct LogSink {
@@ -690,13 +741,17 @@ impl MultiWatch {
     }
 
     pub fn lag_mark(&mut self, sid: Option<usize>, usage: Value) {
+        let recent = sid
+            .and_then(|id| self.sessions.get(&id))
+            .map(SessionWatch::recent_summary)
+            .unwrap_or_else(|| json!([]));
         let pending = sid
             .and_then(|id| self.sessions.get(&id))
             .map(SessionWatch::pending_summary)
             .unwrap_or_else(|| json!([]));
         self.sink.write(
             "lag_mark",
-            json!({ "sid": sid, "usage": usage, "pending": pending }),
+            json!({ "sid": sid, "usage": usage, "pending": pending, "recent": recent }),
         );
     }
 
@@ -776,6 +831,7 @@ impl MultiWatch {
                 }
                 if oopif_done {
                     if let Some(r) = sw.pending.remove(id) {
+                        sw.note_done(&r, true);
                         let dur = r.start.elapsed();
                         if let Some(b) = sw.burst.as_mut() {
                             b.last = Instant::now();
@@ -803,6 +859,7 @@ impl MultiWatch {
                 let total_b = p["encodedDataLength"].as_f64().unwrap_or(0.0).max(0.0) as u64;
                 sw.load.finish(id, total_b, Instant::now());
                 if let Some(r) = sw.pending.remove(id) {
+                    sw.note_done(&r, true);
                     // 同じ相手の後から出た通信が終わったのに、返事の頭も来ないまま残っているものは、
                     // ページを止めているのではなく見えないところで終わったもの（例：Worker の読み込み）。数えない
                     let fin = sw.host_fin.entry(r.host.clone()).or_insert(r.start);
@@ -844,6 +901,7 @@ impl MultiWatch {
                 let id = p["requestId"].as_str().unwrap_or("");
                 sw.load.finish(id, 0, Instant::now());
                 if let Some(r) = sw.pending.remove(id) {
+                    sw.note_done(&r, false);
                     if p["canceled"].as_bool() != Some(true) {
                         net_note(&r.host, r.start.elapsed().as_millis().min(u32::MAX as u128) as u32, true);
                     }

@@ -4836,12 +4836,22 @@ fn main() -> wry::Result<()> {
                         let u_json = last_usage
                             .as_ref()
                             .map(|u| json!({ "mb": u.private_mb, "procs": u.processes, "cpu": u.cpu_percent, "top_core": u.top_core_percent }))
-                            .unwrap_or(Value::Null);
-                        let _ = watch_tx.send(WatchCmd::LagMark {
-                            sid: target_sid_for_focus(view_mode, focused_sid, &sessions),
-                            usage: u_json,
-                        });
-                        notice = Some(("ラグの印をログに記録しました".into(), Instant::now() + Duration::from_secs(3)));
+                            .unwrap_or_else(|| json!({}));
+                        let mut u_json = u_json;
+                        let lag_sid = target_sid_for_focus(view_mode, focused_sid, &sessions);
+                        if let Some(s) = lag_sid.and_then(|id| sessions.iter().find(|s| s.sid == id)) {
+                            if s.game_mem.max > 0 {
+                                u_json["game_mem"] = json!({ "used": s.game_mem.used, "max": s.game_mem.max, "stopped": s.game_mem.stopped });
+                            }
+                            // ログイン画面などは写さない（ゲームを開いているときだけ）
+                            if let Some(c) = s.core.as_ref().filter(|_| s.on_game_host) {
+                                let name = watch::lag_shot_name();
+                                u_json["shot"] = json!(name);
+                                session::lag_shot(c, log_dir.clone(), name);
+                            }
+                        }
+                        let _ = watch_tx.send(WatchCmd::LagMark { sid: lag_sid, usage: u_json });
+                        notice = Some(("ラグの印と画面をログに記録しました".into(), Instant::now() + Duration::from_secs(3)));
                         refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
                     }
                     0x78 => {
@@ -5246,6 +5256,29 @@ fn main() -> wry::Result<()> {
                                     &window, &launcher_wv, &games, &groups, &sessions, &settings, view_mode,
                                     focused_sid, spotlight_sid, is_fullscreen, &session_stalls, &latest_release,
                                 );
+                            }
+                        }
+                        Some("game_error") => {
+                            if let WebViewId::Session(sid) = from {
+                                let text: String = v["text"].as_str().unwrap_or("").chars().take(400).collect();
+                                let _ = watch_tx.send(WatchCmd::Write("game_error", json!({ "sid": sid, "text": text })));
+                            }
+                        }
+                        Some("game_mem") => {
+                            if let WebViewId::Session(sid) = from {
+                                if let Some(s) = sessions.iter_mut().find(|s| s.sid == sid) {
+                                    let mb = |k: &str| v[k].as_u64().unwrap_or(0).min(65_536) as u32;
+                                    let (used, max) = (mb("used"), mb("max"));
+                                    if let Some(a) = s.game_mem.note(used, max, v["abort"].as_bool() == Some(true)) {
+                                        let msg = match a {
+                                            freeze_guard::GameMemAlert::Low => format!("「{}」のメモリが残り少なくなりました（{used}/{max} MB）。区切りのよい所で F5 で読み直してください", s.label()),
+                                            freeze_guard::GameMemAlert::Stopped => format!("「{}」の中身が止まりました（メモリ {used}/{max} MB）。F5 で読み直してください", s.label()),
+                                        };
+                                        let _ = watch_tx.send(WatchCmd::Write("game_mem", json!({ "sid": sid, "used": used, "max": max, "stopped": a == freeze_guard::GameMemAlert::Stopped })));
+                                        notice = Some((msg, Instant::now() + Duration::from_secs(20)));
+                                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                    }
+                                }
                             }
                         }
                         Some("tile_fps") => {
