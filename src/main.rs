@@ -436,6 +436,7 @@ fn main() -> wry::Result<()> {
     let gpu_info = upscale::detect_primary_gpu();
     let (gpu_name, gpu_vram_mb) = gpu_info.clone().unwrap_or_default();
     let vram_budget_mb = upscale::compute_vram_budget_mb(gpu_vram_mb);
+    features::near_dns::prepare(&webview_dir);
     let mut web_context = WebContext::new(Some(webview_dir.clone()));
     // v1.0 8章③⑤：GPU プロセスを分けたゲームごとの WebView2 環境（ゲーム ID → 環境）
     let mut isolated_envs: HashMap<String, (WebContext, Option<ICoreWebView2Environment>)> = HashMap::new();

@@ -757,7 +757,7 @@ impl Settings {
             ui.send_kv("runtime_set", "sync_webview_engine_mute", json!(!on));
         }
         c.h3(ui, "DNS over HTTPS（名前の問い合わせの暗号化）");
-        c.note(ui, "ゲームの画面（WebView2）は Windows の DNS の設定に従います。暗号化するときは Windows の「設定 → ネットワークとインターネット → (Wi-Fi / イーサネット) → DNS サーバーの割り当て」で「暗号化済みのみ (DNS over HTTPS)」を選んでください。アプリ側の指定は WebView2 が使わないため置いていません。");
+        c.note(ui, "ゲームの画面（WebView2）は Windows の DNS の設定に従います。暗号化するときは Windows の「設定 → ネットワークとインターネット → (Wi-Fi / イーサネット) → DNS サーバーの割り当て」で「暗号化済みのみ (DNS over HTTPS)」を選んでください。暗号化を選んでいないときは、ブラウザが自動で Google の DNS に切り替えるのを止めています（遠いサーバーにつながって遅くなるのを防ぐため）。");
         c.h3(ui, "キャッシュ読み書きの引っかかり対策：Defender 除外（管理者 PowerShell）");
         c.note(ui, s["defender_cmd"].as_str().unwrap_or(""));
         if c.buttons(ui, &[("Defender 除外コマンドをコピー", Btn::Normal)]).is_some() {

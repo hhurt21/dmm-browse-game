@@ -26,6 +26,7 @@ pub mod hud;
 pub mod idle;
 pub mod padmap;
 pub mod marks;
+pub mod near_dns;
 pub mod night;
 pub mod normalizer;
 pub mod ocr;

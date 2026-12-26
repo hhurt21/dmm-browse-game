@@ -1032,7 +1032,11 @@ pub fn spawn_session_webview(
         Some((id, backend)) => {
             let slot = isolated
                 .entry(id.clone())
-                .or_insert_with(|| (WebContext::new(Some(crate::runtime_opt::isolated_udf(app_dir, &id))), None));
+                .or_insert_with(|| {
+                    let udf = crate::runtime_opt::isolated_udf(app_dir, &id);
+                    crate::features::near_dns::prepare(&udf);
+                    (WebContext::new(Some(udf)), None)
+                });
             iso_args = crate::runtime_opt::isolated_args(args, &backend);
             (&mut slot.0, &mut slot.1, iso_args.as_str())
         }

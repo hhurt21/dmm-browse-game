@@ -1380,7 +1380,7 @@ zero-copy（CPU→GPU のコピーを減らす。AMD で複数の動画が止ま
 CPU 上限	CPU limit
 消音中のゲームは音声エンジンも止める（録画中のゲームは止めません）	Also stop the audio engine of muted games (games that are recording are not stopped)
 DNS over HTTPS（名前の問い合わせの暗号化）	DNS over HTTPS (encrypted name lookups)
-ゲームの画面（WebView2）は Windows の DNS の設定に従います。暗号化するときは Windows の「設定 → ネットワークとインターネット → (Wi-Fi / イーサネット) → DNS サーバーの割り当て」で「暗号化済みのみ (DNS over HTTPS)」を選んでください。アプリ側の指定は WebView2 が使わないため置いていません。	The game screen (WebView2) follows Windows DNS settings. To encrypt, choose "Encrypted only (DNS over HTTPS)" in Windows "Settings → Network & internet → (Wi-Fi / Ethernet) → DNS server assignment". There is no app setting because WebView2 does not use it.
+ゲームの画面（WebView2）は Windows の DNS の設定に従います。暗号化するときは Windows の「設定 → ネットワークとインターネット → (Wi-Fi / イーサネット) → DNS サーバーの割り当て」で「暗号化済みのみ (DNS over HTTPS)」を選んでください。暗号化を選んでいないときは、ブラウザが自動で Google の DNS に切り替えるのを止めています（遠いサーバーにつながって遅くなるのを防ぐため）。	The game screen (WebView2) follows Windows DNS settings. To encrypt, choose "Encrypted only (DNS over HTTPS)" in Windows "Settings → Network & internet → (Wi-Fi / Ethernet) → DNS server assignment". If you have not chosen encryption, the app stops the browser from switching to Google DNS by itself, because that can connect you to a distant, slower server.
 キャッシュ読み書きの引っかかり対策：Defender 除外（管理者 PowerShell）	Fix hitches in cache reads/writes: Defender exclusion (admin PowerShell)
 Defender 除外コマンドをコピー	Copy the Defender exclusion command
 ゲームが固まったときに自動で気づいて戻すための設定です。	Settings that notice when a game freezes and bring it back automatically.
