@@ -141,6 +141,10 @@ fn write_inner(path: &Path, bytes: &[u8], keep_backup: bool, skip_if_unchanged: 
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
+        // 入れ替えが途中で失敗すると、本体が控えの名前へ移ったまま終わることがある。本体を戻しておく
+        if keep_backup && !path.exists() {
+            let _ = fs::copy(backup_path(path, 1), path);
+        }
     }
     res
 }
@@ -189,6 +193,14 @@ fn read_main(path: &Path) -> io::Result<Vec<u8>> {
     r
 }
 
+/// 入れ替えの途中でアプリが止められたか（本体は無く、控えと書きかけのファイルが残っている）。
+/// 書きかけが無ければ、使う人が自分で消したとみなす
+fn swap_was_cut(path: &Path) -> bool {
+    let prefix = format!("{}.tmp.", file_name(path));
+    backup_path(path, 1).exists()
+        && path.parent().and_then(|d| fs::read_dir(d).ok()).is_some_and(|rd| rd.flatten().any(|e| e.file_name().to_string_lossy().starts_with(&prefix)))
+}
+
 /// 読んで `parse` に渡す。本体が壊れている・空のときは控えを新しい順に試し、読めた控えを本体へ書き戻す。
 /// 本体が無い・どれも読めないときは None（呼び出し側が既定値で始める）
 pub fn read_with_rollback<T>(path: &Path, parse: impl Fn(&[u8]) -> Option<T>) -> Option<T> {
@@ -198,6 +210,8 @@ pub fn read_with_rollback<T>(path: &Path, parse: impl Fn(&[u8]) -> Option<T>) ->
         Err(e) if retryable(&e) => {
             return (1..=BACKUP_GENERATIONS).find_map(|g| parse(&fs::read(backup_path(path, g)).ok()?));
         }
+        // 空のファイルと同じ扱いにして、下で控えから戻す
+        Err(e) if e.kind() == io::ErrorKind::NotFound && swap_was_cut(path) => Vec::new(),
         Err(_) => return None,
     };
     if let Some(v) = parse(&bytes) {
@@ -249,6 +263,21 @@ mod tests {
         });
         assert_eq!(read_with_rollback(&p, parse_num), Some(2));
         t.join().unwrap();
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// 入れ替えの途中でアプリが止められたら控えから戻す。使う人が消しただけなら戻さない
+    #[test]
+    fn a_cut_swap_comes_back_from_the_backup() {
+        let d = tmpdir("cut");
+        let p = d.join("settings.json");
+        write_atomic(&p, b"1").unwrap();
+        write_atomic(&p, b"2").unwrap();
+        fs::remove_file(&p).unwrap();
+        assert_eq!(read_with_rollback(&p, parse_num), None);
+        fs::write(d.join("settings.json.tmp.123.4"), b"3").unwrap();
+        assert_eq!(read_with_rollback(&p, parse_num), Some(1));
+        assert_eq!(fs::read(&p).unwrap(), b"1");
         let _ = fs::remove_dir_all(&d);
     }
 

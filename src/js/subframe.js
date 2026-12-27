@@ -533,8 +533,12 @@
     };
     const broken = (o, body) => {
       if (!(body instanceof ArrayBuffer)) return false;
-      const name = new URL(o.full).pathname.slice(-32);
-      return body.byteLength === 0 || md5(body) !== name;
+      if (body.byteLength === 0) return true;
+      const sum = md5(body);
+      // 取り直しても同じ中身なら、名前の付け方が違うだけの本物とみなす
+      const real = sum === new URL(o.full).pathname.slice(-32) || sum === o.sum;
+      o.sum = sum;
+      return !real;
     };
     if (typeof XMLHttpRequest === "function" && !XMLHttpRequest.prototype.__dfpNetHooked) {
       const XP = XMLHttpRequest.prototype;
@@ -547,6 +551,9 @@
       XP.open = function (method, url, ...rest) {
         try {
           const full = new URL(String(url), document.baseURI).href;
+          // 使い回されたら、前の分の待ち（取り直し）はやめる
+          const old = info.get(this);
+          if (old) old.quit = true;
           info.set(this, {
             method: String(method).toUpperCase(), url, full, rest, headers: [], tries: 0, quit: false,
             async: rest.length === 0 || rest[0] !== false,
@@ -561,7 +568,10 @@
       };
       XP.abort = function () {
         const o = info.get(this);
-        if (o) o.quit = true;
+        if (o) {
+          o.quit = true;
+          if (o.at && !o.end) Object.assign(o, { end: Date.now(), status: 0, xhr: null });
+        }
         return origAbort.call(this);
       };
       XP.send = function (body) {
@@ -622,7 +632,7 @@
             if (!last) {
               const wait = RETRY_MS[o.tries];
               o.tries += 1;
-              setTimeout(() => (o.quit ? h.call(this, ev) : again(st === -2 || st === 404)), wait);
+              setTimeout(() => { if (!o.quit) again(st === -2 || st === 404); }, wait);
               return;
             }
           }
@@ -646,6 +656,7 @@
     const DMM_RE = /(?:^|\.)dmm\.(?:com|co\.jp)$/;
     const FILE_STALL_MS = 20000;
     const fileUrl = (raw) => {
+      if (String(raw) === "") return null;
       const u = new URL(String(raw), document.baseURI);
       if (!/^https?:$/.test(u.protocol) || DMM_RE.test(u.hostname) || /(?:^|\.)millennium-war\.net$/.test(u.hostname)) return null;
       if (/\/api\//i.test(u.pathname) || ASSET_RE.test(u.href) || !FILE_RE.test(u.pathname)) return null;
@@ -653,6 +664,39 @@
     };
     const badStatus = (st) => st === 0 || st === 404 || st === 408 || st === 429 || st >= 500;
     const tellFile = (u, status, n) => tellDiag({ t: "image_retry", path: u.pathname.slice(-40), status, n });
+    // 返事が来ない物を見切る時計。一度にたくさん頼むと、後ろの物は順番待ちで返事が遅い。それを止まったと間違えないよう、
+    // 同じ相手から何か届いている間は待つ。後から頼んだ物に先に返事が来ているときだけ、長く待った所で見切る
+    let lastNo = 0;
+    const lines = new Map();
+    const lineOf = (u, kind) => {
+      const k = kind + u.host;
+      if (!lines.has(k)) lines.set(k, { moved: 0, newest: 0 });
+      return lines.get(k);
+    };
+    const arrived = (line, no) => {
+      line.moved = Date.now();
+      if (no > line.newest) line.newest = no;
+    };
+    const waitFor = (line, no, begun, fire) => {
+      const from = Date.now();
+      let id = 0;
+      const look = () => {
+        const quiet = Date.now() - line.moved;
+        const passed = line.newest > no && Date.now() - from >= FILE_STALL_MS * 3;
+        if (begun() || passed || quiet >= FILE_STALL_MS) fire();
+        else id = setTimeout(look, FILE_STALL_MS - quiet);
+      };
+      id = setTimeout(look, FILE_STALL_MS);
+      return () => clearTimeout(id);
+    };
+    // 取り直しても駄目だったファイル。ゲームが自分でやり直すとき、待ち時間を重ねない
+    const TIRED_MS = 60000;
+    const tired = new Map();
+    const firstTries = (u) => (Date.now() - (tired.get(u.href) || -TIRED_MS) < TIRED_MS ? RETRY_MS.length : 0);
+    // 「無い」が本当だったファイルの種類。無いのがふつうの物を探すゲームを、毎回待たせない
+    const absent = new Map();
+    const reallyAbsent = (u) => absent.get(kindOf(u)) > 1;
+    const markAbsent = (u) => absent.set(kindOf(u), (absent.get(kindOf(u)) || 0) + 1);
     // 中身の頭だけを見て、ファイルではない物（エラーのページ・同じ値の並び）や、種類と合わない物を見つける。
     // 種類と合わないだけの物は、もう一度取って同じ頭なら本物とみなす（中身を暗号にしているゲームのため）
     const STALL = { stall: true };
@@ -695,12 +739,18 @@
         const pause = (ms) => new Promise((r) => setTimeout(r, ms));
         // 1つのファイルを受け取り終わるまでの面倒を見る。失敗した回数は、頭の返事と中身とで通して数える
         const openFile = (u, input, init, outer) => {
-          const f = { tries: 0, sig: null, ctl: null, unlink() {} };
-          const gone = () => !!(outer && outer.aborted);
+          const line = lineOf(u, "x");
+          const f = { tries: firstTries(u), sig: null, ctl: null, line, dead: false, unlink() {} };
+          const gone = () => f.dead || !!(outer && outer.aborted);
+          f.twin = () => Object.assign(openFile(u, input, init, outer), { tries: f.tries, sig: f.sig, ctl: f.ctl });
           f.gone = gone;
           // 数えて待つ。もう取り直さないなら false
           f.again = async (status) => {
-            if (gone() || f.tries >= RETRY_MS.length) return false;
+            if (gone()) return false;
+            if (f.tries >= RETRY_MS.length) {
+              tired.set(u.href, Date.now());
+              return false;
+            }
             tellFile(u, status, f.tries + 1);
             const ms = status === -1 || (status === -2 && !f.tries) ? 0 : RETRY_MS[f.tries];
             f.tries += 1;
@@ -718,21 +768,28 @@
               else if (outer) outer.addEventListener("abort", quit, { once: true });
               f.unlink = () => outer && outer.removeEventListener("abort", quit);
               let stalled = false;
+              const no = ++lastNo;
               // 最後の1回は待ち時間を決めない（本当に遅いだけの回線で、取れるはずの物を切らない）
-              const timer = f.tries >= RETRY_MS.length ? 0 : setTimeout(() => { stalled = true; ctl.abort(); }, FILE_STALL_MS);
+              const calm = f.tries >= RETRY_MS.length ? () => {} : waitFor(line, no, () => false, () => { stalled = true; ctl.abort(); });
               let status = 0;
               try {
                 const res = await origFetch.call(window, input, { ...init, ...(fresh ? { cache: "reload" } : null), signal: ctl.signal });
-                clearTimeout(timer);
+                calm();
+                arrived(line, no);
                 const empty = res.status === 200 && res.headers.get("content-length") === "0";
                 const twice = empty && f.sig === "";
                 if (res.type === "opaque" || twice || !(badStatus(res.status) || empty)) return res;
+                if (res.status === 404) {
+                  if (f.no404) markAbsent(u);
+                  if (f.no404 || reallyAbsent(u)) return res;
+                  f.no404 = true;
+                }
                 status = empty ? -2 : res.status;
                 if (empty) f.sig = "";
                 fresh = true;
                 if (!(await f.again(status))) return res;
               } catch (e) {
-                clearTimeout(timer);
+                calm();
                 if (stalled) status = -1;
                 if (!(await f.again(status))) throw e;
               }
@@ -758,7 +815,7 @@
           });
           const read = () => new Promise((ok, ng) => {
             const timer = f.tries >= RETRY_MS.length ? 0 : setTimeout(() => ng(STALL), FILE_STALL_MS);
-            reader.read().then((r) => { clearTimeout(timer); ok(r); }, (e) => { clearTimeout(timer); ng(e); });
+            reader.read().then((r) => { clearTimeout(timer); f.line.moved = Date.now(); ok(r); }, (e) => { clearTimeout(timer); ng(e); });
           });
           return new ReadableStream({
             async pull(c) {
@@ -768,6 +825,7 @@
                 try {
                   if (!reader) reader = src.getReader();
                   const { done, value } = await read();
+                  if (f.dead) return;
                   if (!done && seen === 0 && value.length) {
                     const sig = sigOf(value);
                     if (sent === 0) {
@@ -779,7 +837,11 @@
                         head = sig;
                         want = unitySize(value);
                       }
-                    } else if (sig !== head) why = -2;
+                    } else {
+                      // 最初のひとかたまりの大きさは毎回違う。短い方に合わせて比べる
+                      const n = Math.min(sig.length, head.length);
+                      if (sig.slice(0, n) !== head.slice(0, n)) why = -2;
+                    }
                   }
                   if (!why && done) {
                     const none = seen === 0 && f.sig !== "";
@@ -806,6 +868,7 @@
                   why = e === STALL ? -1 : 0;
                 }
                 if (!(await f.again(why))) {
+                  if (f.dead) return;
                   if (why === -2 && sent === 0 && !f.gone()) return c.close();
                   return c.error(err === STALL || !err ? new TypeError("Failed to fetch") : err);
                 }
@@ -814,6 +877,7 @@
                   seen = 0;
                   reader = null;
                   res = await f.get(true);
+                  if (f.dead) return void (res.body && res.body.cancel().catch(() => {}));
                   if (res.status !== 200 || !res.body || (sent && !same(res))) return c.error(new TypeError("Failed to fetch"));
                   src = res.body;
                 } catch (e) {
@@ -822,17 +886,17 @@
               }
             },
             cancel(r) {
+              f.dead = true;
               f.unlink();
               return reader ? reader.cancel(r) : src.cancel(r);
             },
           }, { highWaterMark: 0 });
         };
-        const retryFetch = async (u, input, init, outer) => {
-          const f = openFile(u, input, init, outer);
-          const res = await f.get(false);
-          if (res.status !== 200 || res.type === "opaque" || !res.body) return res;
+        const nativeBody = Object.getOwnPropertyDescriptor(Response.prototype, "body");
+        const nativeClone = Response.prototype.clone;
+        const dress = (u, f, res) => {
           // 返事そのもの（住所・見出し・WebAssembly の組み立て）は元のまま。中身の読み口だけを差し替える
-          const real = res.body;
+          let real = nativeBody.get.call(res);
           let body = null;
           const open = () => body || (body = guardBody(u, f, res, real));
           const all = () => new Response(open(), { headers: { "content-type": res.headers.get("content-type") || "" } });
@@ -840,14 +904,32 @@
           for (const k of ["arrayBuffer", "blob", "json", "text", "bytes"]) {
             if (typeof Response.prototype[k] === "function") own[k] = { value: async () => all()[k]() };
           }
+          // 複製すると中身の口が作り直される。両方とも、新しい口を見守る
+          own.clone = { value: () => {
+            if (body && !body.locked) {
+              const [a, b] = body.tee();
+              body = a;
+              return new Response(b, { status: res.status, statusText: res.statusText, headers: res.headers });
+            }
+            if (body) throw new TypeError("Response body is already used");
+            const copy = nativeClone.call(res);
+            real = nativeBody.get.call(res);
+            return dress(u, f.twin(), copy);
+          } };
           try { Object.defineProperties(res, own); } catch (e) {}
           return res;
         };
+        const retryFetch = async (u, input, init, outer) => {
+          const f = openFile(u, input, init, outer);
+          const res = await f.get(false);
+          return res.status !== 200 || res.type === "opaque" || !res.body ? res : dress(u, f, res);
+        };
+        const isReqLike = (x) => typeof Request === "function" && x instanceof Request;
         window.fetch = function (input, init) {
           try {
-            const isReq = typeof Request === "function" && input instanceof Request;
+            const isReq = isReqLike(input);
             const method = String((init && init.method) || (isReq && input.method) || "GET").toUpperCase();
-            const u = method === "GET" ? fileUrl(isReq ? input.url : input) : null;
+            const u = method === "GET" && !(isReqLike(init)) ? fileUrl(isReq ? input.url : input) : null;
             if (u) return retryFetch(u, input, init, (init && init.signal) || (isReq && input.signal) || null);
           } catch (e) {}
           return origFetch.apply(this, arguments);
@@ -890,7 +972,7 @@
         files.delete(this);
         try {
           const u = String(method).toUpperCase() === "GET" && rest[0] !== false ? fileUrl(url) : null;
-          if (u) files.set(this, { u, args: [method, url, ...rest], headers: [], tries: 0, hold: false, stop() {} });
+          if (u) files.set(this, { u, args: [method, url, ...rest], headers: [], tries: firstTries(u), hold: false, waiting: false, stop() {} });
         } catch (e) {}
         return xOpen.call(this, method, url, ...rest);
       };
@@ -901,16 +983,24 @@
       };
       XP.abort = function () {
         const o = files.get(this);
+        const waiting = !!o && o.waiting;
         if (o) o.stop();
-        return xAbort.call(this);
+        const r = xAbort.call(this);
+        // 取り直しを待っている間はブラウザから見ると通信中ではなく、中止の知らせが出ない。代わりに出す
+        if (waiting) for (const k of ["abort", "loadend"]) this.dispatchEvent(new ProgressEvent(k));
+        return r;
       };
       XP.send = function (body) {
         const o = files.get(this);
         if (!o) return xSend.call(this, body);
+        const line = lineOf(o.u, "x");
         let timer = 0;
+        let no = 0;
+        let calm = () => {};
         const again = (fresh) => {
           const { timeout, responseType, withCredentials } = this;
           o.hold = true;
+          o.waiting = false;
           xOpen.apply(this, o.args);
           this.timeout = timeout;
           this.responseType = responseType;
@@ -919,24 +1009,28 @@
           // 別の場所のファイルに見出しを足すと、許しを聞く通信が増えて断られることがある。同じ場所のときだけ足す
           if (fresh && o.u.origin === location.origin) xHeader.call(this, "Cache-Control", "no-cache");
           o.hold = false;
+          no = ++lastNo;
           xSend.call(this, body);
           watch();
         };
         const watch = () => {
-          clearTimeout(timer);
+          calm();
           if (o.tries >= RETRY_MS.length) return;
-          timer = setTimeout(() => {
+          calm = waitFor(line, no, () => this.readyState >= 2, () => {
             if (this.readyState === 0 || this.readyState === 4) return;
             o.tries += 1;
             tellFile(o.u, -1, o.tries);
             again(false);
-          }, FILE_STALL_MS);
+          });
         };
         o.onEv = (ev) => {
           if (o.hold) return ev.stopImmediatePropagation();
-          if (ev.type !== "readystatechange" || this.readyState !== 4) return;
-          clearTimeout(timer);
-          let st = this.status;
+          if (ev.type !== "readystatechange") return;
+          let st = this.readyState >= 2 ? this.status : 0;
+          if (st) arrived(line, no);
+          if (this.readyState === 2) watch();
+          if (this.readyState !== 4) return;
+          calm();
           let fresh = st === 404;
           if (st === 200) {
             const b = this.response instanceof ArrayBuffer ? new Uint8Array(this.response)
@@ -949,9 +1043,15 @@
               else { o.sig = sig; st = -2; fresh = true; }
             }
           }
-          if (!(st === -2 || badStatus(st)) || o.tries >= RETRY_MS.length) return;
+          if (!(st === -2 || badStatus(st))) return;
+          if (st === 404) {
+            if (o.no404) markAbsent(o.u);
+            if (o.no404 || reallyAbsent(o.u)) return;
+            o.no404 = true;
+          }
+          if (o.tries >= RETRY_MS.length) return void tired.set(o.u.href, Date.now());
           // ゲームには失敗を伝えずに待つ（続けて来る error・loadend も止める）
-          o.hold = true;
+          o.hold = o.waiting = true;
           ev.stopImmediatePropagation();
           const wait = RETRY_MS[o.tries];
           o.tries += 1;
@@ -967,10 +1067,15 @@
         };
         o.stop = () => {
           clearTimeout(timer);
-          o.hold = false;
+          calm();
+          o.hold = o.waiting = false;
           o.onEv = o.watch = null;
         };
-        o.watch = watch;
+        o.watch = () => {
+          line.moved = Date.now();
+          watch();
+        };
+        no = ++lastNo;
         watch();
         return xSend.call(this, body);
       };
@@ -980,24 +1085,27 @@
         const pics = new WeakMap();
         const IMG_MS = [500, 1500];
         const setSrc = (el, o, url = o.url) => {
-          clearTimeout(o.timer);
+          o.calm();
+          o.no = ++lastNo;
           srcDesc.set.call(el, url);
           if (o.tries < IMG_MS.length) {
-            o.timer = setTimeout(() => {
+            o.calm = waitFor(lineOf(o.u, "i"), o.no, () => false, () => {
               if (el.complete || el.loading === "lazy") return;
               o.tries += 1;
               tellFile(o.u, -1, o.tries);
               // 同じ場所を入れ直すだけでは、返事の来ない通信がそのまま使い回される。後ろに印を付けて別の通信にする
               setSrc(el, o, o.u.search ? o.url : o.u.origin + o.u.pathname + "?r=" + o.tries);
-            }, FILE_STALL_MS);
+            });
           }
         };
         const onPic = (ev) => {
           const el = ev.currentTarget;
           const o = pics.get(el);
           if (!o || !o.u) return;
-          clearTimeout(o.timer);
-          if (ev.type === "load" || o.tries >= IMG_MS.length) return;
+          o.calm();
+          arrived(lineOf(o.u, "i"), o.no);
+          if (ev.type === "load") return;
+          if (o.tries >= IMG_MS.length) return void tired.set(o.u.href, Date.now());
           ev.stopImmediatePropagation();
           const wait = IMG_MS[o.tries];
           o.tries += 1;
@@ -1012,15 +1120,16 @@
             let o = pics.get(this);
             if (!u && !o) return srcDesc.set.call(this, v);
             if (!o) {
-              o = { timer: 0 };
+              o = { timer: 0, calm() {} };
               pics.set(this, o);
               this.addEventListener("load", onPic, true);
               this.addEventListener("error", onPic, true);
             }
             clearTimeout(o.timer);
+            o.calm();
             o.u = u;
             o.url = v;
-            o.tries = 0;
+            o.tries = u && firstTries(u) ? IMG_MS.length : 0;
             if (u) setSrc(this, o);
             else srcDesc.set.call(this, v);
           },
