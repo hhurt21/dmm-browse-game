@@ -640,6 +640,198 @@
         return origSend.call(this, body);
       };
     }
+    // ---- ほかのゲーム共通：ファイル（絵・音・データ）の取得だけ、つながらない・返事が来ない・空だったときに取り直す ----
+    // 起動の途中で1つ取り損ねると「読み込み中」のまま止まるゲームが多い。POST・/api/・DMM のページには触れない
+    const FILE_RE = /\.(?:bundle|bytes|data|unityweb|unity3d|wasm|br|gz|bin|hash|atlas|skel|majset|json|png|jpe?g|webp|gif|mp3|ogg|wav|m4a|mp4|webm|ttf|woff2?)$|\/(?:\w*assets?|assetbundles?|resources)\//i;
+    const DMM_RE = /(?:^|\.)dmm\.(?:com|co\.jp)$/;
+    const FILE_STALL_MS = 20000;
+    const fileUrl = (raw) => {
+      const u = new URL(String(raw), document.baseURI);
+      if (!/^https?:$/.test(u.protocol) || DMM_RE.test(u.hostname) || /(?:^|\.)millennium-war\.net$/.test(u.hostname)) return null;
+      if (/\/api\//i.test(u.pathname) || ASSET_RE.test(u.href) || !FILE_RE.test(u.pathname)) return null;
+      return u;
+    };
+    // 404 は取り直さない（無いことを確かめるために聞くゲームがある）
+    const badStatus = (st) => st === 0 || st === 408 || st === 429 || st >= 500;
+    const tellFile = (u, status, n) => tellDiag({ t: "image_retry", path: u.pathname.slice(-40), status, n });
+    if (!DMM_RE.test(location.hostname) && /^https?:$/.test(location.protocol) && !window.__dfpFileRetry) {
+      try { Object.defineProperty(window, "__dfpFileRetry", { value: true }); } catch (e) {}
+      const origFetch = window.fetch;
+      if (typeof origFetch === "function") {
+        const retryFetch = async (u, input, init, outer) => {
+          let fresh = null;
+          for (let n = 0; ; n++) {
+            const ctl = new AbortController();
+            const quit = () => ctl.abort(outer.reason);
+            if (outer) {
+              if (outer.aborted) quit();
+              else outer.addEventListener("abort", quit, { once: true });
+            }
+            const last = n >= RETRY_MS.length;
+            let stalled = false;
+            // 最後の1回は待ち時間を決めない（本当に遅いだけの回線で、取れるはずの物を切らない）
+            const timer = last ? 0 : setTimeout(() => { stalled = true; ctl.abort(); }, FILE_STALL_MS);
+            let status = 0;
+            try {
+              const res = await origFetch.call(window, input, { ...init, ...fresh, signal: ctl.signal });
+              clearTimeout(timer);
+              const empty = res.status === 200 && res.headers.get("content-length") === "0";
+              if (last || !(badStatus(res.status) || empty) || res.type === "opaque") return res;
+              status = empty ? -2 : res.status;
+            } catch (e) {
+              clearTimeout(timer);
+              if (last || (outer && outer.aborted)) throw e;
+              if (stalled) status = -1;
+            }
+            if (outer) outer.removeEventListener("abort", quit);
+            tellFile(u, status, n + 1);
+            if (status === -2) fresh = { cache: "reload" };
+            if (!stalled) await new Promise((r) => setTimeout(r, RETRY_MS[n]));
+          }
+        };
+        window.fetch = function (input, init) {
+          try {
+            const isReq = typeof Request === "function" && input instanceof Request;
+            const method = String((init && init.method) || (isReq && input.method) || "GET").toUpperCase();
+            const u = method === "GET" ? fileUrl(isReq ? input.url : input) : null;
+            if (u) return retryFetch(u, input, init, (init && init.signal) || (isReq && input.signal) || null);
+          } catch (e) {}
+          return origFetch.apply(this, arguments);
+        };
+      }
+
+      const XP = XMLHttpRequest.prototype;
+      const xOpen = XP.open;
+      const xSend = XP.send;
+      const xHeader = XP.setRequestHeader;
+      const xAbort = XP.abort;
+      const files = new WeakMap();
+      const EVS = ["readystatechange", "load", "error", "timeout", "loadend"];
+      XP.open = function (method, url, ...rest) {
+        const old = files.get(this);
+        if (old) old.stop();
+        files.delete(this);
+        try {
+          const u = String(method).toUpperCase() === "GET" && rest[0] !== false ? fileUrl(url) : null;
+          if (u) files.set(this, { u, args: [method, url, ...rest], headers: [], tries: 0, hold: false, stop() {} });
+        } catch (e) {}
+        return xOpen.call(this, method, url, ...rest);
+      };
+      XP.setRequestHeader = function (k, v) {
+        const o = files.get(this);
+        if (o) o.headers.push([k, v]);
+        return xHeader.call(this, k, v);
+      };
+      XP.abort = function () {
+        const o = files.get(this);
+        if (o) o.stop();
+        return xAbort.call(this);
+      };
+      XP.send = function (body) {
+        const o = files.get(this);
+        if (!o) return xSend.call(this, body);
+        let timer = 0;
+        const again = () => {
+          const { timeout, responseType, withCredentials } = this;
+          o.hold = true;
+          xOpen.apply(this, o.args);
+          this.timeout = timeout;
+          this.responseType = responseType;
+          this.withCredentials = withCredentials;
+          for (const [k, v] of o.headers) xHeader.call(this, k, v);
+          o.hold = false;
+          xSend.call(this, body);
+          watch();
+        };
+        const watch = () => {
+          clearTimeout(timer);
+          if (o.tries >= RETRY_MS.length) return;
+          timer = setTimeout(() => {
+            if (this.readyState === 0 || this.readyState === 4) return;
+            o.tries += 1;
+            tellFile(o.u, -1, o.tries);
+            again();
+          }, FILE_STALL_MS);
+        };
+        const onEv = (ev) => {
+          if (o.hold) return ev.stopImmediatePropagation();
+          if (ev.type !== "readystatechange" || this.readyState !== 4) return;
+          clearTimeout(timer);
+          let st = this.status;
+          if (st === 200 && this.response instanceof ArrayBuffer && this.response.byteLength === 0) st = -2;
+          if (!(st === -2 || badStatus(st)) || o.tries >= RETRY_MS.length) return;
+          // ゲームには失敗を伝えずに待つ（続けて来る error・loadend も止める）
+          o.hold = true;
+          ev.stopImmediatePropagation();
+          const wait = RETRY_MS[o.tries];
+          o.tries += 1;
+          tellFile(o.u, st, o.tries);
+          timer = setTimeout(again, wait);
+        };
+        o.stop = () => {
+          clearTimeout(timer);
+          o.hold = false;
+          for (const t of EVS) this.removeEventListener(t, onEv, true);
+          this.removeEventListener("progress", watch, true);
+        };
+        for (const t of EVS) this.addEventListener(t, onEv, true);
+        this.addEventListener("progress", watch, true);
+        watch();
+        return xSend.call(this, body);
+      };
+
+      const srcDesc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+      if (srcDesc && srcDesc.set) {
+        const pics = new WeakMap();
+        const IMG_MS = [500, 1500];
+        const setSrc = (el, o, url = o.url) => {
+          clearTimeout(o.timer);
+          srcDesc.set.call(el, url);
+          if (o.tries < IMG_MS.length) {
+            o.timer = setTimeout(() => {
+              if (el.complete || el.loading === "lazy") return;
+              o.tries += 1;
+              tellFile(o.u, -1, o.tries);
+              // 同じ場所を入れ直すだけでは、返事の来ない通信がそのまま使い回される。後ろに印を付けて別の通信にする
+              setSrc(el, o, o.u.search ? o.url : o.u.origin + o.u.pathname + "?r=" + o.tries);
+            }, FILE_STALL_MS);
+          }
+        };
+        const onPic = (ev) => {
+          const el = ev.currentTarget;
+          const o = pics.get(el);
+          if (!o || !o.u) return;
+          clearTimeout(o.timer);
+          if (ev.type === "load" || o.tries >= IMG_MS.length) return;
+          ev.stopImmediatePropagation();
+          const wait = IMG_MS[o.tries];
+          o.tries += 1;
+          tellFile(o.u, 0, o.tries);
+          o.timer = setTimeout(() => setSrc(el, o), wait);
+        };
+        Object.defineProperty(HTMLImageElement.prototype, "src", {
+          ...srcDesc,
+          set(v) {
+            let u = null;
+            try { u = fileUrl(v); } catch (e) {}
+            let o = pics.get(this);
+            if (!u && !o) return srcDesc.set.call(this, v);
+            if (!o) {
+              o = { timer: 0 };
+              pics.set(this, o);
+              this.addEventListener("load", onPic, true);
+              this.addEventListener("error", onPic, true);
+            }
+            clearTimeout(o.timer);
+            o.u = u;
+            o.url = v;
+            o.tries = 0;
+            if (u) setSrc(this, o);
+            else srcDesc.set.call(this, v);
+          },
+        });
+      }
+    }
     // F8 を押したとき、ゲームから見た通信の様子を返す（場所の名前・結果・大きさだけ。中身は残さない）
     const reportNet = () => {
       if (netLog.length === 0) return;
