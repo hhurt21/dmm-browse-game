@@ -1154,7 +1154,7 @@ pub fn spawn_session_webview(
 /// #31：ゲームのページ（WebView）から受けてよい連絡の種類。
 /// ランチャーの操作（ゲームの起動・削除・設定の書き換えなど）はアプリの中からだけ送るので、
 /// ページから同じ名前の連絡が来ても受けない
-const PAGE_MSG_TYPES: &[&str] = &["audio_level", "auto_full", "esc", "game_error", "game_mem", "game_meta", "hard_reload", "mode", "pad_capture", "pad_editor_closed", "pad_rect", "pad_save", "pad_typing", "page_ready", "quick_add_current", "quick_add_detail", "rect_selected", "size", "tile_focus", "tile_fps"];
+const PAGE_MSG_TYPES: &[&str] = &["audio_level", "auto_full", "esc", "game_error", "game_mem", "game_meta", "game_net", "hard_reload", "image_retry", "mode", "pad_capture", "pad_editor_closed", "pad_rect", "pad_save", "pad_typing", "page_ready", "quick_add_current", "quick_add_detail", "rect_selected", "size", "tile_focus", "tile_fps"];
 /// DMM のページ（dmm.com / dmm.co.jp）からだけ受ける連絡
 const DMM_ONLY_MSG_TYPES: &[&str] = &["quick_add_detail"];
 

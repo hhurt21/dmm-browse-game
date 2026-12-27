@@ -483,12 +483,125 @@
         tellDiag({ t: "game_mem", used, max, abort });
       } catch (e) {}
     }, 15000);
+    // ゲームの絵の取り直しと、通信の受け取りの記録。
+    // ゲームによっては（千年戦争アイギスなど）、絵を1枚でも取り損ねると、やり直さずに画面の切り替えの途中で止まる。名前が決まった置き場の絵（GET）だけ、
+    // 失敗をゲームに伝える前に取り直す。中身は見ない・変えない。POST（ゲームの操作）には触れない
+    const netLog = [];
+    const ASSET_RE = /^https:\/\/[a-z0-9]+\.cloudfront\.net\/[0-9a-f]{32,40}\/[0-9a-f]{32}(?:[?#]|$)/;
+    const RETRY_MS = [500, 1500, 3000];
+    if (typeof XMLHttpRequest === "function" && !XMLHttpRequest.prototype.__dfpNetHooked) {
+      const XP = XMLHttpRequest.prototype;
+      const origOpen = XP.open;
+      const origSend = XP.send;
+      const origSetHeader = XP.setRequestHeader;
+      const origAbort = XP.abort;
+      const info = new WeakMap();
+      try { Object.defineProperty(XP, "__dfpNetHooked", { value: true }); } catch (e) {}
+      XP.open = function (method, url, ...rest) {
+        try {
+          const full = new URL(String(url), document.baseURI).href;
+          info.set(this, {
+            method: String(method).toUpperCase(), url, full, rest, headers: [], tries: 0, quit: false,
+            async: rest.length === 0 || rest[0] !== false,
+          });
+        } catch (e) { info.delete(this); }
+        return origOpen.call(this, method, url, ...rest);
+      };
+      XP.setRequestHeader = function (k, v) {
+        const o = info.get(this);
+        if (o) o.headers.push([k, v]);
+        return origSetHeader.call(this, k, v);
+      };
+      XP.abort = function () {
+        const o = info.get(this);
+        if (o) o.quit = true;
+        return origAbort.call(this);
+      };
+      XP.send = function (body) {
+        const o = info.get(this);
+        if (!o || !o.async || !/\.cloudfront\.net$|^millennium-war\.net$/.test(new URL(o.full).hostname)) return origSend.call(this, body);
+        o.at = Date.now();
+        o.xhr = this;
+        o.path = new URL(o.full).pathname.slice(-40);
+        netLog.push(o);
+        if (netLog.length > 40) netLog.shift();
+        const cur = this.onreadystatechange;
+        const h = (cur && cur.__dfpOrig) || cur;
+        const done = () => {
+          o.end = Date.now();
+          o.status = this.status;
+          o.size = this.response && this.response.byteLength ? this.response.byteLength : 0;
+          o.xhr = null;
+        };
+        if (typeof h !== "function") {
+          this.addEventListener("loadend", done, { once: true });
+          return origSend.call(this, body);
+        }
+        const canRetry = o.method === "GET" && ASSET_RE.test(o.full);
+        const wrapped = (ev) => {
+          if (this.readyState !== 4) return h.call(this, ev);
+          const st = this.status;
+          const bad = st === 0 || st === 408 || st === 429 || st >= 500;
+          if (canRetry && bad && !o.quit && o.tries < RETRY_MS.length) {
+            const wait = RETRY_MS[o.tries];
+            o.tries += 1;
+            tellDiag({ t: "image_retry", path: o.path, status: st, n: o.tries });
+            setTimeout(() => {
+              if (o.quit) return h.call(this, ev);
+              const { timeout, responseType } = this;
+              origOpen.call(this, o.method, o.url, ...o.rest);
+              this.timeout = timeout;
+              this.responseType = responseType;
+              for (const [k, v] of o.headers) origSetHeader.call(this, k, v);
+              origSend.call(this, body);
+            }, wait);
+            return;
+          }
+          done();
+          try {
+            return h.call(this, ev);
+          } catch (e) {
+            o.threw = true;
+            throw e;
+          }
+        };
+        wrapped.__dfpOrig = h;
+        this.onreadystatechange = wrapped;
+        return origSend.call(this, body);
+      };
+    }
+    // F8 を押したとき、ゲームから見た通信の様子を返す（場所の名前・結果・大きさだけ。中身は残さない）
+    const reportNet = () => {
+      if (netLog.length === 0) return;
+      const now = Date.now();
+      const line = (o) => ({
+        p: o.path, m: o.method, st: o.end ? o.status : -1, rs: o.xhr ? o.xhr.readyState : 4, kb: Math.round((o.size || 0) / 1024),
+        ago: Math.round((now - (o.end || o.at)) / 100) / 10, tries: o.tries, threw: o.threw === true,
+      });
+      let held = [];
+      let frame = -1;
+      // ゲームがまだ片付けていない受け取り口（読むだけ）
+      try { held = Object.entries(window._xhrs || {}).slice(0, 10).map(([i, x]) => `${String(i).slice(0, 8)}:${x.readyState}:${x.status}`); } catch (e) {}
+      try { frame = window.Browser.mainLoop.currentFrameNumber | 0; } catch (e) {}
+      tellDiag({
+        t: "game_net", open: netLog.filter((o) => !o.end).slice(0, 12).map(line), last: netLog.slice(-12).map(line), held, frame,
+      });
+    };
+    const askNet = () => {
+      reportNet();
+      for (const f of document.getElementsByTagName("iframe")) {
+        try { f.contentWindow && f.contentWindow.postMessage({ __dfpAskNet: true }, "*"); } catch (e) {}
+      }
+    };
+    if (window.top === window) window.__apAskNet = askNet;
     if (window.top === window && window.__dfpMsgHub) {
       window.__dfpMsgHub((ev) => {
         const m = ev && ev.data && ev.data.__dfpDiag;
         if (!m || typeof m !== "object") return;
         if (m.t === "game_error") send({ t: "game_error", text: String(m.text).slice(0, 400) });
         else if (m.t === "game_mem") send({ t: "game_mem", used: Number(m.used) || 0, max: Number(m.max) || 0, abort: m.abort === true });
+        else if (m.t === "image_retry") send({ t: "image_retry", path: String(m.path).slice(0, 60), status: Number(m.status) || 0, n: Number(m.n) || 0 });
+        else if (m.t === "game_net") send({ t: "game_net", open: m.open, last: m.last, held: m.held, frame: Number(m.frame) });
       });
     }
 
@@ -605,6 +718,7 @@
       if (typeof d.__dfpAudioMeter === "boolean" && d.__dfpAudioMeter !== meterOn) {
         applyAudioMeter(d.__dfpAudioMeter);
       }
+      if (d.__dfpAskNet === true && window.top !== window) askNet();
       if (d.__dfpAskState === true && ev.source && ev.source !== window) {
         try {
           ev.source.postMessage(

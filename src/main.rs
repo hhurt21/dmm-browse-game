@@ -4850,6 +4850,8 @@ fn main() -> wry::Result<()> {
                                 u_json["shot"] = json!(name);
                                 session::lag_shot(c, log_dir.clone(), name);
                             }
+                            // ゲームから見た通信の様子も聞く（返事は game_net で来る）
+                            let _ = s.webview.evaluate_script("window.__apAskNet && window.__apAskNet()");
                         }
                         let _ = watch_tx.send(WatchCmd::LagMark { sid: lag_sid, usage: u_json });
                         notice = Some(("ラグの印と画面をログに記録しました".into(), Instant::now() + Duration::from_secs(3)));
@@ -5263,6 +5265,20 @@ fn main() -> wry::Result<()> {
                             if let WebViewId::Session(sid) = from {
                                 let text: String = v["text"].as_str().unwrap_or("").chars().take(400).collect();
                                 let _ = watch_tx.send(WatchCmd::Write("game_error", json!({ "sid": sid, "text": text })));
+                            }
+                        }
+                        Some("image_retry") => {
+                            if let WebViewId::Session(sid) = from {
+                                let path: String = v["path"].as_str().unwrap_or("").chars().take(60).collect();
+                                let _ = watch_tx.send(WatchCmd::Write("image_retry", json!({ "sid": sid, "path": path, "status": v["status"].as_u64().unwrap_or(0), "n": v["n"].as_u64().unwrap_or(0) })));
+                            }
+                        }
+                        Some("game_net") => {
+                            // 1回ぶんはせいぜい 3KB。ページが大きいものを送ってきたら残さない
+                            if let WebViewId::Session(sid) = from {
+                                if body.len() <= 8192 {
+                                    let _ = watch_tx.send(WatchCmd::Write("game_net", json!({ "sid": sid, "open": v["open"], "last": v["last"], "held": v["held"], "frame": v["frame"] })));
+                                }
                             }
                         }
                         Some("game_mem") => {
