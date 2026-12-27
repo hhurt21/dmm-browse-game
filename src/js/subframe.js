@@ -489,6 +489,53 @@
     const netLog = [];
     const ASSET_RE = /^https:\/\/[a-z0-9]+\.cloudfront\.net\/[0-9a-f]{32,40}\/[0-9a-f]{32}(?:[?#]|$)/;
     const RETRY_MS = [500, 1500, 3000];
+    // 返事も続きも来ないまま、これだけたったら待つのをやめて取り直す（ゲーム自身は60秒待つ）
+    const STALL_MS = 12000;
+    // ファイルの名前は、中身の MD5 と同じ。壊れた中身を渡すとゲームが黙って止まるので、渡す前に比べる
+    const MD5_K = new Int32Array(64);
+    for (let i = 0; i < 64; i++) MD5_K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) | 0;
+    const MD5_S = [7, 12, 17, 22, 5, 9, 14, 20, 4, 11, 16, 23, 6, 10, 15, 21];
+    const md5 = (buf) => {
+      const n = buf.byteLength;
+      const full = n >>> 6;
+      const tail = new Uint8Array(((n & 63) < 56 ? 1 : 2) * 64);
+      tail.set(new Uint8Array(buf, full * 64));
+      tail[n & 63] = 0x80;
+      const tw = new Int32Array(tail.buffer);
+      tw[tw.length - 2] = n << 3;
+      tw[tw.length - 1] = n >>> 29;
+      const st = new Int32Array([0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476]);
+      const run = (w, blocks) => {
+        let a0 = st[0], b0 = st[1], c0 = st[2], d0 = st[3];
+        for (let k = 0; k < blocks; k++) {
+          const at = k * 16;
+          let a = a0, b = b0, c = c0, d = d0;
+          for (let i = 0; i < 64; i++) {
+            let f, g;
+            if (i < 16) { f = (b & c) | (~b & d); g = i; }
+            else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
+            else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
+            else { f = c ^ (b | ~d); g = (7 * i) & 15; }
+            const x = (a + f + MD5_K[i] + w[at + g]) | 0;
+            const r = MD5_S[((i >> 4) << 2) | (i & 3)];
+            a = d; d = c; c = b;
+            b = (b + ((x << r) | (x >>> (32 - r)))) | 0;
+          }
+          a0 = (a0 + a) | 0; b0 = (b0 + b) | 0; c0 = (c0 + c) | 0; d0 = (d0 + d) | 0;
+        }
+        st[0] = a0; st[1] = b0; st[2] = c0; st[3] = d0;
+      };
+      run(new Int32Array(buf, 0, full * 16), full);
+      run(tw, tw.length / 16);
+      let out = "";
+      for (const x of new Uint8Array(st.buffer)) out += (x < 16 ? "0" : "") + x.toString(16);
+      return out;
+    };
+    const broken = (o, body) => {
+      if (!(body instanceof ArrayBuffer)) return false;
+      const name = new URL(o.full).pathname.slice(-32);
+      return body.byteLength === 0 || md5(body) !== name;
+    };
     if (typeof XMLHttpRequest === "function" && !XMLHttpRequest.prototype.__dfpNetHooked) {
       const XP = XMLHttpRequest.prototype;
       const origOpen = XP.open;
@@ -538,24 +585,46 @@
           return origSend.call(this, body);
         }
         const canRetry = o.method === "GET" && ASSET_RE.test(o.full);
+        const again = (fresh) => {
+          const { timeout, responseType } = this;
+          origOpen.call(this, o.method, o.url, ...o.rest);
+          this.timeout = timeout;
+          this.responseType = responseType;
+          for (const [k, v] of o.headers) origSetHeader.call(this, k, v);
+          // 同じ場所のファイルだけ、手元の写しを使わずに取り直す
+          if (fresh && new URL(o.full).origin === location.origin) origSetHeader.call(this, "Cache-Control", "no-cache");
+          origSend.call(this, body);
+          watch();
+        };
+        let stall = 0;
+        const watch = () => {
+          clearTimeout(stall);
+          if (!canRetry || o.quit || o.tries >= RETRY_MS.length) return;
+          stall = setTimeout(() => {
+            if (o.quit || this.readyState === 4 || this.readyState === 0) return;
+            o.tries += 1;
+            tellDiag({ t: "image_retry", path: o.path, status: -1, n: o.tries });
+            again(false);
+          }, STALL_MS);
+        };
+        if (canRetry) this.addEventListener("progress", watch);
         const wrapped = (ev) => {
           if (this.readyState !== 4) return h.call(this, ev);
-          const st = this.status;
-          const bad = st === 0 || st === 408 || st === 429 || st >= 500;
-          if (canRetry && bad && !o.quit && o.tries < RETRY_MS.length) {
-            const wait = RETRY_MS[o.tries];
-            o.tries += 1;
-            tellDiag({ t: "image_retry", path: o.path, status: st, n: o.tries });
-            setTimeout(() => {
-              if (o.quit) return h.call(this, ev);
-              const { timeout, responseType } = this;
-              origOpen.call(this, o.method, o.url, ...o.rest);
-              this.timeout = timeout;
-              this.responseType = responseType;
-              for (const [k, v] of o.headers) origSetHeader.call(this, k, v);
-              origSend.call(this, body);
-            }, wait);
-            return;
+          clearTimeout(stall);
+          let st = this.status;
+          let bad = st === 0 || st === 404 || st === 408 || st === 429 || st >= 500;
+          if (canRetry && st === 200 && !o.quit) {
+            try { if (broken(o, this.response)) { bad = true; st = -2; } } catch (e) {}
+          }
+          if (canRetry && bad && !o.quit) {
+            const last = o.tries >= RETRY_MS.length;
+            tellDiag({ t: "image_retry", path: o.path, status: st, n: o.tries + 1, gave_up: last });
+            if (!last) {
+              const wait = RETRY_MS[o.tries];
+              o.tries += 1;
+              setTimeout(() => (o.quit ? h.call(this, ev) : again(st === -2 || st === 404)), wait);
+              return;
+            }
           }
           done();
           try {
@@ -567,6 +636,7 @@
         };
         wrapped.__dfpOrig = h;
         this.onreadystatechange = wrapped;
+        watch();
         return origSend.call(this, body);
       };
     }
@@ -600,7 +670,7 @@
         if (!m || typeof m !== "object") return;
         if (m.t === "game_error") send({ t: "game_error", text: String(m.text).slice(0, 400) });
         else if (m.t === "game_mem") send({ t: "game_mem", used: Number(m.used) || 0, max: Number(m.max) || 0, abort: m.abort === true });
-        else if (m.t === "image_retry") send({ t: "image_retry", path: String(m.path).slice(0, 60), status: Number(m.status) || 0, n: Number(m.n) || 0 });
+        else if (m.t === "image_retry") send({ t: "image_retry", path: String(m.path).slice(0, 60), status: Number(m.status) || 0, n: Number(m.n) || 0, gave_up: m.gave_up === true });
         else if (m.t === "game_net") send({ t: "game_net", open: m.open, last: m.last, held: m.held, frame: Number(m.frame) });
       });
     }

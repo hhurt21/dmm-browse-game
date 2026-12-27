@@ -5270,7 +5270,14 @@ fn main() -> wry::Result<()> {
                         Some("image_retry") => {
                             if let WebViewId::Session(sid) = from {
                                 let path: String = v["path"].as_str().unwrap_or("").chars().take(60).collect();
-                                let _ = watch_tx.send(WatchCmd::Write("image_retry", json!({ "sid": sid, "path": path, "status": v["status"].as_u64().unwrap_or(0), "n": v["n"].as_u64().unwrap_or(0) })));
+                                let _ = watch_tx.send(WatchCmd::Write("image_retry", json!({ "sid": sid, "path": path, "status": v["status"].as_i64().unwrap_or(0), "n": v["n"].as_u64().unwrap_or(0), "gave_up": v["gave_up"].as_bool() == Some(true) })));
+                                // 取り直しても受け取れなかった。ゲームは黙って止まるので、代わりに知らせる
+                                if v["gave_up"].as_bool() == Some(true) {
+                                    if let Some(s) = sessions.iter().find(|s| s.sid == sid) {
+                                        notice = Some((format!("「{}」の画像を受け取れませんでした。画面が進まないときは F5 で読み直してください", s.label()), Instant::now() + Duration::from_secs(20)));
+                                        refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
+                                    }
+                                }
                             }
                         }
                         Some("game_net") => {
