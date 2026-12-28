@@ -244,6 +244,8 @@ pub(crate) struct EditBox {
     pub hwnd: HWND,
     pub used: bool,
     pub last: (i32, i32, i32, i32),
+    /// 今回のコマで置き直した（描き終えたら入力欄も描き直す）
+    pub moved: bool,
     /// v1.1.1 付けているフォントの大きさ（物理 px）。DPI が変わったら付け直す
     pub font_px: i32,
 }
@@ -569,6 +571,12 @@ fn paint(s: &mut Surface) -> Vec<Action> {
                 let _ = ShowWindow(e.hwnd, SW_HIDE);
             }
             e.last = (0, 0, 0, 0);
+        }
+        // 親の絵が後から重なると、置き直した入力欄に前の画面の絵が残ることがある
+        if std::mem::take(&mut e.moved) && e.used {
+            unsafe {
+                let _ = InvalidateRect(Some(e.hwnd), None, true);
+            }
         }
     }
     s.input.click = None;
@@ -972,7 +980,7 @@ pub(crate) fn ensure_edit(s: &mut Surface, id: u64, r: (i32, i32, i32, i32), ini
         let _ = SetWindowTextW(h, PCWSTR(t.as_ptr()));
         // Enter・Esc・↑↓ は画面（View::key）へ渡す（1 行の EDIT では使わないキー）
         let _ = windows::Win32::UI::Shell::SetWindowSubclass(h, Some(edit_keys), 0x4544, 0);
-        EditBox { hwnd: h, used: false, last: (0, 0, 0, 0), font_px }
+        EditBox { hwnd: h, used: false, last: (0, 0, 0, 0), moved: false, font_px }
     });
     e.used = true;
     if e.font_px != font_px {
@@ -990,6 +998,7 @@ pub(crate) fn ensure_edit(s: &mut Surface, id: u64, r: (i32, i32, i32, i32), ini
             let _ = SetWindowPos(e.hwnd, Some(HWND_TOP), r.0, r.1, r.2.max(1), r.3.max(1), SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
         e.last = r;
+        e.moved = true;
     }
     e.hwnd
 }

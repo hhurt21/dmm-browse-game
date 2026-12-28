@@ -7,7 +7,7 @@ use windows::core::Interface;
 use windows::Win32::Graphics::Direct2D::Common::{D2D1_COLOR_F, D2D_RECT_F, D2D_SIZE_U};
 use windows::Win32::Graphics::Direct2D::{
     ID2D1Bitmap, ID2D1HwndRenderTarget, ID2D1SolidColorBrush, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+    D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_METRICS};
@@ -177,7 +177,7 @@ impl<'a> Ui<'a> {
                 &f,
                 &rf(r),
                 &b,
-                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP,
                 DWRITE_MEASURING_MODE_NATURAL,
             )
         });
@@ -190,7 +190,7 @@ impl<'a> Ui<'a> {
         if !s.is_empty() {
             if let (Some(f), Some(b)) = (self.g.format(size, bold, 3), self.brush(c)) {
                 with_wide(s, |ws| unsafe {
-                    self.rt.DrawText(ws, &f, &rf(Rect::new(x, y, w, h + 2.0)), &b, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, DWRITE_MEASURING_MODE_NATURAL)
+                    self.rt.DrawText(ws, &f, &rf(Rect::new(x, y, w, h + 2.0)), &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL)
                 });
             }
         }
@@ -411,18 +411,19 @@ impl<'a> Ui<'a> {
         if hov {
             self.set_hand();
         }
-        let (bg, border, fg) = match kind {
-            Btn::Normal => (if hov { theme::BTN_HOVER } else { theme::BTN }, theme::hex(0x4A5875), theme::TEXT),
-            Btn::Primary => (if hov { theme::hex(0x4F8FF8) } else { theme::ACCENT }, theme::hex(0x7FA9FF), theme::hex(0xFFFFFF)),
-            Btn::Green => (if hov { theme::hex(0x1F7049) } else { theme::GREEN_BG }, theme::hex(0x4AE39E), theme::hex(0xFFFFFF)),
-            Btn::Danger => (if hov { theme::hex(0x84293A) } else { theme::DANGER_BG }, theme::hex(0xFF7B82), theme::hex(0xFFE3E5)),
-            Btn::On => (if hov { theme::hex(0x2A6FE8) } else { theme::ON }, theme::hex(0x8FB3FF), theme::hex(0xFFFFFF)),
-            Btn::Rec => (if hov { theme::hex(0xC0213B) } else { theme::hex(0xA6192E) }, theme::hex(0xFF6B81), theme::hex(0xFFFFFF)),
-            Btn::Warn => (if hov { theme::hex(0x6E5114) } else { theme::hex(0x5A4210) }, theme::WARN, theme::hex(0xFFE7AE)),
+        // 枠線は付けない（パネルの枠の中に枠を重ねない）。色は意味があるときだけ：青＝その画面の主ボタン 1 つ、
+        // 紺＝選択中、緑＝動作中・ON、赤＝消す・止める・録画中、黄＝注意
+        let (bg, fg) = match kind {
+            Btn::Normal => (if hov { theme::BTN_HOVER } else { theme::BTN }, theme::TEXT),
+            Btn::Primary => (if hov { theme::hex(0x4F8FF8) } else { theme::ACCENT }, theme::hex(0xFFFFFF)),
+            Btn::Green => (if hov { theme::hex(0x1F7049) } else { theme::GREEN_BG }, theme::hex(0xFFFFFF)),
+            Btn::Danger => (if hov { theme::DANGER_BG } else { theme::BTN }, if hov { theme::hex(0xFFE3E5) } else { theme::hex(0xFF9AA0) }),
+            Btn::On => (if hov { theme::hex(0x2F5290) } else { theme::hex(0x274679) }, theme::hex(0xFFFFFF)),
+            Btn::Rec => (if hov { theme::hex(0xC0213B) } else { theme::hex(0xA6192E) }, theme::hex(0xFFFFFF)),
+            Btn::Warn => (if hov { theme::hex(0x6E5114) } else { theme::hex(0x5A4210) }, theme::hex(0xFFE7AE)),
         };
         let rad = (r.h / 2.0).min(7.0);
         self.round(r, rad, bg);
-        self.stroke(r, rad, border, 1.0);
         self.text(r.pad(4.0, 0.0), label, size, fg, true, 1);
         self.clicked(r)
     }
@@ -450,12 +451,12 @@ impl<'a> Ui<'a> {
     /// チェック（ラベルは折り返す）。押されたかと使った高さ
     pub fn check(&mut self, x: f32, y: f32, w: f32, label: &str, on: bool, tag: Option<(&str, Rgba, Rgba)>) -> (bool, f32) {
         let box_sz = 18.0;
-        let mut tx = x + box_sz + 8.0;
+        let tx = x + box_sz + 8.0;
         let mut tag_w = 0.0;
         if let Some((t, _, _)) = tag {
             tag_w = self.measure(t, theme::FS_SMALL, true) + 10.0;
         }
-        let label_w = (w - (tx - x) - tag_w - (if tag.is_some() { 6.0 } else { 0.0 })).max(40.0);
+        let label_w = (w - (tx - x) - tag_w - (if tag.is_some() { 8.0 } else { 0.0 })).max(40.0);
         let lh = self.measure_wrap(label, theme::FS, false, label_w).max(box_sz);
         let row = Rect::new(x, y, w, lh + 4.0);
         let hov = self.hover(row);
@@ -470,10 +471,11 @@ impl<'a> Ui<'a> {
             self.text(b, "✓", 13.0, theme::hex(0xFFFFFF), true, 1);
         }
         if let Some((t, bg, fg)) = tag {
-            let tr = Rect::new(tx, y + 2.0, tag_w, 18.0);
+            // 札は文の後ろ。文の始まりの位置が札の有無で変わらない
+            let used = self.measure(label, theme::FS, false).min(label_w);
+            let tr = Rect::new(tx + used + 8.0, y + 2.0, tag_w, 18.0);
             self.round(tr, 4.0, bg);
             self.text(tr, t, theme::FS_SMALL, fg, true, 1);
-            tx += tag_w + 6.0;
         }
         self.text_wrap(tx, y + 1.0, label_w, label, theme::FS, theme::TEXT, false);
         (self.clicked(row), lh + 4.0)
@@ -563,7 +565,7 @@ impl<'a> Ui<'a> {
     pub fn edit_ex(&mut self, id: u64, r: Rect, initial: &str, placeholder: &str, password: bool) -> String {
         // 枠はこちらで描き、EDIT は内側に置く
         self.round(r, 6.0, theme::hex(0x232A34));
-        self.stroke(r, 6.0, theme::hex(0x5B79C9), 1.0);
+        self.stroke(r, 6.0, theme::hex(0x4A5875), 1.0);
         let vis = self.clip.last().map(|c| c.contains(r.x, r.y) && c.contains(r.x + r.w - 1.0, r.y + r.h - 1.0)).unwrap_or(true);
         if !vis {
             return self.surface.edits.get(&id).map(|e| super::edit_text(e.hwnd)).unwrap_or_else(|| initial.to_string());
@@ -718,28 +720,20 @@ impl<'a> Ui<'a> {
     }
 
     /// 公式アイコンが無いときの、色と頭文字のエンブレム
-    pub fn emblem(&mut self, r: Rect, name: &str, id: &str, fanza: bool) {
-        let mut h: u32 = 2166136261;
-        for b in id.bytes() {
-            h ^= b as u32;
-            h = h.wrapping_mul(16777619);
-        }
-        let hue = (h % 360) as f32;
-        let c = hsl(hue, 0.6, 0.38);
-        self.round(r, r.w * 0.16, c);
-        self.stroke(r, r.w * 0.16, if fanza { theme::hex(0xFF6EC7) } else { theme::hex(0x5AC8FF) }, 2.0);
+    /// アイコン画像が無いときの代わり（名前の頭 2 文字と、どこのゲームか）
+    pub fn emblem(&mut self, r: Rect, name: &str, tag_s: &str) {
+        self.round(r, r.w * 0.11, theme::BTN);
         let clean: String = name.chars().filter(|c| !"（）()[]".contains(*c)).take(2).collect();
         self.text(r, &clean, r.h * 0.34, theme::hex(0xFFFFFF), true, 1);
-        let tag = Rect::new(r.right() - r.w * 0.42, r.bottom() - r.h * 0.22, r.w * 0.38, r.h * 0.18);
-        self.round(tag, 4.0, theme::hexa(0x000000, 0.55));
-        self.text(tag, if fanza { "R18" } else { "DMM" }, r.h * 0.11, if fanza { theme::hex(0xFF6EC7) } else { theme::hex(0x5AC8FF) }, true, 1);
+        let tag = Rect::new(r.x, r.bottom() - r.h * 0.24, r.w, r.h * 0.18);
+        self.text(tag, tag_s, r.h * 0.11, theme::SUB, true, 1);
     }
 
     // ---- 部品 ----
 
     /// 見出し（下線つき）。使った高さ
     pub fn heading(&mut self, x: f32, y: f32, w: f32, s: &str) -> f32 {
-        self.text(Rect::new(x, y, w, 22.0), s, theme::FS_MID, theme::hex(0x9DB7FF), true, 0);
+        self.text(Rect::new(x, y, w, 22.0), s, theme::FS_MID, theme::TEXT, true, 0);
         self.hline(x, y + 24.0, w, theme::BORDER);
         30.0
     }
@@ -753,14 +747,20 @@ impl<'a> Ui<'a> {
         let tw = w - 20.0;
         let th = self.measure_wrap(s, theme::FS_SMALL + 0.5, false, tw);
         let r = Rect::new(x, y, w, th + 14.0);
-        self.round(r, 8.0, if warn { theme::WARN_BG } else { theme::hex(0x173326) });
-        self.stroke(r, 8.0, if warn { theme::hex(0xD4A63A) } else { theme::hex(0x3ECF8E) }, 1.0);
-        self.text_wrap(x + 10.0, y + 7.0, tw, s, theme::FS_SMALL + 0.5, if warn { theme::hex(0xFFE29A) } else { theme::hex(0xA8F5CF) }, false);
+        self.round(r, 8.0, if warn { theme::WARN_BG } else { theme::PANEL });
+        self.text_wrap(x + 10.0, y + 7.0, tw, s, theme::FS_SMALL + 0.5, if warn { theme::hex(0xFFE29A) } else { theme::TEXT }, false);
         r.h + 6.0
     }
 
     pub fn panel(&mut self, r: Rect) {
         self.round(r, 10.0, theme::PANEL);
+        self.stroke(r, 10.0, theme::BORDER, 1.0);
+    }
+
+    /// 指している間だけ背景が明るくなるパネル（一覧のカード・行に使う）
+    pub fn panel_row(&mut self, r: Rect) {
+        let hov = self.hover(r);
+        self.round(r, 10.0, if hov { theme::PANEL_HOVER } else { theme::PANEL });
         self.stroke(r, 10.0, theme::BORDER, 1.0);
     }
 
@@ -771,22 +771,6 @@ impl<'a> Ui<'a> {
         self.text(r, s, theme::FS_SMALL, fg, true, 1);
         w
     }
-}
-
-pub fn hsl(h: f32, s: f32, l: f32) -> Rgba {
-    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
-    let hp = h / 60.0;
-    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
-    let (r, g, b) = match hp as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let m = l - c / 2.0;
-    Rgba(r + m, g + m, b + m, 1.0)
 }
 
 #[allow(dead_code)]
@@ -808,11 +792,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hsl_ranges() {
-        let c = hsl(0.0, 1.0, 0.5);
-        assert!((c.0 - 1.0).abs() < 1e-5 && c.1.abs() < 1e-5);
-        let g = hsl(120.0, 1.0, 0.5);
-        assert!((g.1 - 1.0).abs() < 1e-5);
+    fn rgba_key_packs_channels() {
         assert_eq!(rgba_key(Rgba(1.0, 0.0, 0.0, 1.0)), 0xFF0000FF);
     }
 }

@@ -70,15 +70,15 @@ impl View for Toasts {
             let th = ui.measure_wrap(&it.text, theme::FS, true, tw);
             let h = th + 34.0 + if it.actions.is_empty() { 0.0 } else { 30.0 };
             let r = Rect::new(4.0, y, full.w - 8.0, h);
-            ui.round(r, 10.0, if it.warn { theme::hex(0x2D2211) } else { theme::hex(0x1F2A42) });
-            ui.stroke(r, 10.0, if it.warn { theme::hex(0xF0B13B) } else { theme::hex(0x7EA4FF) }, 2.0);
+            ui.round(r, 10.0, if it.warn { theme::WARN_BG } else { theme::PANEL });
+            ui.stroke(r, 10.0, if it.warn { theme::WARN } else { theme::BORDER }, 1.0);
             ui.text_wrap(r.x + 12.0, r.y + 10.0, tw, &it.text, theme::FS, theme::TEXT, true);
             let mut by = r.y + 12.0 + th;
             if !it.actions.is_empty() {
                 let mut bx = r.x + 12.0;
                 for (label, msg) in &it.actions {
                     let bw = ui.btn_w(label, theme::FS);
-                    if ui.button(Rect::new(bx, by, bw, 26.0), label, Btn::Primary) {
+                    if ui.button(Rect::new(bx, by, bw, 26.0), label, Btn::Normal) {
                         ui.send(msg.clone());
                         remove = Some(i);
                     }
@@ -86,7 +86,7 @@ impl View for Toasts {
                 }
                 by += 30.0;
             }
-            ui.text(Rect::new(r.x + 12.0, by, tw, 16.0), "（クリックで閉じる）", theme::FS_SMALL, theme::hex(0xBFD2FF), false, 0);
+            ui.text(Rect::new(r.x + 12.0, by, tw, 16.0), "（クリックで閉じる）", theme::FS_SMALL, theme::SUB, false, 0);
             if remove.is_none() && ui.clicked(r) {
                 remove = Some(i);
             }
@@ -112,8 +112,7 @@ pub struct Banner {
 impl View for Banner {
     fn frame(&mut self, ui: &mut Ui) {
         let full = ui.full();
-        ui.round(full, 10.0, theme::hex(0x14285A));
-        ui.stroke(full, 10.0, theme::hex(0x8FB3FF), 2.0);
+        ui.round(full, 10.0, theme::hex(0x274679));
         let t = self.text.clone();
         ui.text(full.pad(12.0, 0.0), &t, theme::FS_MID, theme::hex(0xFFFFFF), true, 1);
     }

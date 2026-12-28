@@ -179,7 +179,7 @@ impl TimerStore {
         let item = TimerItem {
             id,
             label: if clean.is_empty() {
-                format!("{mins}分タイマー")
+                format!("{mins} 分タイマー")
             } else {
                 clean.to_string()
             },

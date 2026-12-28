@@ -14,6 +14,8 @@ pub const fn hexa(c: u32, a: f32) -> Rgba {
 
 pub const BG: Rgba = hex(0x14171D);
 pub const PANEL: Rgba = hex(0x1C212B);
+/// 指しているカード・行の背景
+pub const PANEL_HOVER: Rgba = hex(0x242B38);
 pub const BORDER: Rgba = hex(0x2D3545);
 pub const TEXT: Rgba = hex(0xEEF2F7);
 pub const SUB: Rgba = hex(0x9AA5B8);

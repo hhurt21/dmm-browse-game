@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use serde_json::Value;
 
-use super::launcher::Launcher;
+use super::launcher::{num, Launcher};
 use super::layout::{HStack, Rect};
 use super::theme;
 use super::widgets::Btn;
@@ -30,8 +30,8 @@ fn hud_detail(hud: &Value, sid: usize) -> Option<String> {
     let t = hud["tiles"].as_array()?.iter().find(|t| t["sid"].as_u64() == Some(sid as u64))?;
     Some(format!(
         "このゲーム専用プロセス：実メモリ {} MB ／ 確保 {} MB（{} 個）",
-        t["ram_mb"].as_u64().unwrap_or(0),
-        t["private_mb"].as_u64().unwrap_or(0),
+        num(t["ram_mb"].as_u64().unwrap_or(0)),
+        num(t["private_mb"].as_u64().unwrap_or(0)),
         t["procs"].as_u64().unwrap_or(0)
     ))
 }
@@ -42,16 +42,16 @@ fn hud_for(hud: &Value, sid: usize) -> Option<(String, bool, bool)> {
     }
     let t = hud["tiles"].as_array()?.iter().find(|t| t["sid"].as_u64() == Some(sid as u64))?;
     let badge = t["badge"].as_str().unwrap_or("");
-    Some((format!("{} {}MB", badge, t["private_mb"].as_u64().unwrap_or(0)), badge.contains("Eco"), badge.contains("休止")))
+    Some((format!("{} {} MB", badge, num(t["private_mb"].as_u64().unwrap_or(0))), badge.contains("Eco"), badge.contains("休止")))
 }
 
 fn hud_sum(hud: &Value) -> String {
     if hud["enabled"].as_bool() != Some(true) {
         return String::new();
     }
-    let mut s = format!("RAM 合計 {} MB", hud["total_mb"].as_u64().unwrap_or(0));
+    let mut s = format!("RAM 合計 {} MB", num(hud["total_mb"].as_u64().unwrap_or(0)));
     if let Some(b) = hud["vram_budget_mb"].as_u64().filter(|b| *b > 0) {
-        s += &format!(" ・ VRAM {} / {b} MB", hud["vram_mb"].as_u64().unwrap_or(0));
+        s += &format!(" ・ VRAM {} / {} MB", num(hud["vram_mb"].as_u64().unwrap_or(0)), num(b));
     }
     if let Some(d) = hud["detached_windows"].as_u64().filter(|d| *d > 0) {
         s += &format!(" ・ 分離 {d} 窓");
@@ -68,11 +68,11 @@ fn hud_sum(hud: &Value) -> String {
 pub fn frame(l: &mut Launcher, ui: &mut Ui) {
     let d = l.data.clone();
     let full = ui.full();
-    ui.clear(theme::hex(0x090C14));
+    ui.clear(theme::BG);
     let tiles = d["tiles"].as_array().cloned().unwrap_or_default();
     let fullscreen = d["mv_fullscreen"].as_bool() == Some(true);
     if fullscreen {
-        ui.fill(Rect::new(0.0, 0.0, full.w, 10.0), theme::hex(0x101829));
+        ui.fill(Rect::new(0.0, 0.0, full.w, 10.0), theme::PANEL);
     } else {
         top_bar(l, ui, &d, tiles.len(), full.w);
     }
@@ -110,8 +110,8 @@ fn tile_rect(t: &Value) -> Rect {
 
 fn top_bar(l: &mut Launcher, ui: &mut Ui, d: &Value, n: usize, w: f32) {
     let bar = Rect::new(0.0, 0.0, w, TOP_H);
-    ui.fill(bar, theme::hex(0x101829));
-    ui.hline(0.0, TOP_H - 1.0, w, theme::hex(0x26324E));
+    ui.fill(bar, theme::PANEL);
+    ui.hline(0.0, TOP_H - 1.0, w, theme::BORDER);
     let mut hs = HStack::new(Rect::new(8.0, 3.0, w - 16.0, ROW_H), ROW_H, 5.0);
     let title = format!("🖥️ 全体管理ビュー（起動中 {n} 件）");
     let tw = ui.measure(&title, theme::FS_MID, true) + 8.0;
@@ -132,7 +132,7 @@ fn top_bar(l: &mut Launcher, ui: &mut Ui, d: &Value, n: usize, w: f32) {
         let list = l.workspaces.as_array().cloned().unwrap_or_default();
         for ws in &list {
             let name = ws["name"].as_str().unwrap_or("").to_string();
-            if small(ui, &mut hs, &format!("▶ {name} に戻す"), Btn::Primary, "保存したワークスペース（窓の配置）に戻す") {
+            if small(ui, &mut hs, &format!("▶ {name} に戻す"), Btn::Normal, "保存したワークスペース（窓の配置）に戻す") {
                 ui.send_kv("ws_apply", "name", json!(name));
                 l.mv.ws_open = false;
             }
@@ -168,7 +168,7 @@ fn top_bar(l: &mut Launcher, ui: &mut Ui, d: &Value, n: usize, w: f32) {
         if !sum.is_empty() {
             let sw = ui.measure(&sum, theme::FS, false) + 8.0;
             let r = hs.next(sw);
-            ui.text(r, &sum, theme::FS, theme::hex(0xB9C9EF), false, 0);
+            ui.text(r, &sum, theme::FS, theme::SUB, false, 0);
             ui.tip(r, "起動中のゲーム全体の実メモリ（RAM）と GPU メモリ（VRAM）の使用量");
         }
     }
@@ -181,26 +181,26 @@ fn top_bar(l: &mut Launcher, ui: &mut Ui, d: &Value, n: usize, w: f32) {
     let tw = d["tile_watch"].as_bool() == Some(true);
     let mut hs2 = HStack::new(Rect::new(8.0, ROW_H + 7.0, w - 16.0, ROW_H), ROW_H, 5.0);
     let items: Vec<(String, Btn)> = vec![
-        (if ka { "⚡ 常時動作: ON".into() } else { "💤 常時動作: OFF".into() }, if ka { Btn::On } else { Btn::Normal }),
-        (if fps > 0 { format!("🎞️ {fps}fps") } else { "🎞️ FPS: 無制限".into() }, if fps > 0 { Btn::On } else { Btn::Normal }),
-        (if infps > 0 { format!("🪫 裏FPS: {infps}") } else { "🪫 裏FPS: 共通".into() }, if infps > 0 { Btn::On } else { Btn::Normal }),
+        (if ka { "⚡ 常時動作：ON".into() } else { "💤 常時動作：OFF".into() }, if ka { Btn::On } else { Btn::Normal }),
+        (if fps > 0 { format!("🎞️ {fps} fps") } else { "🎞️ FPS：無制限".into() }, if fps > 0 { Btn::On } else { Btn::Normal }),
+        (if infps > 0 { format!("🪫 裏FPS：{infps}") } else { "🪫 裏FPS：共通".into() }, if infps > 0 { Btn::On } else { Btn::Normal }),
         ("🔊 選択のみ音声".into(), if focus_audio { Btn::On } else { Btn::Normal }),
         (if gm { "🔊 全ミュート解除".into() } else { "🔇 全消音".into() }, if gm { Btn::Danger } else { Btn::Normal }),
         ("🔄 全再読込".into(), Btn::Normal),
         ("🧹 メモリ解放".into(), Btn::Normal),
         ("📸 全撮影".into(), Btn::Normal),
         (
-            if d["rec_full"].as_bool() == Some(true) { format!("■ 全画面録画 {}:{:02}", d["rec_full_elapsed"].as_u64().unwrap_or(0) / 60, d["rec_full_elapsed"].as_u64().unwrap_or(0) % 60) } else { "🎬 全画面録画".into() },
+            if d["rec_full"].as_bool() == Some(true) { format!("■ 全画面録画 {:02}:{:02}", d["rec_full_elapsed"].as_u64().unwrap_or(0) / 60, d["rec_full_elapsed"].as_u64().unwrap_or(0) % 60) } else { "🎬 全画面録画".into() },
             if d["rec_full"].as_bool() == Some(true) { Btn::Rec } else { Btn::Normal },
         ),
         ("■ 全停止".into(), Btn::Danger),
         ("👁 静止の見張り".into(), if tw { Btn::On } else { Btn::Normal }),
-        ("🏠 ランチャーへ".into(), Btn::Primary),
+        ("🏠 ランチャーへ".into(), Btn::Normal),
     ];
     const TIPS: [&str; 12] = [
         "ONにするとクリックしていない裏ゲームでもアニメーション・動画・進行が止まりません（負荷が高いときはOFFにできます）",
-        "全ゲーム共通の FPS 上限を切り替えます（無制限 → 60fps → 30fps → 15fps）",
-        "非選択タイルの省負荷 FPS 上限（30fps → 15fps → 共通）",
+        "全ゲーム共通の FPS 上限を切り替えます（無制限 → 60 fps → 30 fps → 15 fps）",
+        "非選択タイルの省負荷 FPS 上限（30 fps → 15 fps → 共通）",
         "選択中（クリックした）ゲームの音だけを鳴らし、他を自動消音します（F9 で「消さずに小さくする」にもできます）",
         "すべてのゲームの音を消す／戻す",
         "起動中のすべてのゲームを 2 秒ずつずらして読み直す（録画中のゲームは飛ばす）",
@@ -290,13 +290,13 @@ fn tile_header(l: &mut Launcher, ui: &mut Ui, t: &Value, hover_sid: Option<usize
     } else if focused {
         theme::hex(0x4AE39E)
     } else if spot {
-        theme::hex(0xF5BD42)
+        theme::hex(0x5B84C9)
     } else {
-        theme::hex(0x2A3756)
+        theme::BORDER
     };
     // 枠（ゲームの周り 1px は見える）
     ui.stroke(r, 0.0, border, if flash { 4.0 } else if still { 3.0 } else if focused || drop_target { 2.0 } else { 1.0 });
-    ui.fill(hdr, if stalled { theme::hex(0x451C22) } else if focused { theme::hex(0x16362C) } else if dragging { theme::hex(0x223055) } else { theme::hex(0x141C2E) });
+    ui.fill(hdr, if stalled { theme::hex(0x451C22) } else if focused { theme::hex(0x16362C) } else if dragging { theme::hex(0x223055) } else { theme::PANEL });
     // 右側のボタン（右から並べる）
     let mut x = hdr.right() - 4.0;
     let by = hdr.y + 3.0;
@@ -307,10 +307,10 @@ fn tile_header(l: &mut Launcher, ui: &mut Ui, t: &Value, hover_sid: Option<usize
     let btns: [(&str, Btn, &str, &str); 8] = [
         ("■ 停止", Btn::Danger, "launcher_close_session", "このゲームを停止"),
         ("🔄", Btn::Normal, "mv_reload_session", "再読込 (F5)"),
-        ("⬈ 分離", Btn::Primary, "mv_detach", "このゲームを別ウィンドウへ分離（読み直しなし）。見出しを窓の外へドラッグしても分離できます"),
+        ("⬈ 分離", Btn::Normal, "mv_detach", "このゲームを別ウィンドウへ分離（読み直しなし）。見出しを窓の外へドラッグしても分離できます"),
         ("🔍", Btn::Normal, "mv_expand", "1画面に拡大表示（見出しのダブルクリックでも）"),
         ("⭐", if spot { Btn::On } else { Btn::Normal }, "mv_spotlight", "主画面（スポットライト）に指定"),
-        (if muted { "🔇" } else { "🔊" }, if muted { Btn::Danger } else { Btn::On }, "mv_toggle_session_mute", "このゲームのミュート切替"),
+        (if muted { "🔇" } else { "🔊" }, if muted { Btn::Danger } else { Btn::Normal }, "mv_toggle_session_mute", "このゲームのミュート切替"),
         (if locked { "🔒" } else { "🔓" }, if locked { Btn::Warn } else { Btn::Normal }, "input_lock", "誤爆防止ロック：このゲームのマウス操作を止める（もう一度押すか Ctrl+Shift+X で解除）"),
         (if rec { "■ 録画中" } else { "● 録画" }, if rec { Btn::Rec } else { Btn::Normal }, "toggle_video_rec", "このゲームだけを録画（MP4）／停止。ほかのタイルと同時に何本でも録れます（ゲームごとに別ファイル）"),
     ];
@@ -343,13 +343,13 @@ fn tile_header(l: &mut Launcher, ui: &mut Ui, t: &Value, hover_sid: Option<usize
     // 名前・FPS・HUD
     let mut nx = hdr.x + 8.0;
     let fps = t["fps"].as_u64().unwrap_or(0);
-    let mut right_items: Vec<(String, theme::Rgba)> = vec![(if fps > 0 { format!("{fps}fps") } else { "--".into() }, if fps > 0 && fps < 15 { theme::hex(0xFFD166) } else { theme::hex(0x9FB4DE) })];
+    let mut right_items: Vec<(String, theme::Rgba)> = vec![(if fps > 0 { format!("{fps} fps") } else { "--".into() }, if fps > 0 && fps < 15 { theme::hex(0xFFD166) } else { theme::SUB })];
     if let Some((txt, eco, sleep)) = hud_for(&l.hud, sid) {
-        right_items.push((txt, if eco { theme::hex(0x9FF0C0) } else if sleep { theme::hex(0xFFD38A) } else { theme::hex(0xCFE0FF) }));
+        right_items.push((txt, if eco || sleep { theme::SUB } else { theme::TEXT }));
     }
     // v1.1.1 超解像が主役のタイルで動いているときの印
     if spot && crate::upscale::pill().0 {
-        right_items.insert(0, ("✨ 超解像".into(), theme::hex(0x9FF0C0)));
+        right_items.insert(0, ("超解像".into(), theme::hex(0x9FF0C0)));
     }
     let mut rx = btn_left;
     for (txt, c) in right_items.iter().rev() {
@@ -358,7 +358,7 @@ fn tile_header(l: &mut Launcher, ui: &mut Ui, t: &Value, hover_sid: Option<usize
             continue;
         }
         let rr = Rect::new(rx - w, hdr.y + 5.0, w - 2.0, hh - 10.0);
-        ui.round(rr, 4.0, theme::hex(0x101829));
+        ui.round(rr, 4.0, theme::BG);
         ui.text(rr, txt, theme::FS_SMALL, *c, true, 1);
         if txt.ends_with("fps") || txt == "--" {
             ui.tip(rr, "このゲームの今の描画 FPS");
@@ -368,9 +368,9 @@ fn tile_header(l: &mut Launcher, ui: &mut Ui, t: &Value, hover_sid: Option<usize
         }
         rx -= w + 2.0;
     }
-    let prefix = if stalled { "⚠️ " } else if focused { "🟢 " } else { "" };
+    let prefix = if stalled { "⚠️ " } else if focused { "● " } else { "" };
     let name = format!("{prefix}{}", t["name"].as_str().unwrap_or(""));
-    ui.text(Rect::new(nx, hdr.y, (rx - nx - 4.0).max(10.0), hh), &name, theme::FS_MID, theme::hex(0xEEF3FF), true, 0);
+    ui.text(Rect::new(nx, hdr.y, (rx - nx - 4.0).max(10.0), hh), &name, theme::FS_MID, theme::TEXT, true, 0);
     nx += 0.0;
     let _ = nx;
     // 見出しの空いた所：クリック＝選択、ダブルクリック＝拡大、ドラッグ＝並べ替え・分離

@@ -74,8 +74,8 @@ impl View for Keybar {
         ui.sid = self.sid;
         let bs = self.state.clone();
         let full = ui.full();
-        ui.fill(full, theme::hex(0x111726));
-        ui.hline(0.0, 0.0, full.w, theme::hex(0x3B5AA8));
+        ui.fill(full, theme::BG);
+        ui.hline(0.0, 0.0, full.w, theme::BORDER);
         if bs["show_keybar"].as_bool() == Some(false) {
             let r = Rect::new(full.w - 130.0, 1.0, 126.0, full.h - 2.0);
             if ui.button_sz(r, "▲ キーバー表示", Btn::Normal, theme::FS_SMALL) {
@@ -98,7 +98,7 @@ impl View for Keybar {
                 ui.tip(r, tip);
                 ui.button_sz(r, label, kind, fs)
             };
-            if btn(ui, &mut x, "📌 戻す", Btn::Primary, "ミニ PiP をやめて元の大きさ・位置に戻す") {
+            if btn(ui, &mut x, "📌 戻す", Btn::Normal, "ミニ PiP をやめて元の大きさ・位置に戻す") {
                 ui.send_t("detach_pip");
             }
             let op = bs["pip_opacity"].as_u64().unwrap_or(90);
@@ -150,10 +150,6 @@ impl View for Keybar {
             }
             let kind = if on {
                 Btn::Green
-            } else if k == "F1" {
-                Btn::Warn
-            } else if k == "F9" {
-                Btn::Primary
             } else {
                 Btn::Normal
             };
@@ -175,7 +171,7 @@ impl View for Keybar {
             (c, ui.rclicked(r))
         };
         if detached {
-            if item(ui, &mut x, "↙ マルチへ戻す", Btn::Primary, "このゲームを全体管理ビューへ戻します（全部まとめては Ctrl+Shift+M）").0 {
+            if item(ui, &mut x, "↙ マルチへ戻す", Btn::Normal, "このゲームを全体管理ビューへ戻します（全部まとめては Ctrl+Shift+M）").0 {
                 ui.send_t("detach_redock");
             }
             if item(ui, &mut x, "📌 PiP", Btn::Normal, "ミニ PiP：枠なし・最前面・半透明の小窓にして画面の右下へ（もう一度で戻す）").0 {
@@ -305,12 +301,12 @@ impl View for Keybar {
             let follow = detached && bs["gpu_follow"].as_bool() == Some(true);
             let (on, short) = if detached && !follow { (false, "メイン窓専用".to_string()) } else { crate::upscale::pill() };
             if !short.is_empty() {
-                // v1.5.0：入りきらないときは短くする（名前＋FPS → 名前だけ → ✨ だけ）
+                // v1.5.0：入りきらないときは短くする（名前＋FPS → 名前だけ → 「超解像」だけ）
                 let name_only = short.split(" · ").next().unwrap_or(&short).to_string();
                 let cands: Vec<String> = if on {
-                    vec![format!("✨ {short}"), format!("✨ {name_only}"), "✨".to_string()]
+                    vec![format!("超解像 {short}"), format!("超解像 {name_only}"), "超解像".to_string()]
                 } else {
-                    vec![format!("超解像: {short}"), "超解像: 停止".to_string()]
+                    vec![format!("超解像：{short}"), "超解像：停止".to_string()]
                 };
                 let label = cands
                     .iter()
@@ -344,7 +340,7 @@ impl View for Keybar {
                 if pr.x > x {
                     ui.round(pr, (h - 6.0) / 2.0, if on { theme::GREEN_BG } else { theme::BTN });
                     ui.text(pr, &label, theme::FS_SMALL, if on { theme::TEXT } else { theme::SUB }, true, 1);
-                    let st = if detached && !follow { "超解像: 分離ウィンドウでは使いません（F9 の「前面の分離ウィンドウにも GPU 超解像をかける」で使えます）".to_string() } else { crate::upscale::status_text() };
+                    let st = if detached && !follow { "超解像：分離ウィンドウでは使いません（F9 の「前面の分離ウィンドウにも GPU 超解像をかける」で使えます）".to_string() } else { crate::upscale::status_text() };
                     if on {
                         ui.tip(pr, &format!("{st}\nクリックで比較画像（Before/After）を shots フォルダに保存"));
                         if ui.clicked(pr) {

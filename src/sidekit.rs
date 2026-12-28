@@ -157,13 +157,13 @@ pub fn local_now() -> Local {
     }
 }
 
-/// 「あと 1時間05分」「あと 3分20秒」
+/// 「あと 1時間5分」「あと 3分20秒」（時間の書き方は全部の画面でこの形にそろえる）
 pub fn left_text(secs: i64) -> String {
     let s = secs.max(0);
     if s >= 3600 {
-        format!("{}時間{:02}分", s / 3600, (s % 3600) / 60)
+        format!("{} 時間 {} 分", s / 3600, (s % 3600) / 60)
     } else {
-        format!("{}分{:02}秒", s / 60, s % 60)
+        format!("{} 分 {} 秒", s / 60, s % 60)
     }
 }
 
@@ -413,10 +413,10 @@ pub fn card_lines(stats: &Value, play_today_secs: u64) -> Vec<String> {
     out.push(format!("周回：今日 {} 周（合計 {} 周）", stats["today"], stats["total"]));
     let avg = stats["avg_secs"].as_i64().unwrap_or(0);
     if avg > 0 {
-        out.push(format!("1 周 {}分{:02}秒・1 時間に約 {} 周", avg / 60, avg % 60, stats["per_hour"]));
+        out.push(format!("1 周 {} 分 {} 秒・1 時間に約 {} 周", avg / 60, avg % 60, stats["per_hour"]));
     }
     if play_today_secs > 0 {
-        out.push(format!("今日のプレイ時間：{}時間{:02}分", play_today_secs / 3600, (play_today_secs % 3600) / 60));
+        out.push(format!("今日のプレイ時間：{} 時間 {} 分", play_today_secs / 3600, (play_today_secs % 3600) / 60));
     }
     for d in stats["drops"].as_array().cloned().unwrap_or_default().iter().take(3) {
         out.push(format!("ドロップ：{} × {}（{}%）", d["note"].as_str().unwrap_or(""), d["n"], d["rate"]));

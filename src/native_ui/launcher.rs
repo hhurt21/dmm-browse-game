@@ -153,6 +153,8 @@ const ID_PC_GRP_NAME: u64 = 0x1A18;
 const ID_PC_EXT_EXE: u64 = 0x1A19;
 const ID_PC_EXT_TPL: u64 = 0x1A1A;
 const SCROLL_MAIN: u64 = 0x5C01;
+/// 見出しの列の幅（起動グループ・ワークスペース・登録済みゲームで、右側の始まりをそろえる）
+const LABEL_W: f32 = 220.0;
 const SCROLL_PRESET: u64 = 0x5C0A;
 const SCROLL_GRP: u64 = 0x5C0B;
 
@@ -176,16 +178,38 @@ pub fn norm_kana(s: &str) -> String {
         .collect()
 }
 
+/// 3 桁ごとに「,」を入れる（MB などの数の書き方をそろえる）
+pub fn num(n: u64) -> String {
+    let s = n.to_string();
+    let mut o = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            o.push(',');
+        }
+        o.push(c);
+    }
+    o
+}
+
+/// アイコンの代わりに出す、どこのゲームか
+pub fn site_tag(host: Option<&str>) -> &'static str {
+    match host {
+        Some("play.games.dmm.co.jp") => "FANZA",
+        Some("play.games.dmm.com") => "DMM",
+        _ => "Web",
+    }
+}
+
 pub fn fmt_playtime(secs: u64) -> String {
     if secs < 60 {
-        return "1分未満".into();
+        return "1 分未満".into();
     }
     let m = secs / 60;
     if m < 60 {
-        return format!("{m}分");
+        return format!("{m} 分");
     }
     let (h, rm) = (m / 60, m % 60);
-    if rm > 0 { format!("{h}時間{rm}分") } else { format!("{h}時間") }
+    if rm > 0 { format!("{h} 時間 {rm} 分") } else { format!("{h} 時間") }
 }
 
 /// UNIX 秒 → 「2026/11/28 10:46」（Windows のタイムゾーンで）
@@ -249,7 +273,7 @@ impl Launcher {
         ui.round(r, 12.0, theme::hex(0x0D1018));
         let k = Self::icon_key(g);
         if !ui.image(r.pad(2.0, 2.0), &k) {
-            ui.emblem(r, g["name"].as_str().unwrap_or("?"), g["id"].as_str().unwrap_or(""), g["host"].as_str() == Some("play.games.dmm.co.jp"));
+            ui.emblem(r, g["name"].as_str().unwrap_or("?"), site_tag(g["host"].as_str()));
         }
     }
 
@@ -266,23 +290,26 @@ impl Launcher {
             false,
             0,
         );
-        let prof = d["profile_name"].as_str().filter(|s| !s.is_empty()).map(|p| format!("👤 アカウント: {p}")).unwrap_or_else(|| "👤 標準アカウント".into());
+        let prof = d["profile_name"].as_str().filter(|s| !s.is_empty()).map(|p| format!("👤 アカウント：{p}")).unwrap_or_else(|| "👤 標準アカウント".into());
         let has_last = d["last_session_count"].as_u64().unwrap_or(0) > 0;
         let mut items: Vec<(String, Btn, &str)> = vec![
             (format!("軽量化：{}", d["preset_label"].as_str().unwrap_or("おすすめ")), Btn::Normal, "軽量化の設定（F9 →「軽量化・遷移」）"),
             (format!("共通画質：{}", d["quality_label"].as_str().unwrap_or("標準")), Btn::Normal, "全ゲーム共通の画質（F9 →「画質・表示・音声」）"),
             (prof, Btn::Normal, "アカウント別プロファイル切替・複垢同時起動（F9 →「ツール・タイマー」）"),
-            ("🖥️ 全体管理ビュー".into(), Btn::Green, "起動中の複数ゲームを1つの画面に並べて監視・操作（Ctrl+M）"),
+            ("🖥️ 全体管理ビュー".into(), Btn::Normal, "起動中の複数ゲームを1つの画面に並べて監視・操作（Ctrl+M）"),
             ("🚀 お気に入り一括起動".into(), Btn::Normal, "★お気に入り登録したゲームをまとめて起動します"),
         ];
         if has_last {
-            items.push((format!("⏮ 前回を再開 ({})", d["last_session_count"].as_u64().unwrap_or(0)), Btn::Primary, "前回の終了時に開いていたゲーム・配置・音量をそのまま再開します"));
+            items.push((format!("⏮ 前回を再開 ({})", d["last_session_count"].as_u64().unwrap_or(0)), Btn::Normal, "前回の終了時に開いていたゲーム・配置・音量をそのまま再開します"));
         }
-        items.push(("F1 キー一覧".into(), Btn::Warn, "ファンクションキー一覧（F1）"));
-        items.push(("F9 設定".into(), Btn::Primary, "設定メニュー（F9）"));
+        items.push(("F1 キー一覧".into(), Btn::Normal, "ファンクションキー一覧（F1）"));
+        items.push(("F9 設定".into(), Btn::Normal, "設定メニュー（F9）"));
         let left = sub_w.max(300.0) + 20.0;
+        // 1 行に収まるときは、下の一覧と右端をそろえる
+        let total = items.iter().map(|(l, _, _)| ui.btn_w(l, theme::FS) + 6.0).sum::<f32>() - 6.0;
+        let left = left.max(area.w - total);
         let x0 = area.x + left;
-        let mut hs = HStack::new(Rect::new(x0, area.y + 4.0, (area.w - left).max(200.0), 30.0), 30.0, 6.0);
+        let mut hs = HStack::new(Rect::new(x0, area.y + 8.0, (area.w - left).max(200.0), 30.0), 30.0, 6.0);
         for (label, kind, tip) in &items {
             let w = ui.btn_w(label, theme::FS);
             let r = hs.next(w);
@@ -339,11 +366,12 @@ impl Launcher {
         }
         if self.tab == Tab::MyGames || self.tab == Tab::Search {
             let nw = self.data["launch_new_window"].as_bool() == Some(true);
-            let cw = (w - (x1 - x) - 10.0).min(300.0);
+            const NEW_WIN: &str = "⧉ 別枠（別ウィンドウ）で起動";
+            let cw = (w - (x1 - x) - 10.0).min(ui.measure(NEW_WIN, theme::FS, false) + 30.0);
             if cw > 120.0 {
-                let (c, ch) = ui.check(x + w - cw, y + 8.0, cw, "⧉ 別枠（別ウィンドウ）で起動", nw, None);
+                let (c, ch) = ui.check(x + w - cw, y + 6.0, cw, NEW_WIN, nw, None);
                 ui.tip(
-                    Rect::new(x + w - cw, y + 8.0, cw, ch),
+                    Rect::new(x + w - cw, y + 6.0, cw, ch),
                     "ONにするとゲーム起動時にランチャーを残したまま別ウィンドウで開きます（OFFのときは同じ窓の裏で動かしたまま F7 でランチャーと行き来できます）",
                 );
                 if c {
@@ -368,7 +396,7 @@ impl Launcher {
         let running = self.running();
         if !running.is_empty() {
             let r0 = y;
-            ui.text(Rect::new(x, y, w, 20.0), "🟢 起動中のゲーム（起動状態を維持したままランチャー表示中・F7 で最後に遊んでいた画面へすぐ戻れます）", theme::FS, theme::hex(0xA9E5C6), true, 0);
+            ui.text(Rect::new(x, y, w, 20.0), "● 起動中のゲーム（起動状態を維持したままランチャー表示中・F7 で最後に遊んでいた画面へすぐ戻れます）", theme::FS, theme::hex(0xA9E5C6), true, 0);
             y += 26.0;
             let chip_w = 640.0f32.min(w);
             let per_row = ((w + 8.0) / (chip_w + 8.0)).floor().max(1.0) as usize;
@@ -376,8 +404,8 @@ impl Launcher {
                 let cx = x + (i % per_row) as f32 * (chip_w + 8.0);
                 let cy = y + (i / per_row) as f32 * 44.0;
                 let cr = Rect::new(cx, cy, chip_w, 38.0);
-                ui.round(cr, 8.0, theme::hex(0x15302A));
-                ui.stroke(cr, 8.0, theme::hex(0x2F7A55), 1.0);
+                let hov = ui.hover(cr);
+                ui.round(cr, 8.0, theme::hex(if hov { 0x1B3D35 } else { 0x15302A }));
                 let sid = r["sid"].as_u64().unwrap_or(0);
                 let name = r["name"].as_str().unwrap_or("");
                 let det = r["detached"].as_bool() == Some(true);
@@ -385,7 +413,7 @@ impl Launcher {
                 let ir = Rect::new(cr.x + 5.0, cr.y + 5.0, 28.0, 28.0);
                 match self.games().into_iter().find(|g| game_key(g) == key) {
                     Some(g) => self.icon(ui, ir, &g),
-                    None => ui.emblem(ir, name, r["id"].as_str().unwrap_or("web"), r["host"].as_str() == Some("play.games.dmm.co.jp")),
+                    None => ui.emblem(ir, name, site_tag(r["host"].as_str())),
                 }
                 let mut bx = cr.right() - 6.0;
                 let by = cr.y + 5.0;
@@ -421,25 +449,25 @@ impl Launcher {
         let last = self.data["last_game_key"].as_str().unwrap_or("").to_string();
         if let Some(g) = games.iter().find(|g| game_key(g) == last) {
             let r = Rect::new(x, y, w, 64.0);
-            ui.panel(r);
-            self.icon(ui, Rect::new(r.x + 8.0, r.y + 8.0, 48.0, 48.0), g);
-            ui.text(Rect::new(r.x + 66.0, r.y + 10.0, w - 260.0, 22.0), &format!("前回のゲーム：{}", g["name"].as_str().unwrap_or("")), theme::FS_MID, theme::TEXT, true, 0);
+            ui.panel_row(r);
+            self.icon(ui, Rect::new(r.x + 12.0, r.y + 8.0, 48.0, 48.0), g);
+            ui.text(Rect::new(r.x + 72.0, r.y + 10.0, w - 266.0, 22.0), &format!("前回のゲーム：{}", g["name"].as_str().unwrap_or("")), theme::FS_MID, theme::TEXT, true, 0);
             let pt = g["play_secs_total"].as_u64().unwrap_or(0);
             let (gw, gh) = (g["width"].as_u64().unwrap_or(0), g["height"].as_u64().unwrap_or(0));
             let sub = format!(
                 "{}/game/{} ・ {} ・ {}{}",
                 g["host"].as_str().unwrap_or(""),
                 g["id"].as_str().unwrap_or(""),
-                if gw > 0 && gh > 0 { format!("{gw}×{gh}") } else { "解像度: 自動".into() },
+                if gw > 0 && gh > 0 { format!("{gw}×{gh}") } else { "解像度：自動".into() },
                 qual_short(g).unwrap_or("共通画質"),
                 if pt > 0 { format!(" ・ 累計 {}", fmt_playtime(pt)) } else { String::new() }
             );
-            ui.text(Rect::new(r.x + 66.0, r.y + 34.0, w - 260.0, 18.0), &sub, theme::FS_SMALL, theme::SUB, false, 0);
+            ui.text(Rect::new(r.x + 72.0, r.y + 34.0, w - 266.0, 18.0), &sub, theme::FS_SMALL, theme::SUB, false, 0);
             let run = self.running().into_iter().find(|x| x["key"].as_str() == Some(last.as_str()));
             let nw = self.data["launch_new_window"].as_bool() == Some(true);
             let label = if run.is_some() { "▶ 起動中の画面へ戻る" } else if nw { "⧉ 別枠ですぐ遊ぶ" } else { "▶ すぐ遊ぶ" };
             let bw = ui.btn_w(label, theme::FS_MID).max(140.0);
-            if ui.button_sz(Rect::new(r.right() - bw - 10.0, r.y + 14.0, bw, 36.0), label, Btn::Primary, theme::FS_MID) {
+            if ui.button_sz(Rect::new(r.right() - bw - 12.0, r.y + 14.0, bw, 36.0), label, Btn::Primary, theme::FS_MID) {
                 match run {
                     Some(rs) => ui.send_kv("launcher_switch_session", "sid", rs["sid"].clone()),
                     None => ui.send(json!({ "t": "launcher_play", "id": g["id"], "host": g["host"] })),
@@ -452,7 +480,7 @@ impl Launcher {
         // ワークスペース
         y = self.ws_bar(ui, x, y, w);
         // 見出し・絞り込み
-        ui.text(Rect::new(x, y, 200.0, 26.0), "登録済みゲーム", theme::FS_BIG, theme::TEXT, true, 0);
+        ui.text(Rect::new(x, y, LABEL_W, 28.0), "登録済みゲーム", theme::FS_BIG, theme::TEXT, true, 0);
         let rb = "🔄 アイコン一括更新";
         let rw = ui.btn_w(rb, theme::FS);
         let rbr = Rect::new(x + w - rw, y, rw, 28.0);
@@ -461,7 +489,7 @@ impl Launcher {
         }
         ui.tip(rbr, "全ゲームの公式高画質アイコン（400×400等）を DMM / FANZA から再取得します");
         ui.text(
-            Rect::new(x + 190.0, y, (w - rw - 200.0).max(0.0), 28.0),
+            Rect::new(x + LABEL_W, y, (w - rw - LABEL_W - 10.0).max(0.0), 28.0),
             "各カードの「⚙ 設定」から解像度・ゲーム専用画質・アイコンを変更可能（ゲーム中は F7 でここへ戻ります）",
             theme::FS_SMALL,
             theme::SUB,
@@ -543,8 +571,7 @@ impl Launcher {
             ui.text(Rect::new(x, y, w, 24.0), "読み込み中…", theme::FS, theme::SUB, false, 0);
             return y + 30.0;
         }
-        let hm = |s: u64| if s >= 3600 { format!("{}時間{:02}分", s / 3600, (s % 3600) / 60) } else if s < 60 { "1分未満".to_string() } else { format!("{}分", s / 60) };
-        let bar_c = theme::hex(0x3B82F6);
+        let bar_c = theme::ACCENT;
         // 直近 7 日のゲーム別（横棒）
         ui.text(Rect::new(x, y, w, 24.0), "直近 7 日のプレイ時間（ゲーム別）", theme::FS_MID, theme::TEXT, true, 0);
         y += 30.0;
@@ -556,10 +583,17 @@ impl Launcher {
         let lw = (w * 0.3).min(320.0);
         for g in &week {
             let s = g["secs"].as_u64().unwrap_or(0);
-            ui.text(Rect::new(x, y, lw - 8.0, 22.0), g["name"].as_str().unwrap_or(""), theme::FS, theme::TEXT, false, 0);
-            let bw = ((w - lw - 120.0) * s as f32 / maxw).max(2.0);
-            ui.round(Rect::new(x + lw, y + 4.0, bw, 14.0), 3.0, bar_c);
-            ui.text(Rect::new(x + lw + bw + 8.0, y, 110.0, 22.0), &hm(s), theme::FS_SMALL, theme::SUB, false, 0);
+            let row = Rect::new(x, y, w, 24.0);
+            if ui.hover(row) {
+                ui.round(row, 6.0, theme::PANEL_HOVER);
+            }
+            // 名前｜時間（右そろえ）｜棒
+            const TW: f32 = 90.0;
+            ui.text(Rect::new(x + 8.0, y, lw - 16.0, 24.0), g["name"].as_str().unwrap_or(""), theme::FS, theme::TEXT, false, 0);
+            ui.text(Rect::new(x + lw, y, TW, 24.0), &fmt_playtime(s), theme::FS, theme::TEXT, false, 2);
+            let bx = x + lw + TW + 16.0;
+            let bw = ((x + w - 8.0 - bx) * s as f32 / maxw).max(2.0);
+            ui.round(Rect::new(bx, y + 5.0, bw, 14.0), 3.0, bar_c);
             y += 26.0;
         }
         y += 14.0;
@@ -569,19 +603,22 @@ impl Launcher {
         let col = |ui: &mut Ui, cx: f32, title: &str, vals: &[(String, u64)]| {
             ui.text(Rect::new(cx, y, half, 24.0), title, theme::FS_MID, theme::TEXT, true, 0);
             let top = y + 30.0;
-            ui.round(Rect::new(cx, top, half, gh + 22.0), 6.0, theme::PANEL);
+            ui.round(Rect::new(cx, top, half, gh + 22.0), 10.0, theme::PANEL);
+            ui.hline(cx + 8.0, top + gh, half - 16.0, theme::BORDER);
             let maxv = vals.iter().map(|x| x.1).max().unwrap_or(1).max(1) as f32;
             let bw = (half - 16.0) / vals.len().max(1) as f32;
             for (i, (lab, n)) in vals.iter().enumerate() {
                 let bh = (gh - 10.0) * *n as f32 / maxv;
                 let bx = cx + 8.0 + i as f32 * bw;
-                ui.fill(Rect::new(bx + 1.0, top + gh - bh, (bw - 2.0).max(1.0), bh.max(1.0)), bar_c);
+                if *n > 0 {
+                    ui.fill(Rect::new(bx + 1.0, top + gh - bh, (bw - 2.0).max(1.0), bh.max(1.0)), bar_c);
+                }
                 if !lab.is_empty() {
                     ui.text(Rect::new(bx - 6.0, top + gh + 2.0, bw + 12.0, 16.0), lab, theme::FS_SMALL - 2.0, theme::SUB, false, 1);
                 }
                 let r = Rect::new(bx, top, bw, gh);
                 if *n > 0 {
-                    ui.tip(r, &hm(*n));
+                    ui.tip(r, &fmt_playtime(*n));
                 }
             }
         };
@@ -609,9 +646,14 @@ impl Launcher {
             ui.text(Rect::new(x, y, w, 24.0), "ゲーム別のメモリ（全体管理ビューの表示から・専用メモリ）", theme::FS_MID, theme::TEXT, true, 0);
             y += 30.0;
             for m in &mem {
-                let t = format!("{}　平均 {} MB・最大 {} MB", m["name"].as_str().unwrap_or(""), m["avg"], m["peak"]);
-                ui.text(Rect::new(x, y, w, 22.0), &t, theme::FS, theme::TEXT, false, 0);
-                y += 24.0;
+                let row = Rect::new(x, y, w, 24.0);
+                if ui.hover(row) {
+                    ui.round(row, 6.0, theme::PANEL_HOVER);
+                }
+                ui.text(Rect::new(x + 8.0, y, lw - 16.0, 24.0), m["name"].as_str().unwrap_or(""), theme::FS, theme::TEXT, false, 0);
+                ui.text(Rect::new(x + lw, y, 140.0, 24.0), &format!("平均 {} MB", num(m["avg"].as_f64().unwrap_or(0.0) as u64)), theme::FS, theme::TEXT, false, 2);
+                ui.text(Rect::new(x + lw + 140.0, y, 140.0, 24.0), &format!("最大 {} MB", num(m["peak"].as_f64().unwrap_or(0.0) as u64)), theme::FS, theme::TEXT, false, 2);
+                y += 26.0;
             }
         }
         y + 10.0
@@ -678,16 +720,17 @@ impl Launcher {
         let run = running.iter().find(|x| x["key"].as_str() == Some(key.as_str()));
         let fav = g["favorite"].as_bool() == Some(true);
         let dragging = self.drag_key.as_deref() == Some(key.as_str());
-        ui.round(r, 12.0, if dragging { theme::hex(0x223055) } else { theme::PANEL });
-        ui.stroke(r, 12.0, if run.is_some() { theme::hex(0x3ECF8E) } else if fav { theme::hex(0xC9A04A) } else { theme::BORDER }, if run.is_some() || fav { 2.0 } else { 1.0 });
+        let hov = ui.hover(r);
+        ui.round(r, 10.0, if dragging { theme::hex(0x223055) } else if hov { theme::PANEL_HOVER } else { theme::PANEL });
+        ui.stroke(r, 10.0, if run.is_some() { theme::hex(0x3ECF8E) } else { theme::BORDER }, if run.is_some() { 2.0 } else { 1.0 });
         let icon_r = Rect::new(r.x + 12.0, r.y + 12.0, 112.0, 112.0);
         self.icon(ui, icon_r, g);
         let bx = r.x + 136.0;
         let bw = r.w - 148.0;
         let name = g["name"].as_str().unwrap_or("");
         ui.text(Rect::new(bx, r.y + 10.0, bw - 34.0, 24.0), name, theme::FS_MID + 0.5, theme::TEXT, true, 0);
-        let fr = Rect::new(r.right() - 40.0, r.y + 8.0, 30.0, 28.0);
-        if ui.button_sz(fr, if fav { "★" } else { "☆" }, if fav { Btn::Warn } else { Btn::Normal }, theme::FS_MID) {
+        let fr = Rect::new(r.right() - 42.0, r.y + 8.0, 30.0, 28.0);
+        if ui.button_sz(fr, if fav { "★" } else { "☆" }, if fav { Btn::On } else { Btn::Normal }, theme::FS_MID) {
             ui.send(json!({ "t": "launcher_fav", "id": g["id"], "host": g["host"] }));
         }
         ui.tip(fr, "お気に入り固定（一覧の先頭・お気に入り一括起動の対象）");
@@ -704,28 +747,28 @@ impl Launcher {
             badges.push(("● 起動中".into(), theme::CHIP_ON, theme::hex(0xC9FFE5), "このゲームは起動中です".into()));
         }
         if is_dmm {
-            badges.push((if fanza { "FANZA R18" } else { "DMM 一般" }.into(), if fanza { theme::hex(0x4D2240) } else { theme::hex(0x1F3B63) }, theme::TEXT, String::new()));
+            badges.push((if fanza { "FANZA R18" } else { "DMM 一般" }.into(), sub, theme::TEXT, String::new()));
         } else {
-            badges.push(("外部 Web".into(), theme::hex(0x1E4A4A), theme::TEXT, "DMM 以外の外部 Web ゲーム".into()));
+            badges.push(("外部 Web".into(), sub, theme::TEXT, "DMM 以外の外部 Web ゲーム".into()));
             if !host_s.is_empty() {
                 badges.push((host_s.into(), sub, theme::SUB, g["url"].as_str().unwrap_or(host_s).into()));
             }
         }
         let (gw, gh) = (g["width"].as_u64().unwrap_or(0), g["height"].as_u64().unwrap_or(0));
         let asp = g["aspect_label"].as_str().filter(|a| !a.is_empty() && *a != "自動").map(|a| format!(" ({a})")).unwrap_or_default();
-        badges.push((if gw > 0 && gh > 0 { format!("{gw}×{gh}{asp}") } else { "解像度: 自動".into() }, sub, theme::SUB, "ゲーム本来の解像度（⚙ 設定で変更）".into()));
+        badges.push((if gw > 0 && gh > 0 { format!("{gw}×{gh}{asp}") } else { "解像度：自動".into() }, sub, theme::SUB, "ゲーム本来の解像度（⚙ 設定で変更）".into()));
         if let (Some(ow), Some(oh)) = (g["optimal_w"].as_u64().filter(|v| *v > 0), g["optimal_h"].as_u64().filter(|v| *v > 0)) {
             let rl = self.data["res_target_label"].as_str().unwrap_or("FHD基準");
-            badges.push((format!("最適 {ow}×{oh}"), theme::hex(0x1E3A2F), theme::hex(0x9DF5C5), format!("{rl}の最適ウィンドウ解像度（ゲーム中は F9 →「★ このゲームの最適解像度」で合わせられます）")));
+            badges.push((format!("最適 {ow}×{oh}"), sub, theme::SUB, format!("{rl}の最適ウィンドウ解像度（ゲーム中は F9 →「★ このゲームの最適解像度」で合わせられます）")));
         }
         if let Some(q) = qual_short(g) {
-            badges.push((q.into(), theme::hex(0x3A2258), theme::hex(0xDCB8FF), "このゲーム専用の画質設定".into()));
+            badges.push((q.into(), sub, theme::SUB, "このゲーム専用の画質設定".into()));
         }
         if let Some(f) = g["fps_limit"].as_u64() {
-            badges.push((if f == 0 { "∞fps".into() } else { format!("{f}fps") }, theme::hex(0x3A2258), theme::hex(0xDCB8FF), "このゲーム専用の FPS 上限".into()));
+            badges.push((if f == 0 { "∞fps".into() } else { format!("{f} fps") }, sub, theme::SUB, "このゲーム専用の FPS 上限".into()));
         }
         if g["keep_bg_active"].as_bool() == Some(false) {
-            badges.push(("💤省負荷".into(), sub, theme::hex(0xA9C3FF), "裏に回ったら止める（このゲームだけ常時動作 OFF）".into()));
+            badges.push(("💤省負荷".into(), sub, theme::SUB, "裏に回ったら止める（このゲームだけ常時動作 OFF）".into()));
         }
         let pt = g["play_secs_total"].as_u64().unwrap_or(0);
         if pt > 0 {
@@ -739,10 +782,10 @@ impl Launcher {
             badges.push((t.clone(), sub, theme::SUB, t));
         }
         if g["muted"].as_bool() == Some(true) {
-            badges.push(("🔇 消音既定".into(), theme::hex(0x4A2026), theme::hex(0xFFD9DC), "起動時はミュート（消音）で始まります".into()));
+            badges.push(("🔇 消音既定".into(), sub, theme::SUB, "起動時はミュート（消音）で始まります".into()));
         }
         for t in g["tags"].as_str().unwrap_or("").split([',', '、', ' ', '　']).map(str::trim).filter(|t| !t.is_empty()).take(4) {
-            badges.push((format!("#{t}"), sub, theme::hex(0xA9C3FF), String::new()));
+            badges.push((format!("#{t}"), sub, theme::SUB, String::new()));
         }
         let has_memo = g["memo"].as_str().map(|m| !m.is_empty()).unwrap_or(false);
         let badge_bottom = r.bottom() - if has_memo { 74.0 } else { 52.0 };
@@ -784,7 +827,7 @@ impl Launcher {
         } else {
             let play = if new_win { "⧉ 別枠で遊ぶ" } else if !running.is_empty() { "▶ 同時起動" } else { "▶ 遊ぶ" };
             let bw = ui.btn_w(play, theme::FS);
-            if ui.button(hs.next(bw), play, Btn::Primary) {
+            if ui.button(hs.next(bw), play, Btn::Normal) {
                 ui.send(json!({ "t": "launcher_play", "id": id, "host": host }));
             }
             let bw = ui.btn_w("⧉ 別枠", theme::FS);
@@ -823,14 +866,14 @@ impl Launcher {
 
     fn groups_bar(&mut self, ui: &mut Ui, x: f32, y: f32, w: f32, games: &[Value], running: &[Value]) -> f32 {
         let groups = self.data["groups"].as_array().cloned().unwrap_or_default();
-        ui.text(Rect::new(x, y, 140.0, 28.0), "📁 起動グループ：", theme::FS, theme::hex(0xA9C3FF), true, 0);
-        let mut hs = HStack::new(Rect::new(x + 140.0, y, w - 140.0, 28.0), 28.0, 6.0);
+        ui.text(Rect::new(x, y, LABEL_W, 28.0), "📁 起動グループ：", theme::FS, theme::TEXT, true, 0);
+        let mut hs = HStack::new(Rect::new(x + LABEL_W, y, w - LABEL_W, 28.0), 28.0, 6.0);
         for gr in &groups {
             let name = gr["name"].as_str().unwrap_or("");
             let n = gr["keys"].as_array().map(|a| a.len()).unwrap_or(0);
             let l = format!("▶ {name}（{n}）");
             let bw = ui.btn_w(&l, theme::FS).min(240.0);
-            if ui.button(hs.next(bw), &l, Btn::Green) {
+            if ui.button(hs.next(bw), &l, Btn::Normal) {
                 ui.send_kv("group_launch", "name", json!(name));
             }
             if ui.button(hs.next(48.0), "編集", Btn::Normal) {
@@ -842,13 +885,13 @@ impl Launcher {
                 ui.send_kv("group_delete", "name", json!(name));
             }
         }
-        if groups.is_empty() {
-            let r = hs.next(380.0);
-            ui.text(r, "好きな組み合わせを保存して 1 クリックで起動できます", theme::FS_SMALL, theme::SUB, false, 0);
-        }
         let bw = ui.btn_w("＋ グループ作成", theme::FS);
-        if ui.button(hs.next(bw), "＋ グループ作成", Btn::Primary) {
+        if ui.button(hs.next(bw), "＋ グループ作成", Btn::Normal) {
             self.group = Some(GroupEdit { orig: String::new(), layout: 0, picked: HashSet::new(), first: true });
+        }
+        if groups.is_empty() {
+            let r = hs.next(380.0).pad(6.0, 0.0);
+            ui.text(r, "選んだゲームの組み合わせを保存して、まとめて起動できます", theme::FS_SMALL, theme::SUB, false, 0);
         }
         if running.len() >= 2 {
             let bw = ui.btn_w("💾 起動中を保存", theme::FS);
@@ -863,13 +906,13 @@ impl Launcher {
 
     fn ws_bar(&mut self, ui: &mut Ui, x: f32, y: f32, w: f32) -> f32 {
         let list = self.workspaces.as_array().cloned().unwrap_or_default();
-        ui.text(Rect::new(x, y, 220.0, 28.0), "🗂 ワークスペース（窓の配置）：", theme::FS, theme::hex(0xA9C3FF), true, 0);
-        let mut hs = HStack::new(Rect::new(x + 220.0, y, w - 220.0, 28.0), 28.0, 6.0);
+        ui.text(Rect::new(x, y, LABEL_W, 28.0), "🗂 ワークスペース（窓の配置）：", theme::FS, theme::TEXT, true, 0);
+        let mut hs = HStack::new(Rect::new(x + LABEL_W, y, w - LABEL_W, 28.0), 28.0, 6.0);
         for ws in &list {
             let name = ws["name"].as_str().unwrap_or("");
             let l = format!("▶ {name}（ゲーム {}・分離 {}）", ws["games"].as_u64().unwrap_or(0), ws["detached"].as_u64().unwrap_or(0));
             let bw = ui.btn_w(&l, theme::FS).min(320.0);
-            if ui.button(hs.next(bw), &l, Btn::Primary) {
+            if ui.button(hs.next(bw), &l, Btn::Normal) {
                 ui.send_kv("ws_apply", "name", json!(name));
             }
             if ui.button(hs.next(48.0), "削除", Btn::Danger) {
@@ -894,7 +937,7 @@ impl Launcher {
     }
 
     fn search(&mut self, ui: &mut Ui, x: f32, mut y: f32, w: f32) -> f32 {
-        let q = ui.edit(ID_SEARCH, Rect::new(x, y, w, 34.0), "", "ゲーム名・ひらがな・略称・ID で検索（例: あいぎす / 艦これ / 城プロ）");
+        let q = ui.edit(ID_SEARCH, Rect::new(x, y, w, 34.0), "", "ゲーム名・ひらがな・略称・ID で検索（例：あいぎす / 艦これ / 城プロ）");
         y += 42.0;
         let (s, h1) = ui.choice_row(x, y, w * 0.5, &["すべて", "DMM 一般", "FANZA R18"], Some(self.site), 28.0);
         if let Some(i) = s {
@@ -908,11 +951,13 @@ impl Launcher {
         y += h1.max(h2) + 10.0;
         let br = Rect::new(x, y, w, 70.0);
         ui.panel(br);
-        ui.text_wrap(br.x + 12.0, br.y + 10.0, w - 560.0, "カタログに無い新作・マイナーゲームも、公式一覧から好きなゲームを開くと上部に「＋ マイゲームに追加」が出て 1 クリックで登録できます。", theme::FS_SMALL + 0.5, theme::SUB, false);
-        if ui.button(Rect::new(br.right() - 540.0, br.y + 18.0, 260.0, 34.0), "🌐 DMM GAMES 公式一覧から探す", Btn::Primary) {
+        const NOTE: &str = "カタログに無いゲームは、公式一覧でゲームを開くと上に出る「＋ マイゲームに追加」から登録できます。";
+        let nh = ui.measure_wrap(NOTE, theme::FS_SMALL + 0.5, false, w - 576.0);
+        ui.text_wrap(br.x + 12.0, br.y + (br.h - nh) / 2.0, w - 576.0, NOTE, theme::FS_SMALL + 0.5, theme::SUB, false);
+        if ui.button(Rect::new(br.right() - 540.0, br.y + 18.0, 260.0, 34.0), "🌐 DMM GAMES 公式一覧から探す", Btn::Normal) {
             ui.send_kv("launcher_browse", "url", json!("https://games.dmm.com/list/pc/"));
         }
-        if ui.button(Rect::new(br.right() - 272.0, br.y + 18.0, 260.0, 34.0), "🌐 FANZA GAMES 公式一覧から探す", Btn::Danger) {
+        if ui.button(Rect::new(br.right() - 272.0, br.y + 18.0, 260.0, 34.0), "🌐 FANZA GAMES 公式一覧から探す", Btn::Normal) {
             ui.send_kv("launcher_browse", "url", json!("https://games.dmm.co.jp/list/pc/"));
         }
         y += 80.0;
@@ -940,15 +985,14 @@ impl Launcher {
             })
             .collect();
         ui.text(Rect::new(x, y, w, 24.0), &format!("検索結果（{} 件）", hits.len()), theme::FS_MID, theme::TEXT, true, 0);
-        ui.text(Rect::new(x + 180.0, y, w - 180.0, 24.0), "ゲームを起動すると公式アイコンも自動取得されます", theme::FS_SMALL, theme::SUB, false, 0);
+        ui.text(Rect::new(x + LABEL_W, y, w - LABEL_W, 24.0), "ゲームを起動すると公式アイコンも自動取得されます", theme::FS_SMALL, theme::SUB, false, 0);
         y += 30.0;
-        let grid = Grid::fit(Rect::new(x, y, w, 0.0), 330.0, 104.0, 10.0);
+        let grid = Grid::fit(Rect::new(x, y, w, 0.0), 330.0, 108.0, 12.0);
         for (i, c) in hits.iter().enumerate() {
             let r = grid.cell(i);
             let added = mine.contains(&game_key(c));
-            ui.round(r, 10.0, theme::PANEL);
-            ui.stroke(r, 10.0, if added { theme::hex(0x3ECF8E) } else { theme::BORDER }, 1.0);
-            let ir = Rect::new(r.x + 10.0, r.y + 10.0, 84.0, 84.0);
+            ui.panel_row(r);
+            let ir = Rect::new(r.x + 12.0, r.y + 12.0, 84.0, 84.0);
             let saved = self.games().into_iter().find(|g| game_key(g) == game_key(c));
             match saved {
                 Some(sg) => self.icon(ui, ir, &sg),
@@ -956,25 +1000,26 @@ impl Launcher {
                     ui.round(ir, 12.0, theme::hex(0x0D1018));
                     let url = c["icon_url"].as_str().unwrap_or("");
                     if !(url.starts_with("https://") && ui.image(ir.pad(2.0, 2.0), url)) {
-                        ui.emblem(ir, c["name"].as_str().unwrap_or(""), c["id"].as_str().unwrap_or(""), c["host"].as_str() == Some("play.games.dmm.co.jp"));
+                        ui.emblem(ir, c["name"].as_str().unwrap_or(""), site_tag(c["host"].as_str()));
                     }
                 }
             }
-            let bx = r.x + 104.0;
-            ui.text(Rect::new(bx, r.y + 8.0, r.w - 112.0, 22.0), c["name"].as_str().unwrap_or(""), theme::FS_MID, theme::TEXT, true, 0);
+            let bx = r.x + 108.0;
+            ui.text(Rect::new(bx, r.y + 10.0, r.w - 120.0, 22.0), c["name"].as_str().unwrap_or(""), theme::FS_MID, theme::TEXT, true, 0);
             let fanza = c["host"].as_str() == Some("play.games.dmm.co.jp");
+            let sub = theme::BTN;
             let mut bxx = bx;
-            bxx += ui.badge(bxx, r.y + 34.0, if fanza { "FANZA R18" } else { "DMM 一般" }, if fanza { theme::hex(0x4D2240) } else { theme::hex(0x1F3B63) }, theme::TEXT) + 4.0;
+            bxx += ui.badge(bxx, r.y + 36.0, if fanza { "FANZA R18" } else { "DMM 一般" }, sub, theme::TEXT) + 4.0;
             if let Some(gn) = c["genre"].as_str() {
-                bxx += ui.badge(bxx, r.y + 34.0, gn, theme::hex(0x283142), theme::SUB) + 4.0;
+                bxx += ui.badge(bxx, r.y + 36.0, gn, sub, theme::SUB) + 4.0;
             }
             if let (Some(cw), Some(chh)) = (c["width"].as_u64().filter(|v| *v > 0), c["height"].as_u64().filter(|v| *v > 0)) {
-                bxx += ui.badge(bxx, r.y + 34.0, &format!("{cw}×{chh}"), theme::hex(0x283142), theme::SUB) + 4.0;
+                bxx += ui.badge(bxx, r.y + 36.0, &format!("{cw}×{chh}"), sub, theme::SUB) + 4.0;
             }
             let _ = bxx;
-            ui.tip(Rect::new(bx, r.y + 8.0, r.w - 112.0, 22.0), c["name"].as_str().unwrap_or(""));
+            ui.tip(Rect::new(bx, r.y + 10.0, r.w - 120.0, 22.0), c["name"].as_str().unwrap_or(""));
             let label = if added { "▶ 遊ぶ" } else { "＋ 追加" };
-            if ui.button(Rect::new(bx, r.bottom() - 40.0, 120.0, 30.0), label, if added { Btn::Normal } else { Btn::Primary }) {
+            if ui.button(Rect::new(bx, r.bottom() - 42.0, 120.0, 30.0), label, Btn::Normal) {
                 if added {
                     ui.send(json!({ "t": "launcher_play", "id": c["id"], "host": c["host"] }));
                 } else {
@@ -1007,7 +1052,7 @@ impl Launcher {
             self.add_host = 0;
         }
         if is_ext_input {
-            ui.text(Rect::new(pr.x + 12.0, pr.y + 82.0, 260.0, 24.0), "🌐 外部 Web ゲーム（非 DMM）として追加", theme::FS, theme::hex(0x9DF5C5), true, 0);
+            ui.text(Rect::new(pr.x + 12.0, pr.y + 82.0, 260.0, 24.0), "🌐 外部 Web ゲーム（非 DMM）として追加", theme::FS, theme::TEXT, true, 0);
         } else {
             let (h, _) = ui.choice_row(pr.x + 12.0, pr.y + 78.0, 260.0, &["DMM 一般", "FANZA R18"], Some(self.add_host), 28.0);
             if let Some(i) = h {
@@ -1015,10 +1060,10 @@ impl Launcher {
             }
         }
         let res = [
-            ("解像度: 自動検出", 0, 0),
+            ("解像度：自動検出", 0, 0),
             ("1280×720 (16:9)", 1280, 720),
             ("1200×720 (5:3)", 1200, 720),
-            ("1136×640", 1136, 640),
+            ("1136×640 (16:9)", 1136, 640),
             ("960×640 (3:2)", 960, 640),
             ("1600×900 (16:9)", 1600, 900),
         ];
@@ -1082,7 +1127,7 @@ impl Launcher {
         let grid = Grid::fit(Rect::new(x, y, w, 0.0), 280.0, 300.0, 12.0);
         for (i, it) in items.iter().enumerate() {
             let r = grid.cell(i);
-            ui.panel(r);
+            ui.panel_row(r);
             let kind = it["kind"].as_str().unwrap_or("");
             let name = it["name"].as_str().unwrap_or("");
             let path = it["path"].as_str().unwrap_or("");
@@ -1100,7 +1145,7 @@ impl Launcher {
                 _ => "スクショ",
             };
             let size = it["size"].as_u64().unwrap_or(0);
-            let sz = if size >= 1 << 20 { format!("{:.1} MB", size as f64 / 1048576.0) } else { format!("{} KB", (size / 1024).max(1)) };
+            let sz = format!("{:.1} MB", (size as f64 / 1048576.0).max(0.1));
             let dt = fmt_local_time(it["mtime"].as_i64().unwrap_or(0));
             ui.text(Rect::new(r.x + 10.0, my + 18.0, r.w - 20.0, 18.0), &format!("{label} ・ {sz} ・ {dt}"), theme::FS_SMALL, theme::SUB, false, 0);
             ui.tip(Rect::new(r.x + 10.0, my, r.w - 20.0, 18.0), name);
@@ -1184,7 +1229,7 @@ impl Launcher {
             let marks = if mtime > 0 { crate::features::marks::for_video(mtime, dur) } else { Vec::new() };
             let mut mx = r.x + 16.0;
             for t in marks.iter().take(5) {
-                let lbl = format!("🔖 {}:{:02}", (*t as u32) / 60, (*t as u32) % 60);
+                let lbl = format!("🔖 {:02}:{:02}", (*t as u32) / 60, (*t as u32) % 60);
                 if ui.button_sz(Rect::new(mx, r.y + 140.0, 84.0, 22.0), &lbl, Btn::Normal, theme::FS_SMALL) {
                     let (na, nb) = crate::features::marks::around(*t, dur);
                     a = na;
@@ -1230,7 +1275,7 @@ impl Launcher {
             let lbl = "🔄 Steam ゲームを再検出";
             let br = hs.next(ui.btn_w(lbl, theme::FS));
             ui.tip(br, "インストール済みの Steam ゲーム（libraryfolders.vdf / appmanifest）を再スキャンします");
-            if ui.button(br, lbl, Btn::Primary) {
+            if ui.button(br, lbl, Btn::Normal) {
                 ui.send_t("steam_rescan");
             }
             let info = format!("Steam：インストール済み {installed_n} / 全 {total_n} 件 ・ 起動中 {running_n} 件");
@@ -1238,7 +1283,7 @@ impl Launcher {
             ui.text(ir, &info, theme::FS_SMALL, theme::SUB, false, 0);
         } else {
             for (lbl, kind, tip, act) in [
-                ("🔄 自動検出（dmmgame.cnf）", Btn::Primary, "DMM Game Player のインストール済み PC ゲームを再スキャンします", 0u8),
+                ("🔄 自動検出（dmmgame.cnf）", Btn::Normal, "DMM Game Player のインストール済み PC ゲームを再スキャンします", 0u8),
                 ("＋ PCゲーム手動追加", Btn::Normal, "任意の PC ゲーム（.exe）を手動登録します", 1),
                 ("⚙ 外部コマンド連携設定", Btn::Normal, "任意の外部起動ツール・ラッパーの実行ファイルと引数テンプレートを設定します", 2),
             ] {
@@ -1286,14 +1331,14 @@ impl Launcher {
         // 起動グループバー（PC版ゲームタブのみ）
         if !steam_only {
             let gr_r0 = y;
-            ui.text(Rect::new(x, y, 150.0, 28.0), "📁 PC起動グループ：", theme::FS, theme::hex(0xA9C3FF), true, 0);
-            let mut ghs = HStack::new(Rect::new(x + 150.0, y, w - 150.0, 28.0), 28.0, 6.0);
+            ui.text(Rect::new(x, y, LABEL_W, 28.0), "📁 PC起動グループ：", theme::FS, theme::TEXT, true, 0);
+            let mut ghs = HStack::new(Rect::new(x + LABEL_W, y, w - LABEL_W, 28.0), 28.0, 6.0);
             for gr in &groups {
                 let name = gr["name"].as_str().unwrap_or("");
                 let n = gr["ids"].as_array().map(|a| a.len()).unwrap_or(0);
                 let lbl = format!("▶ {name}（{n}）");
                 let bw = ui.btn_w(&lbl, theme::FS).min(240.0);
-                if ui.button(ghs.next(bw), &lbl, Btn::Green) {
+                if ui.button(ghs.next(bw), &lbl, Btn::Normal) {
                     ui.send_kv("pc_group_launch", "name", json!(name));
                 }
                 if ui.button(ghs.next(48.0), "編集", Btn::Normal) {
@@ -1306,18 +1351,18 @@ impl Launcher {
                     ui.send_kv("pc_group_delete", "name", json!(name));
                 }
             }
-            if groups.is_empty() {
-                ui.text(ghs.next(340.0), "複数の PC ゲームを順送り起動するセットを保存できます", theme::FS_SMALL, theme::SUB, false, 0);
-            }
             let gbw = ui.btn_w("＋ グループ作成", theme::FS);
-            if ui.button(ghs.next(gbw), "＋ グループ作成", Btn::Primary) {
+            if ui.button(ghs.next(gbw), "＋ グループ作成", Btn::Normal) {
                 self.pc_group_edit = Some(PcGroupEdit { orig: String::new(), delay_idx: 1, picked: HashSet::new(), first: true });
+            }
+            if groups.is_empty() {
+                ui.text(ghs.next(380.0).pad(6.0, 0.0), "選んだ PC ゲームの組み合わせを保存して、順番に起動できます", theme::FS_SMALL, theme::SUB, false, 0);
             }
             y = gr_r0 + ghs.height() + 8.0;
         }
 
         // 検索・並び替え・未インストール表示
-        let sb_w = (w - 480.0).clamp(180.0, 380.0);
+        let sb_w = (w * 0.45).clamp(180.0, (w - 560.0).max(180.0));
         let search_ph = if steam_only {
             "Steam ゲームを絞り込み（名前・AppID・タグ・メモ）"
         } else {
@@ -1331,16 +1376,16 @@ impl Launcher {
         };
         let mut sx = x + sb_w + 10.0;
         let sort_i = ["favorite", "recent", "playtime", "name"].iter().position(|&s| s == sort).unwrap_or(0);
-        for (i, lbl) in ["★ お気に入り", "最近遊んだ順", "⏱ プレイ時間", "名前順"].iter().enumerate() {
-            let bw = ui.btn_w(lbl, theme::FS_SMALL) + 4.0;
-            if ui.button_sz(Rect::new(sx, y + 2.0, bw, 26.0), lbl, if sort_i == i { Btn::On } else { Btn::Normal }, theme::FS_SMALL) {
+        for (i, lbl) in ["お気に入り", "最近遊んだ順", "プレイ時間順", "名前順"].iter().enumerate() {
+            let bw = ui.btn_w(lbl, theme::FS);
+            if ui.button(Rect::new(sx, y, bw, 30.0), lbl, if sort_i == i { Btn::On } else { Btn::Normal }) {
                 let s = ["favorite", "recent", "playtime", "name"][i];
                 ui.send_kv("pc_set_sort", "sort", json!(s));
             }
-            sx += bw + 4.0;
+            sx += bw + 6.0;
         }
         let cw = (x + w - sx - 6.0).max(120.0);
-        let (chk, _) = ui.check(sx + 4.0, y + 5.0, cw, "未インストールも表示", show_uninst, None);
+        let (chk, _) = ui.check(sx + 4.0, y + 4.0, cw, "未インストールも表示", show_uninst, None);
         if chk {
             ui.send_kv("pc_show_uninstalled", "value", json!(!show_uninst));
         }
@@ -1388,24 +1433,31 @@ impl Launcher {
             let id = g["id"].as_str().unwrap_or("").to_string();
             let name = g["name"].as_str().unwrap_or("");
             let exe = g["exe_path"].as_str().unwrap_or("");
-            let bg = if running { theme::hex(0x162724) } else { theme::PANEL };
-            let border = if running { theme::hex(0x3ECF8E) } else if fav { theme::WARN } else { theme::BORDER };
-            ui.round(r, 12.0, bg);
-            ui.stroke(r, 12.0, border, 1.0);
+            ui.panel_row(r);
+            if running {
+                ui.stroke(r, 10.0, theme::hex(0x3ECF8E), 2.0);
+            }
 
             let icon_r = Rect::new(r.x + 12.0, r.y + 12.0, 92.0, 92.0);
             ui.round(icon_r, 12.0, theme::hex(0x0D1018));
             let icon_path = g["icon_path"].as_str().unwrap_or("");
             let (img_src, pad) = if !icon_path.is_empty() { (icon_path, 2.0) } else { (exe, 6.0) };
             if img_src.is_empty() || !ui.image(icon_r.pad(pad, pad), img_src) {
-                ui.emblem(icon_r, name, &id, g["game_type"].as_str() == Some("ACL"));
+                let tag = match g["game_type"].as_str().unwrap_or("") {
+                    "ACL" => "FANZA",
+                    "GCL" => "DMM",
+                    "STEAM" => "Steam",
+                    "EPIC" => "Epic",
+                    _ => "PC",
+                };
+                ui.emblem(icon_r, name, tag);
             }
 
             let bx = r.x + 116.0;
             let bw = r.w - 128.0;
             ui.text(Rect::new(bx, r.y + 10.0, bw - 34.0, 24.0), name, theme::FS_MID + 0.5, theme::TEXT, true, 0);
-            let fr = Rect::new(r.right() - 40.0, r.y + 8.0, 30.0, 28.0);
-            if ui.button_sz(fr, if fav { "★" } else { "☆" }, if fav { Btn::Warn } else { Btn::Normal }, theme::FS_MID) {
+            let fr = Rect::new(r.right() - 42.0, r.y + 8.0, 30.0, 28.0);
+            if ui.button_sz(fr, if fav { "★" } else { "☆" }, if fav { Btn::On } else { Btn::Normal }, theme::FS_MID) {
                 ui.send_kv("pc_fav", "id", json!(id));
             }
 
@@ -1415,29 +1467,29 @@ impl Launcher {
             if running {
                 badges.push(("● 起動中".into(), theme::CHIP_ON, theme::hex(0xC9FFE5)));
             } else if !installed {
-                badges.push(("未導入".into(), theme::hex(0x4A2026), theme::hex(0xFFD9DC)));
+                badges.push(("未導入".into(), theme::hex(0x523A16), theme::hex(0xFFD27F)));
             }
             let gt = g["game_type"].as_str().unwrap_or("CUSTOM");
-            let (gt_s, gt_bg) = match gt {
-                "ACL" => ("FANZA R18", theme::hex(0x4D2240)),
-                "GCL" => ("DMM 一般", theme::hex(0x1F3B63)),
-                "STEAM" => ("Steam", theme::hex(0x1B2F4A)),
-                "EPIC" => ("Epic Games", theme::hex(0x2E2E2E)),
-                _ => ("手動 .exe", theme::hex(0x1E4A4A)),
+            let gt_s = match gt {
+                "ACL" => "FANZA R18",
+                "GCL" => "DMM 一般",
+                "STEAM" => "Steam",
+                "EPIC" => "Epic Games",
+                _ => "手動 .exe",
             };
-            badges.push((gt_s.into(), gt_bg, theme::TEXT));
-            badges.push((g["launch_mode_label"].as_str().unwrap_or("公式スキーム").into(), sub, theme::hex(0xA9C3FF)));
+            badges.push((gt_s.into(), sub, theme::TEXT));
+            badges.push((g["launch_mode_label"].as_str().unwrap_or("公式スキーム").into(), sub, theme::SUB));
             if let Some(ver) = g["version"].as_str().filter(|s| !s.is_empty()) {
                 badges.push((format!("v{ver}"), sub, theme::SUB));
             }
             if g["priority_boost"].as_bool() == Some(true) {
-                badges.push(("⚡優先度高".into(), sub, theme::hex(0x9DF5C5)));
+                badges.push(("⚡ 優先度高".into(), sub, theme::SUB));
             }
             if g["run_as_admin"].as_bool() == Some(true) {
-                badges.push(("🛡管理者".into(), theme::hex(0x4E3B16), theme::hex(0xFFE7AE)));
+                badges.push(("🛡 管理者".into(), sub, theme::SUB));
             }
             if !g["launch_args"].as_str().unwrap_or("").trim().is_empty() {
-                badges.push(("⌨ 引数あり".into(), theme::hex(0x3A2258), theme::hex(0xDCB8FF)));
+                badges.push(("⌨ 引数あり".into(), sub, theme::SUB));
             }
             let pt = g["play_secs_total"].as_u64().unwrap_or(0);
             if pt > 0 {
@@ -1449,7 +1501,7 @@ impl Launcher {
                 ));
             }
             for t in g["tags"].as_str().unwrap_or("").split([',', '、', ' ']).map(str::trim).filter(|t| !t.is_empty()).take(3) {
-                badges.push((format!("#{t}"), sub, theme::hex(0xA9C3FF)));
+                badges.push((format!("#{t}"), sub, theme::SUB));
             }
             let badge_bottom = r.bottom() - 80.0;
             for (t, bbg, bfg) in &badges {
@@ -1472,9 +1524,9 @@ impl Launcher {
                 let rec = g["recording"].as_bool() == Some(true);
                 let up = g["upscaling"].as_bool() == Some(true);
                 let btns: [(&str, Btn, &str); 6] = [
-                    ("🪟 前面", Btn::Green, "pc_focus"),
-                    (if rec { "⏹ 録画停止" } else { "🔴 録画" }, if rec { Btn::Rec } else { Btn::Normal }, "pc_toggle_rec"),
-                    (if up { "✨ 超解像中" } else { "✨ 超解像" }, if up { Btn::On } else { Btn::Normal }, "pc_toggle_upscale"),
+                    ("🪟 前面", Btn::Normal, "pc_focus"),
+                    (if rec { "⏹ 録画停止" } else { "● 録画" }, if rec { Btn::Rec } else { Btn::Normal }, "pc_toggle_rec"),
+                    (if up { "超解像中" } else { "超解像" }, if up { Btn::On } else { Btn::Normal }, "pc_toggle_upscale"),
                     ("📐 位置保存", Btn::Normal, "pc_save_pos"),
                     ("■ 終了", Btn::Normal, "pc_close"),
                     ("✕ 強制終了", Btn::Danger, "pc_kill"),
@@ -1496,11 +1548,11 @@ impl Launcher {
                 }
             } else {
                 let lw = ui.btn_w("▶ 起動", theme::FS);
-                if ui.button(ahs.next(lw), "▶ 起動", Btn::Primary) {
+                if ui.button(ahs.next(lw), "▶ 起動", Btn::Normal) {
                     ui.send_kv("pc_launch", "id", json!(id));
                 }
-                let sw = ui.btn_w("⚙ 設定・引数", theme::FS_SMALL);
-                if ui.button_sz(ahs.next(sw), "⚙ 設定・引数", Btn::Normal, theme::FS_SMALL) {
+                let sw = ui.btn_w("⚙ 設定・引数", theme::FS);
+                if ui.button(ahs.next(sw), "⚙ 設定・引数", Btn::Normal) {
                     let lm = match g["launch_mode"].as_str().unwrap_or("scheme") {
                         "direct" => 1,
                         "external" => 2,
@@ -1523,12 +1575,12 @@ impl Launcher {
                         pending_exe: None,
                     });
                 }
-                let fw = ui.btn_w("📁 フォルダ", theme::FS_SMALL);
-                if ui.button_sz(ahs.next(fw), "📁 フォルダ", Btn::Normal, theme::FS_SMALL) {
+                let fw = ui.btn_w("📁 フォルダ", theme::FS);
+                if ui.button(ahs.next(fw), "📁 フォルダ", Btn::Normal) {
                     ui.send_kv("pc_open_dir", "id", json!(id));
                 }
-                let kw = ui.btn_w("🔗 ショートカット", theme::FS_SMALL);
-                if ui.button_sz(ahs.next(kw), "🔗 ショートカット", Btn::Normal, theme::FS_SMALL) {
+                let kw = ui.btn_w("🔗 ショートカット", theme::FS);
+                if ui.button(ahs.next(kw), "🔗 ショートカット", Btn::Normal) {
                     ui.send_kv("pc_shortcut", "id", json!(id));
                 }
             }
@@ -1719,7 +1771,7 @@ impl Launcher {
             ui.set_edit(ID_PC_GRP_NAME, &ge.orig);
             ge.first = false;
         }
-        let (dh, _) = ui.choice_row(r.x + 266.0, r.y + 44.0, r.w - 282.0, &["1秒間隔", "2秒間隔", "3秒間隔", "5秒間隔"], Some(ge.delay_idx), 30.0);
+        let (dh, _) = ui.choice_row(r.x + 266.0, r.y + 44.0, r.w - 282.0, &["1 秒間隔", "2 秒間隔", "3 秒間隔", "5 秒間隔"], Some(ge.delay_idx), 30.0);
         if let Some(i) = dh {
             ge.delay_idx = i;
         }
@@ -1859,9 +1911,10 @@ impl Launcher {
             let card = Rect::new(view.x + 8.0, cy, card_w, h);
             let on = !cat.replace && ap::contains(&pk.text, it.text);
             let same = cat.replace && pk.text.trim() == it.text;
-            ui.round(card, 8.0, if on || same { theme::hex(0x18324F) } else { theme::hex(0x222833) });
+            let hov = ui.hover(card);
+            ui.round(card, 8.0, if on || same { theme::hex(0x274679) } else if hov { theme::BTN_HOVER } else { theme::BTN });
             ui.text(Rect::new(card.x + 12.0, cy + 8.0, tw, 20.0), it.label, theme::FS, theme::TEXT, true, 0);
-            ui.text(Rect::new(card.x + 12.0, cy + 30.0, tw, 18.0), it.text, theme::FS_SMALL, theme::hex(0x9DB7FF), false, 0);
+            ui.text(Rect::new(card.x + 12.0, cy + 30.0, tw, 18.0), it.text, theme::FS_SMALL, theme::SUB, false, 0);
             ui.text_wrap(card.x + 12.0, cy + 52.0, tw, it.desc, theme::FS_SMALL + 0.5, theme::SUB, false);
             let label = if cat.replace {
                 if same { "✓ 入っています" } else { "入れ替える" }
@@ -1871,7 +1924,7 @@ impl Launcher {
                 "＋ 足す"
             };
             let br = Rect::new(card.right() - bw - 10.0, cy + (h - 30.0) / 2.0, bw, 30.0);
-            if ui.button(br, label, if on || same { Btn::Normal } else { Btn::Primary }) {
+            if ui.button(br, label, Btn::Normal) {
                 if on {
                     pk.text = ap::remove(&pk.text, it.text);
                 } else {
@@ -1927,7 +1980,7 @@ impl Launcher {
         let title = if ge.orig.is_empty() { "📁 起動グループを作成".to_string() } else { format!("📁 グループ編集：{}", ge.orig) };
         ui.text(Rect::new(r.x + 16.0, r.y + 12.0, r.w - 32.0, 24.0), &title, theme::FS_MID, theme::TEXT, true, 0);
         let init = if ge.first { ge.orig.clone() } else { String::new() };
-        let name = ui.edit(ID_GRP_NAME, Rect::new(r.x + 16.0, r.y + 44.0, 260.0, 30.0), &init, "グループ名（例: 日課セット）");
+        let name = ui.edit(ID_GRP_NAME, Rect::new(r.x + 16.0, r.y + 44.0, 260.0, 30.0), &init, "グループ名（例：日課セット）");
         if ge.first {
             ui.set_edit(ID_GRP_NAME, &ge.orig);
             ge.first = false;
@@ -1984,23 +2037,24 @@ impl View for Launcher {
         let bar_h = self.data["bar_h"].as_f64().unwrap_or(30.0) as f32;
         let area = Rect::new(0.0, 0.0, full.w, (full.h - bar_h).max(100.0)).pad(18.0, 12.0);
         let mut y = area.y;
-        y += self.header(ui, Rect::new(area.x, y, area.w, 60.0));
+        // スクロールバーの分を除いた幅。見出し・タブ・お知らせ・一覧の全部で同じ幅を使う
+        let cw = area.w - 10.0;
+        y += self.header(ui, Rect::new(area.x, y, cw, 60.0));
         if let Some(rel) = self.data["latest_release"].as_object().filter(|_| !self.upd_dismissed) {
-            let r = Rect::new(area.x, y, area.w, 40.0);
-            ui.round(r, 8.0, theme::hex(0x173326));
-            ui.stroke(r, 8.0, theme::hex(0x3ECF8E), 1.0);
+            let r = Rect::new(area.x, y, cw, 40.0);
+            ui.panel(r);
             let tag = rel.get("tag").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let url = rel.get("url").cloned().unwrap_or(Value::Null);
-            ui.text(Rect::new(r.x + 12.0, r.y, r.w - 344.0, 40.0), &format!("✨ 新バージョン {tag} が公開されています（今 v{}）", self.data["app_version"].as_str().unwrap_or("")), theme::FS, theme::hex(0xA8F5CF), true, 0);
-            if ui.button(Rect::new(r.right() - 330.0, r.y + 5.0, 220.0, 30.0), "ダウンロードページを開く", Btn::Primary) {
+            ui.text(Rect::new(r.x + 12.0, r.y, r.w - 344.0, 40.0), &format!("新バージョン {tag} が公開されています（今 v{}）", self.data["app_version"].as_str().unwrap_or("")), theme::FS, theme::hex(0xA8F5CF), true, 0);
+            if ui.button(Rect::new(r.right() - 330.0, r.y + 5.0, 220.0, 30.0), "ダウンロードページを開く", Btn::Normal) {
                 ui.send_kv("open_release_url", "url", json!(url));
             }
-            if ui.button(Rect::new(r.right() - 104.0, r.y + 5.0, 96.0, 30.0), "閉じる", Btn::Normal) {
+            if ui.button(Rect::new(r.right() - 108.0, r.y + 5.0, 96.0, 30.0), "閉じる", Btn::Normal) {
                 self.upd_dismissed = true;
             }
             y += 48.0;
         }
-        y += self.tabs(ui, area.x, y, area.w);
+        y += self.tabs(ui, area.x, y, cw);
         if !self.notice.is_empty() {
             let n = self.notice.clone();
             ui.text(Rect::new(area.x, y, area.w, 22.0), &n, theme::FS, theme::hex(0xFFD166), true, 0);
@@ -2010,12 +2064,12 @@ impl View for Launcher {
         let off = ui.scroll_begin(SCROLL_MAIN, view);
         let cy = y + 4.0 - off;
         let end = match self.tab {
-            Tab::PcGames => self.pc_games(ui, area.x, cy, area.w - 10.0, false),
-            Tab::Steam => self.pc_games(ui, area.x, cy, area.w - 10.0, true),
-            Tab::MyGames => self.my_games(ui, area.x, cy, area.w - 10.0),
-            Tab::Search => self.search(ui, area.x, cy, area.w - 10.0),
-            Tab::Gallery => self.gallery(ui, area.x, cy, area.w - 10.0),
-            Tab::Stats => self.stats(ui, area.x, cy, area.w - 10.0),
+            Tab::PcGames => self.pc_games(ui, area.x, cy, cw, false),
+            Tab::Steam => self.pc_games(ui, area.x, cy, cw, true),
+            Tab::MyGames => self.my_games(ui, area.x, cy, cw),
+            Tab::Search => self.search(ui, area.x, cy, cw),
+            Tab::Gallery => self.gallery(ui, area.x, cy, cw),
+            Tab::Stats => self.stats(ui, area.x, cy, cw),
         };
         ui.scroll_end(SCROLL_MAIN, view, end + 10.0, off);
         if let Some(h) = held {
@@ -2039,12 +2093,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn numbers_and_times_use_one_format() {
+        assert_eq!(super::num(0), "0");
+        assert_eq!(super::num(999), "999");
+        assert_eq!(super::num(2048), "2,048");
+        assert_eq!(super::num(1_234_567), "1,234,567");
+        assert_eq!(super::fmt_playtime(3900), "1 時間 5 分");
+        assert_eq!(crate::sidekit::left_text(3900), super::fmt_playtime(3900));
+        assert_eq!(crate::sidekit::left_text(65), "1 分 5 秒");
+    }
+
+    #[test]
     fn kana_normalization_matches_hiragana_and_katakana() {
         assert_eq!(norm_kana("アイギス"), norm_kana("あいぎす"));
         assert_eq!(norm_kana("城 プロ:RE"), "城ぷろre");
-        assert_eq!(fmt_playtime(30), "1分未満");
-        assert_eq!(fmt_playtime(3660), "1時間1分");
-        assert_eq!(fmt_playtime(7200), "2時間");
+        assert_eq!(fmt_playtime(30), "1 分未満");
+        assert_eq!(fmt_playtime(3660), "1 時間 1 分");
+        assert_eq!(fmt_playtime(7200), "2 時間");
         assert_eq!(game_key(&json!({"host":"h","id":"a"})), "h:a");
     }
 }

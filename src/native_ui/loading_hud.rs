@@ -113,7 +113,7 @@ pub fn format_hud(p: &LoadProgress) -> (&'static str, String, Option<f32>) {
     let detail = if p.total > 1 {
         let size = if p.loaded_kb >= 1024 { format!(" · {}", fmt_kb(p.loaded_kb)) } else { String::new() };
         if p.idle_secs >= 6 {
-            format!("{} / {} · {}秒", p.done, p.total, p.idle_secs)
+            format!("{} / {} · {} 秒", p.done, p.total, p.idle_secs)
         } else {
             format!("{} / {}{size}", p.done, p.total)
         }
@@ -123,7 +123,7 @@ pub fn format_hud(p: &LoadProgress) -> (&'static str, String, Option<f32>) {
     } else if p.loaded_kb >= 128 {
         format!("{} / {} · {}", p.done, p.total, fmt_kb(p.loaded_kb))
     } else if p.longest_secs >= 1 {
-        format!("{} / {} · {}秒", p.done, p.total, p.longest_secs)
+        format!("{} / {} · {} 秒", p.done, p.total, p.longest_secs)
     } else {
         format!("{} / {}", p.done, p.total)
     };
@@ -270,7 +270,7 @@ mod tests {
 
         let wait = LoadProgress { done: 40, total: 100, active: 2, idle_secs: 8, ..Default::default() };
         assert_eq!(format_hud(&wait).0, "応答待ち");
-        assert!(format_hud(&wait).1.contains("8秒"));
+        assert!(format_hud(&wait).1.contains("8 秒"));
 
         let stalled = LoadProgress { done: 40, total: 100, active: 1, idle_secs: 16, ..Default::default() };
         assert!(format_hud(&stalled).0.contains("通信停滞"));

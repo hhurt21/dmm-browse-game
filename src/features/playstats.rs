@@ -242,9 +242,9 @@ impl PlayStats {
 pub fn hm(secs: u64) -> String {
     let m = secs / 60;
     if m >= 60 {
-        format!("{}時間{}分", m / 60, m % 60)
+        format!("{} 時間 {} 分", m / 60, m % 60)
     } else {
-        format!("{m}分")
+        format!("{m} 分")
     }
 }
 
@@ -303,9 +303,9 @@ mod tests {
         let names = BTreeMap::new();
         assert!(s.weekly_due("2026-12-13", &names).is_none(), "日曜は出さない");
         let t = s.weekly_due("2026-12-14", &names).unwrap();
-        assert!(t.contains("合計 1時間10分"), "{t}");
-        assert!(t.contains("＋50分"), "{t}");
-        assert!(t.contains("1. ゲームA 1時間0分"), "{t}");
+        assert!(t.contains("合計 1 時間 10 分"), "{t}");
+        assert!(t.contains("＋50 分"), "{t}");
+        assert!(t.contains("1. ゲームA 1 時間 0 分"), "{t}");
         assert!(s.weekly_due("2026-12-14", &names).is_none(), "同じ日に 2 回出さない");
         let mut e = PlayStats::default();
         assert!(e.weekly_due("2026-12-14", &names).is_none(), "遊んでいなければ出さない");

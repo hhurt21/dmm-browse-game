@@ -16,13 +16,13 @@ const TABS: [(&str, &str); 6] =
 const SCROLL: u64 = 0x5C09;
 
 fn tag_now() -> (&'static str, Rgba, Rgba) {
-    ("即時", theme::hex(0x1F4E37), theme::hex(0x9DF5C5))
+    ("即時", theme::BTN, theme::SUB)
 }
 fn tag_rst() -> (&'static str, Rgba, Rgba) {
     ("再起動", theme::hex(0x523A16), theme::hex(0xFFD27F))
 }
 fn tag_next() -> (&'static str, Rgba, Rgba) {
-    ("次の起動から", theme::hex(0x3A2258), theme::hex(0xDCB8FF))
+    ("次の起動から", theme::hex(0x523A16), theme::hex(0xFFD27F))
 }
 
 pub struct Settings {
@@ -76,6 +76,9 @@ impl Settings {
     }
 }
 
+/// 見出しの列の幅。選択肢とスライダーの始まりをそろえる
+const COL_W: f32 = 222.0;
+
 /// 縦に積むための書き込み位置
 struct Col {
     x: f32,
@@ -110,7 +113,7 @@ impl Col {
     }
     /// 「見出し：[選択肢…]」の 1 行。押された番号
     fn choices(&mut self, ui: &mut Ui, label: &str, items: &[&str], cur: Option<usize>) -> Option<usize> {
-        let lw = if label.is_empty() { 0.0 } else { (ui.measure(label, theme::FS, false) + 8.0).min(self.w * 0.45) };
+        let lw = if label.is_empty() { 0.0 } else { (ui.measure(label, theme::FS, false) + 8.0).max(COL_W).min(self.w * 0.45) };
         if lw > 0.0 {
             ui.text(Rect::new(self.x, self.y, lw, 26.0), label, theme::FS, theme::TEXT, false, 0);
         }
@@ -124,7 +127,7 @@ impl Col {
         hit
     }
     fn slider(&mut self, ui: &mut Ui, id: u64, label: &str, v: f64, min: f64, max: f64, step: f64, unit: &str) -> super::widgets::SliderOut {
-        let lw = 170.0;
+        let lw = COL_W;
         let r = Rect::new(self.x + lw, self.y, self.w - lw - 60.0, 24.0);
         let out = ui.slider(id, r, v, min, max, step);
         ui.text(Rect::new(self.x, self.y, lw, 24.0), &format!("{label}：{:.0}{unit}", out.value), theme::FS, theme::TEXT, false, 0);
@@ -148,8 +151,11 @@ fn n(v: &Value, def: i64) -> i64 {
 
 fn fmt_remain(secs: i64) -> String {
     let s = secs.max(0);
-    let (h, m, r) = (s / 3600, (s % 3600) / 60, s % 60);
-    if h > 0 { format!("{h}時間{m:02}分") } else { format!("{m}分{r:02}秒") }
+    crate::sidekit::left_text(s)
+}
+
+fn mb(m: i64) -> String {
+    format!("{} MB", super::launcher::num(m.max(0) as u64))
 }
 
 fn pick(vals: &[i64], cur: i64) -> Option<usize> {
@@ -234,7 +240,7 @@ impl Settings {
         if b(&s["in_game"]) {
             let txt = format!("画質の保存先：{}{}", if per { format!("★「{gname}」専用") } else { "全ゲーム共通".into() }, if b(&s["game_has_custom_quality"]) { "（個別設定適用中）" } else { "" });
             c.banner(ui, &txt, false);
-            let mut items = vec![("共通設定", if per { Btn::Normal } else { Btn::On }), ("★ このゲーム専用", if per { Btn::Green } else { Btn::Normal })];
+            let mut items = vec![("共通設定", if per { Btn::Normal } else { Btn::On }), ("★ このゲーム専用", if per { Btn::On } else { Btn::Normal })];
             if b(&s["game_has_custom_quality"]) {
                 items.push(("共通に戻す", Btn::Normal));
             }
@@ -257,7 +263,7 @@ impl Settings {
         // 開いている間も今の状態を読む（超解像は ON にしてから数秒で動き出すため）
         let st = crate::upscale::status_text();
         if !st.is_empty() {
-            c.banner(ui, &st, !st.contains("稼働中"));
+            c.banner(ui, &st, !st.contains("稼働中") && !st.contains("理由：オフ"));
         }
         c.h3(ui, "画質プリセット（おすすめ 3 種）");
         let presets: [(&str, Value); 3] = [
@@ -355,19 +361,19 @@ impl Settings {
                 None => Some(0),
                 Some(v) => pick(&fps_vals, v).map(|i| i + 1),
             };
-            if let Some(i) = c.choices(ui, "FPS上限（★このゲーム専用）：", &["共通継承", "無制限", "60fps", "30fps", "15fps"], cur) {
+            if let Some(i) = c.choices(ui, "FPS上限（★このゲーム専用）：", &["共通継承", "無制限", "60 fps", "30 fps", "15 fps"], cur) {
                 let v = if i == 0 { -1 } else { fps_vals[i - 1] };
                 self.send_qual(ui, json!({ "fps_limit": v }));
             }
-        } else if let Some(i) = c.choices(ui, "FPS上限（全ゲーム共通）：", &["無制限", "60fps (滑らか固定)", "30fps (省電力)", "15fps (放置向け)"], pick(&fps_vals, n(&s["gpu_fps_limit"], 0))) {
+        } else if let Some(i) = c.choices(ui, "FPS上限（全ゲーム共通）：", &["無制限", "60 fps (滑らか固定)", "30 fps (省電力)", "15 fps (放置向け)"], pick(&fps_vals, n(&s["gpu_fps_limit"], 0))) {
             ui.send_kv("display", "gpu_fps_limit", json!(fps_vals[i]));
         }
         let mv = [0i64, 30, 15];
-        if let Some(i) = c.choices(ui, "全体管理ビュー非選択タイル上限：", &["共通と同じ", "30fps (おすすめ)", "15fps (超省負荷)"], pick(&mv, n(&s["mv_inactive_fps"], 30))) {
+        if let Some(i) = c.choices(ui, "全体管理ビュー非選択タイル上限：", &["共通と同じ", "30 fps (おすすめ)", "15 fps (超省負荷)"], pick(&mv, n(&s["mv_inactive_fps"], 30))) {
             ui.send_kv("display", "mv_inactive_fps", json!(mv[i]));
         }
         for (k, label, def) in [
-            ("gpu_bg_throttle", "非アクティブ時はGPU描画を15fpsへ省電力抑制（裏で滑らかに動かすならOFF）", false),
+            ("gpu_bg_throttle", "非アクティブ時はGPU描画を15 fps へ省電力抑制（裏で滑らかに動かすならOFF）", false),
             ("gpu_mv_spotlight", "全体管理ビュー「主画面+一覧」の主画面に GPU 超解像を適用する", true),
             ("gpu_follow_detached", "前面の分離ウィンドウにも GPU 超解像をかける（一度に 1 つの窓だけ・前面の窓に付いていく）", false),
             ("perf_graph", "キーバーに超解像の FPS・GPU 時間のミニグラフを出す（直近 60 秒・赤はカクついた秒）", false),
@@ -440,9 +446,9 @@ impl Settings {
                 ui.send_kv("qpreset_del", "name", json!(names[i]));
             }
         }
-        let name = ui.edit(E_QP_NAME, Rect::new(c.x, c.y, c.w * 0.4, 28.0), "", "プリセットの名前（例: 2D 立ち絵くっきり）");
+        let name = ui.edit(E_QP_NAME, Rect::new(c.x, c.y, c.w * 0.4, 28.0), "", "プリセットの名前（例：2D 立ち絵くっきり）");
         let br = Rect::new(c.x + c.w * 0.4 + 8.0, c.y, c.w * 0.6 - 8.0, 28.0);
-        let (i, _) = ui.button_row(br.x, br.y, br.w, &[("💾 今の画質を保存", Btn::Primary), ("📤 書き出し", Btn::Normal), ("📥 読み込み", Btn::Normal)], 28.0);
+        let (i, _) = ui.button_row(br.x, br.y, br.w, &[("💾 今の画質を保存", Btn::Normal), ("📤 書き出し", Btn::Normal), ("📥 読み込み", Btn::Normal)], 28.0);
         match i {
             Some(0) => {
                 ui.send_kv("qpreset_save", "name", json!(name.trim()));
@@ -497,7 +503,7 @@ impl Settings {
         }
         c.h3(ui, "最適解像度・ウィンドウサイズ＆音声");
         let opt = format!("★ このゲームの最適解像度（{}×{}・{}）", n(&s["opt_w"], 1600), n(&s["opt_h"], 900), s["res_target_label"].as_str().unwrap_or("FHD基準"));
-        if c.buttons(ui, &[(&opt, Btn::Green)]).is_some() {
+        if c.buttons(ui, &[(&opt, Btn::Normal)]).is_some() {
             ui.send_kv("scale", "value", json!("optimal"));
         }
         let ao = b_def(&s["auto_optimal_res"], true);
@@ -600,7 +606,7 @@ impl Settings {
             }
             self.edits_seeded = true;
             let bw = ui.btn_w("このゲームに保存", theme::FS);
-            if ui.button(hs.next(bw), "このゲームに保存", Btn::On) {
+            if ui.button(hs.next(bw), "このゲームに保存", Btn::Normal) {
                 ui.send(json!({ "t": "game_metrics", "width": vals[0], "height": vals[1], "offset_x": vals[2], "offset_y": vals[3] }));
             }
             c.gap(hs.height() + 6.0);
@@ -697,10 +703,10 @@ impl Settings {
             }
         }
         c.h3(ui, "メモリリーク対策（GC・キャッシュ解放・上限監視）");
-        let ram = s["cur_mem_mb"].as_i64().map(|m| format!("{m} MB")).unwrap_or_else(|| "計測中…".into());
+        let ram = s["cur_mem_mb"].as_i64().map(mb).unwrap_or_else(|| "計測中…".into());
         let vram = n(&s["cur_vram_mb"], 0);
-        c.note(ui, &format!("RAM：{ram}{}", if vram > 0 { format!(" ／ VRAM：{vram} MB") } else { String::new() }));
-        if c.buttons(ui, &[("🧹 今すぐメモリ解放（リロードなし）", Btn::On)]).is_some() {
+        c.note(ui, &format!("RAM：{ram}{}", if vram > 0 { format!(" ／ VRAM：{}", mb(vram)) } else { String::new() }));
+        if c.buttons(ui, &[("🧹 今すぐメモリ解放（リロードなし）", Btn::Normal)]).is_some() {
             self.purge_msg = "🧹 解放中…".into();
             ui.send_t("mem_purge");
         }
@@ -717,7 +723,7 @@ impl Settings {
         if let Some(i) = c.choices(ui, "RAM 上限しきい値：", &["オフ", "2 GB", "3 GB", "4 GB（推奨）", "6 GB", "8 GB", "12 GB", "16 GB"], pick(&lim, n(&s["mem_limit_mb"], 4000))) {
             ui.send_kv("perf", "mem_limit_mb", json!(lim[i]));
         }
-        let gpu = if s["gpu_name"].as_str().unwrap_or("").is_empty() { String::new() } else { format!(" — {} / VRAM {} MB", s["gpu_name"].as_str().unwrap_or(""), n(&s["gpu_vram_mb"], 0)) };
+        let gpu = if s["gpu_name"].as_str().unwrap_or("").is_empty() { String::new() } else { format!(" — {} / VRAM {}", s["gpu_name"].as_str().unwrap_or(""), mb(n(&s["gpu_vram_mb"], 0))) };
         let off_label = format!("GPU / VRAM 優先オフロード（2D描画・動画デコードを VRAM へ任せる{gpu}）");
         for (k, label, def, rst) in [
             ("bg_low_memory", "裏へ回したゲームを低メモリ・休止モードにする（周回が止まる場合は OFF）", false, false),
@@ -841,7 +847,7 @@ impl Settings {
             let e = n(&st["elapsed_secs"], 0);
             let l = n(&st["limit_secs"], 0);
             format!(
-                "● 録画中 ({}:{:02}{} ・ {} {}fps)",
+                "● 録画中 ({}:{:02}{} ・ {} {} fps)",
                 e / 60,
                 e % 60,
                 if l > 0 { format!(" / {}:{:02}", l / 60, l % 60) } else { " 無制限".into() },
@@ -849,7 +855,7 @@ impl Settings {
                 n(&st["fps"], 30)
             )
         } else if rep_on {
-            format!("↺ リプレイ待機中 (蓄積 {}秒 / RAM {} MB)", n(&st["replay_buffered_secs"], 0), n(&st["replay_memory_mb"], 0))
+            format!("↺ リプレイ待機中 (蓄積 {} 秒 / RAM {})", n(&st["replay_buffered_secs"], 0), mb(n(&st["replay_memory_mb"], 0)))
         } else {
             "待機オフ".into()
         };
@@ -874,7 +880,7 @@ impl Settings {
         c.note(ui, "ゲームごとに録るときは、全体管理ビューのタイルの「● 録画」を押します。録画中でも別のタイルの「● 録画」で、ゲームごとの録画を同時に何本でも足せます（ゲームごとに別ファイル）。");
         c.h3(ui, "通常録画時間（MP4 音声付き）・リプレイバッファ");
         let durs = ["preset_15s", "preset_30s", "preset_45s", "preset_60s", "custom", "unlimited"];
-        let dl = ["15秒", "30秒", "45秒", "60秒", "カスタム", "無制限"];
+        let dl = ["15 秒", "30 秒", "45 秒", "60 秒", "カスタム", "無制限"];
         let dm = rc["duration_mode"].as_str().unwrap_or("preset_30s");
         if let Some(i) = c.choices(ui, "録画時間：", &dl, durs.iter().position(|d| *d == dm)) {
             ui.send_kv("recording_cfg", "duration_mode", json!(durs[i]));
@@ -905,12 +911,12 @@ impl Settings {
         }
         c.h3(ui, "フレームレート (FPS 30〜60)・動画コーデック (AV1 / H.264)");
         let fps = n(&rc["fps"], 30).clamp(30, 60);
-        let o = c.slider(ui, 0x5151, "録画 FPS", fps as f64, 30.0, 60.0, 1.0, "fps");
+        let o = c.slider(ui, 0x5151, "録画 FPS", fps as f64, 30.0, 60.0, 1.0, " fps");
         if let Some(v) = o.committed {
             ui.send_kv("recording_cfg", "fps", json!(v as i64));
         }
         let fv = [30i64, 45, 60];
-        if let Some(i) = c.choices(ui, "", &["30fps", "45fps", "60fps"], pick(&fv, fps)) {
+        if let Some(i) = c.choices(ui, "", &["30 fps", "45 fps", "60 fps"], pick(&fv, fps)) {
             ui.send_kv("recording_cfg", "fps", json!(fv[i]));
         }
         let on = b_def(&rc["override_game_fps_limit"], true);
@@ -933,7 +939,7 @@ impl Settings {
         for (t, ok) in &badges {
             let w = ui.measure(t, theme::FS_SMALL, true) + 12.0;
             let r = hs.next(w);
-            ui.badge(r.x, r.y, t, if *ok { theme::hex(0x1F4E37) } else { theme::hex(0x523A16) }, if *ok { theme::hex(0x9DF5C5) } else { theme::hex(0xFFD27F) });
+            ui.badge(r.x, r.y, t, if *ok { theme::BTN } else { theme::hex(0x523A16) }, if *ok { theme::TEXT } else { theme::hex(0xFFD27F) });
         }
         c.gap(hs.height() + 6.0);
         let on = b_def(&rc["fallback_to_h264"], true);
@@ -983,7 +989,7 @@ impl Settings {
         c.h3(ui, "📋 サイドパネル・コマンドパレット・通知（v1.3.0）");
         c.note(ui, "サイドパネル：タイマー（残り時間順）・スタミナ全回復・デイリー／ウィークリー・周回とメモ（CSV）・通信の遅れ。Ctrl+K で名前から何でも実行、Ctrl+Shift+L で周回 ＋1。");
         let open = b(&kit["panel_open"]);
-        if c.buttons(ui, &[(if open { "サイドパネルを閉じる" } else { "📋 サイドパネルを開く" }, if open { Btn::On } else { Btn::Primary })]).is_some() {
+        if c.buttons(ui, &[(if open { "サイドパネルを閉じる" } else { "📋 サイドパネルを開く" }, if open { Btn::On } else { Btn::Normal })]).is_some() {
             ui.send_kv("kit_set", "panel_open", json!(!open));
         }
         for (k, label, def) in [
@@ -1008,8 +1014,8 @@ impl Settings {
             }
         }
         c.h3(ui, "⏰ タイマー＆自動メンテリロード（遠征・スタミナ・04:05更新対応）");
-        let lbl = ui.edit(E_TM_LBL, Rect::new(c.x, c.y, c.w * 0.5, 28.0), "", "ラベル（例: 遠征帰還 / メンテ更新）");
-        let (q, _) = ui.button_row(c.x + c.w * 0.5 + 8.0, c.y, c.w * 0.5 - 8.0, &[("+15分", Btn::Normal), ("+30分", Btn::Normal), ("+1時間", Btn::Normal), ("+3時間", Btn::Normal)], 28.0);
+        let lbl = ui.edit(E_TM_LBL, Rect::new(c.x, c.y, c.w * 0.5, 28.0), "", "ラベル（例：遠征帰還 / メンテ更新）");
+        let (q, _) = ui.button_row(c.x + c.w * 0.5 + 8.0, c.y, c.w * 0.5 - 8.0, &[("+15 分", Btn::Normal), ("+30 分", Btn::Normal), ("+1 時間", Btn::Normal), ("+3 時間", Btn::Normal)], 28.0);
         c.gap(36.0);
         let games = s["all_games"].as_array().cloned().unwrap_or_default();
         let mut gl: Vec<String> = vec!["指定なし（通知だけ）".into()];
@@ -1040,14 +1046,14 @@ impl Settings {
         ui.text(hs.next(70.0), "任意分数：", theme::FS, theme::TEXT, false, 0);
         let mins = ui.edit(E_TM_MIN, hs.next(60.0), "20", "20");
         let bw = ui.btn_w("セット", theme::FS);
-        if ui.button(hs.next(bw), "セット", Btn::On) {
+        if ui.button(hs.next(bw), "セット", Btn::Normal) {
             let m: i64 = mins.trim().parse().unwrap_or(20).clamp(1, 1440);
             ui.send(with(json!({ "t": "timer_add", "kind": "countdown", "mins": m, "label": lbl.trim() })));
         }
         ui.text(hs.next(80.0), "毎日時刻：", theme::FS, theme::TEXT, false, 0);
         let tm = ui.edit(E_TM_TIME, hs.next(70.0), "04:05", "04:05");
         let bw = ui.btn_w("毎日追加", theme::FS);
-        if ui.button(hs.next(bw), "毎日追加", Btn::On) {
+        if ui.button(hs.next(bw), "毎日追加", Btn::Normal) {
             let (h, m) = parse_hhmm(&tm).unwrap_or((4, 5));
             ui.send(with(json!({ "t": "timer_add", "kind": "daily", "hour": h, "minute": m, "label": lbl.trim() })));
         }
@@ -1079,7 +1085,8 @@ impl Settings {
                 _ => "",
             };
             let r = Rect::new(c.x, c.y, c.w, 30.0);
-            ui.round(r, 6.0, theme::hex(0x1A1E29));
+            let hov = ui.hover(r);
+            ui.round(r, 6.0, if hov { theme::PANEL_HOVER } else { theme::PANEL });
             ui.text(
                 Rect::new(r.x + 8.0, r.y, r.w - 150.0, 30.0),
                 &format!("{}（{desc}）{}{act}{}", t["label"].as_str().unwrap_or(""), gname.map(|g| format!(" [{g}]")).unwrap_or_default(), if b(&t["auto_focus"]) { " 前面化" } else { "" }),
@@ -1109,8 +1116,8 @@ impl Settings {
             let name = if i == 0 { String::new() } else { profiles[i - 1].clone() };
             ui.send_kv("profile_launch", "name", json!(name));
         }
-        let pn = ui.edit(E_PROF, Rect::new(c.x, c.y, c.w - 230.0, 28.0), "", "新規プロファイル名（半角英数・_- 例: sub1）");
-        if ui.button(Rect::new(c.x + c.w - 222.0, c.y, 222.0, 28.0), "＋ 新規プロファイルを起動", Btn::On) && !pn.trim().is_empty() {
+        let pn = ui.edit(E_PROF, Rect::new(c.x, c.y, c.w - 230.0, 28.0), "", "新規プロファイル名（半角英数・_- 例：sub1）");
+        if ui.button(Rect::new(c.x + c.w - 222.0, c.y, 222.0, 28.0), "＋ 新規プロファイルを起動", Btn::Normal) && !pn.trim().is_empty() {
             ui.send_kv("profile_launch", "name", json!(pn.trim()));
         }
         c.gap(36.0);
@@ -1126,7 +1133,7 @@ impl Settings {
         c.h3(ui, "起動方法・録画(GIF)・トレイ・スクショ＆ホットキー設定");
         for (k, label, def) in [
             ("launch_new_window", "ゲーム起動時に別枠（別ウィンドウ）で開く（ランチャーはそのまま維持）", false),
-            ("minimize_to_tray", "最小化したらタスクトレイに隠す（ボスキー: Ctrl+Shift+B で即全消音+収納）", false),
+            ("minimize_to_tray", "最小化したらタスクトレイに隠す（ボスキー：Ctrl+Shift+B で即全消音+収納）", false),
             ("tray_always", "いつもタスクトレイにアイコンを出す（左クリックで音量ミキサー・ダブルクリックで窓を表示）", false),
             ("shot_to_clipboard", "F10 スクショをクリップボードにも自動コピー", false),
             ("shot_by_game", "スクショをゲーム別・月別のフォルダに分ける（shots\\ゲームID\\年-月）", true),
@@ -1174,13 +1181,13 @@ impl Settings {
         }
         c.h3(ui, "設定バックアップ・DMM ログイン保持・キャッシュ・更新");
         c.note(ui, &format!("DMM / FANZA ログイン：{}", if b(&s["saved_auth"]) { "保存済み（DPAPI暗号化・プロファイル別）" } else { "未保存" }));
-        match c.buttons(ui, &[("保存済みログインを消去", Btn::Normal), ("📤 設定・ゲーム一覧をJSON保存", Btn::On), ("📥 JSONから復元", Btn::Normal)]) {
+        match c.buttons(ui, &[("保存済みログインを消去", Btn::Normal), ("📤 設定・ゲーム一覧をJSON保存", Btn::Normal), ("📥 JSONから復元", Btn::Normal)]) {
             Some(0) => ui.send(json!({ "t": "confirm", "title": "ログインの消去", "body": "保存済みの DMM / FANZA ログインを消去しますか？", "ok": { "t": "clear_saved_auth" } })),
             Some(1) => ui.send_t("export_backup"),
             Some(_) => ui.send_t("import_backup_pick"),
             None => {}
         }
-        let cache = s["cache_mb"].as_i64().map(|m| format!("{m} MB / 2,048 MB")).unwrap_or_else(|| "計測中…".into());
+        let cache = s["cache_mb"].as_i64().map(|m| format!("{} / 2,048 MB", mb(m))).unwrap_or_else(|| "計測中…".into());
         let bs = &s["burst_summary"];
         let burst = if n(&bs["count"], 0) > 0 {
             format!("直近 {} 回の画面遷移：平均 {} 秒 / キャッシュ率 {}%", n(&bs["count"], 0), bs["avg_secs"], bs["cache_pct"])
@@ -1188,7 +1195,7 @@ impl Settings {
             "本日の画面遷移ログはまだありません".into()
         };
         c.note(ui, &format!("ディスクキャッシュ：{cache} ／ {burst}"));
-        let st_mb = bs["storage_mb"].as_i64().map(|m| format!("{m} MB")).unwrap_or_else(|| "計測中…".into());
+        let st_mb = bs["storage_mb"].as_i64().map(mb).unwrap_or_else(|| "計測中…".into());
         c.note(ui, &format!("ゲームデータ（IndexedDB / WebStorage）：{st_mb}（DMM のゲームは数 GB まで膨らむことがあります）"));
         if b(&s["storage_clear_pending"]) {
             c.banner(ui, "次回起動時にゲームデータキャッシュを消します（ログイン保持）。", true);
@@ -1208,8 +1215,8 @@ impl Settings {
         if b(&s["cache_clear_pending"]) {
             c.banner(ui, "次回起動時にキャッシュを削除します（ログイン保持）。", true);
         }
-        ui.tip(Rect::new(c.x, c.y, 260.0, 28.0), "play.games.dmm.* の SW・外枠キャッシュだけを即時消去（ゲーム資産2GBとログインCookieは保持）");
-        match c.buttons(ui, &[("🧹 DMM外枠キャッシュのみ即消去", Btn::Green), ("次回起動時にキャッシュを削除", Btn::Normal), ("🔄 最新バージョンを確認", Btn::Normal)]) {
+        ui.tip(Rect::new(c.x, c.y, 260.0, 28.0), "play.games.dmm.* の SW・外枠キャッシュだけを即時消去（ゲーム資産 2 GB とログインCookieは保持）");
+        match c.buttons(ui, &[("🧹 DMM外枠キャッシュのみ即消去", Btn::Normal), ("次回起動時にキャッシュを削除", Btn::Normal), ("🔄 最新バージョンを確認", Btn::Normal)]) {
             Some(0) => ui.send_t("clear_dmm_shell_cache"),
             Some(1) => ui.send_t("clear_cache"),
             Some(_) => ui.send_t("check_update_now"),
@@ -1220,7 +1227,7 @@ impl Settings {
             ui.send_kv("display", "check_updates", json!(!on));
         }
         if let Some(rel) = s["latest_release"].as_object() {
-            c.banner(ui, &format!("✨ 新バージョン {} が公開されています！", rel.get("tag").and_then(|t| t.as_str()).unwrap_or("")), false);
+            c.banner(ui, &format!("新バージョン {} が公開されています", rel.get("tag").and_then(|t| t.as_str()).unwrap_or("")), false);
             if c.buttons(ui, &[("🌐 GitHub Releases ページを開く", Btn::Primary)]).is_some() {
                 ui.send_kv("open_release_url", "url", json!(rel.get("url")));
             }
@@ -1287,7 +1294,7 @@ impl Settings {
             ui.send_nested("v08_set", "idle_power_save", "idle_timeout_sec", json!(it[i]));
         }
         let ifp = [10i64, 15, 20, 30];
-        if let Some(i) = c.choices(ui, "放置中の FPS 上限：", &["10fps", "15fps", "20fps", "30fps"], pick(&ifp, n(&idle["idle_fps_limit"], 15))) {
+        if let Some(i) = c.choices(ui, "放置中の FPS 上限：", &["10 fps", "15 fps", "20 fps", "30 fps"], pick(&ifp, n(&idle["idle_fps_limit"], 15))) {
             ui.send_nested("v08_set", "idle_power_save", "idle_fps_limit", json!(ifp[i]));
         }
         let on = b_def(&idle["apply_soft_eco_qos"], true);
@@ -1460,11 +1467,11 @@ impl Settings {
             ui.send(json!({ "t": "storage_rot_set", "enabled": rot_on, "max_gb": gbs[i], "max_days": max_days }));
         }
         let days = [0i64, 7, 14, 30, 90];
-        if let Some(i) = c.choices(ui, "保持日数上限：", &["無制限", "7日", "14日", "30日", "90日"], pick(&days, max_days as i64)) {
+        if let Some(i) = c.choices(ui, "保持日数上限：", &["無制限", "7 日", "14 日", "30 日", "90 日"], pick(&days, max_days as i64)) {
             ui.send(json!({ "t": "storage_rot_set", "enabled": rot_on, "max_gb": max_gb, "max_days": days[i] }));
         }
-        let mb = n(&s["media_total_mb"], 0);
-        c.note(ui, &format!("現在の保存メディア合計：{mb} MB（ランチャー「ギャラリー」で ★ 保護 を付けたファイルは削除されません）"));
+        let mb = mb(n(&s["media_total_mb"], 0));
+        c.note(ui, &format!("現在の保存メディア合計：{mb}（ランチャー「ギャラリー」で ★ 保護 を付けたファイルは削除されません）"));
         if c.buttons(ui, &[("🧹 今すぐ整理", Btn::Normal)]).is_some() {
             ui.send_t("storage_rot_now");
         }
@@ -1510,7 +1517,7 @@ impl Settings {
             ui.send_kv("pad_use", "on", json!(!pad_on));
         }
         c.note(ui, "OFF にすると、スティックのカーソル操作もボタンの割り当ても止まり、コントローラーを見に行きません。キーボードの割り当てはそのまま使えます。");
-        match c.buttons(ui, &[("割り当て画面を開く（いま表示中のゲームの上に出ます）", Btn::Primary), ("📤 書き出す", Btn::Normal), ("📥 読み込む", Btn::Normal)]) {
+        match c.buttons(ui, &[("割り当て画面を開く（いま表示中のゲームの上に出ます）", Btn::Normal), ("📤 書き出す", Btn::Normal), ("📥 読み込む", Btn::Normal)]) {
             Some(0) => {
                 ui.send_t("pad_editor_open");
                 ui.close = true;
@@ -1561,7 +1568,7 @@ impl Settings {
 
 /// 「見出し [数字] [適用]」。適用を押したら値
 fn num_row(ui: &mut Ui, c: &mut Col, id: u64, label: &str, cur: i64) -> Option<i64> {
-    let lw = ui.measure(label, theme::FS, false) + 8.0;
+    let lw = (ui.measure(label, theme::FS, false) + 8.0).max(COL_W);
     ui.text(Rect::new(c.x, c.y, lw, 28.0), label, theme::FS, theme::TEXT, false, 0);
     let t = ui.edit(id, Rect::new(c.x + lw, c.y, 90.0, 28.0), &cur.to_string(), "");
     let hit = ui.button(Rect::new(c.x + lw + 98.0, c.y, 64.0, 28.0), "適用", Btn::Normal);
@@ -1575,7 +1582,7 @@ fn num_row(ui: &mut Ui, c: &mut Col, id: u64, label: &str, cur: i64) -> Option<i
 
 /// 「見出し [文字] [保存]」。保存を押したら値
 fn text_row(ui: &mut Ui, c: &mut Col, id: u64, label: &str, cur: &str, ph: &str, synced: &mut std::collections::HashMap<u64, String>) -> Option<String> {
-    let lw = (ui.measure(label, theme::FS, false) + 8.0).min(c.w * 0.4);
+    let lw = (ui.measure(label, theme::FS, false) + 8.0).max(COL_W).min(c.w * 0.4);
     ui.text(Rect::new(c.x, c.y, lw, 28.0), label, theme::FS, theme::TEXT, false, 0);
     let t = ui.edit(id, Rect::new(c.x + lw, c.y, c.w - lw - 72.0, 28.0), cur, ph);
     if synced.get(&id).map(String::as_str) != Some(cur) {
@@ -1681,7 +1688,7 @@ impl View for Settings {
 
     fn frame(&mut self, ui: &mut Ui) {
         let full = ui.full();
-        ui.clear(theme::hex(0x1B1D24));
+        ui.clear(theme::BG);
         let mut area = full.pad(16.0, 12.0);
         let head = area.split_top(28.0, 6.0);
         ui.text(head, "ブラゲランチャー 設定（F9 で閉じる）", theme::FS_BIG - 1.0, theme::TEXT, true, 0);
@@ -1809,7 +1816,7 @@ impl View for GameModal {
     fn frame(&mut self, ui: &mut Ui) {
         let g = self.game.clone();
         let full = ui.full();
-        ui.clear(theme::hex(0x1B1D24));
+        ui.clear(theme::BG);
         let area = full.pad(16.0, 12.0);
         let foot_h = 50.0;
         let view = Rect::new(0.0, 0.0, full.w, full.h - foot_h - 8.0);
@@ -1828,7 +1835,7 @@ impl View for GameModal {
         c.gap(32.0);
         if g["is_dmm"].as_bool() == Some(false) {
             if let Some(u) = g["url"].as_str().filter(|s| !s.is_empty()) {
-                ui.text(Rect::new(c.x, c.y, c.w, 20.0), &format!("🌐 登録 URL: {u}"), theme::FS_SMALL + 0.5, theme::hex(0x9DF5C5), false, 0);
+                ui.text(Rect::new(c.x, c.y, c.w, 20.0), &format!("🌐 登録 URL：{u}"), theme::FS_SMALL + 0.5, theme::SUB, false, 0);
                 c.gap(24.0);
             }
         }
@@ -1837,12 +1844,12 @@ impl View for GameModal {
         ui.round(ir, 12.0, theme::hex(0x0D1018));
         let key = if self.reset_icon { String::new() } else if !self.icon_path.is_empty() { self.icon_path.clone() } else { g["icon_file"].as_str().unwrap_or("").to_string() };
         if key.is_empty() || !ui.image(ir.pad(2.0, 2.0), &key) {
-            ui.emblem(ir, g["name"].as_str().unwrap_or(""), g["id"].as_str().unwrap_or(""), g["host"].as_str() == Some("play.games.dmm.co.jp"));
+            ui.emblem(ir, g["name"].as_str().unwrap_or(""), super::launcher::site_tag(g["host"].as_str()));
         }
         let bx = c.x + 124.0;
         let bw = c.w - 124.0;
         let name = ed(ui, GM_NAME, Rect::new(bx, c.y, bw, 28.0), g["name"].as_str().unwrap_or(""), "表示名");
-        let (hit, _) = ui.button_row(bx, c.y + 36.0, bw, &[("🔄 タイトル・アイコン取得", Btn::Primary), ("📁 画像ファイル", Btn::Normal), ("初期に戻す", Btn::Normal)], 28.0);
+        let (hit, _) = ui.button_row(bx, c.y + 36.0, bw, &[("🔄 タイトル・アイコン取得", Btn::Normal), ("📁 画像ファイル", Btn::Normal), ("初期に戻す", Btn::Normal)], 28.0);
         match hit {
             Some(0) => {
                 ui.send(json!({ "t": "launcher_fetch_icon", "id": g["id"], "host": g["host"] }));
@@ -1888,7 +1895,7 @@ impl View for GameModal {
                 a => format!("{a}（全画面は歪み防止のため左右黒枠）"),
             };
             let line = format!("★ 最適表示（{}）：{ow}×{oh} ／ {note}", g["res_target_label"].as_str().unwrap_or("FHD基準"));
-            ui.text(Rect::new(c.x, c.y, c.w, 20.0), &line, theme::FS, theme::hex(0x9DF5C5), true, 0);
+            ui.text(Rect::new(c.x, c.y, c.w, 20.0), &line, theme::FS, theme::TEXT, true, 0);
             c.gap(26.0);
         }
         c.h3(ui, "画質設定（このゲーム専用に上書き可能）");
@@ -1909,13 +1916,13 @@ impl View for GameModal {
             }
         }
         c.h3(ui, "タグ・メモ・個別動作＆ショートカット");
-        let tags = ed(ui, GM_TAGS, Rect::new(c.x, c.y, c.w * 0.45, 28.0), g["tags"].as_str().unwrap_or(""), "タグ（例: 日課, イベント, 放置）");
-        let memo = ed(ui, GM_MEMO, Rect::new(c.x + c.w * 0.45 + 8.0, c.y, c.w * 0.55 - 8.0, 28.0), g["memo"].as_str().unwrap_or(""), "メモ（例: 毎日4時に遠征回収）");
+        let tags = ed(ui, GM_TAGS, Rect::new(c.x, c.y, c.w * 0.45, 28.0), g["tags"].as_str().unwrap_or(""), "タグ（例：日課, イベント, 放置）");
+        let memo = ed(ui, GM_MEMO, Rect::new(c.x + c.w * 0.45 + 8.0, c.y, c.w * 0.55 - 8.0, 28.0), g["memo"].as_str().unwrap_or(""), "メモ（例：毎日4時に遠征回収）");
         c.gap(36.0);
         // v1.4.0（C-03）文字の読み取り（OCR）から開く Wiki の検索
-        let wiki = ed(ui, GM_WIKI, Rect::new(c.x, c.y, c.w, 28.0), g["wiki_search"].as_str().unwrap_or(""), "Wiki の検索 URL（{q} が読み取った文字になります。例: https://wikiwiki.jp/○○/?cmd=search&word={q}）");
+        let wiki = ed(ui, GM_WIKI, Rect::new(c.x, c.y, c.w, 28.0), g["wiki_search"].as_str().unwrap_or(""), "Wiki の検索 URL（{q} が読み取った文字になります。例：https://wikiwiki.jp/○○/?cmd=search&word={q}）");
         c.gap(36.0);
-        if let Some(i) = c.choices(ui, "個別FPS上限：", &["共通設定に従う", "無制限", "60fps", "30fps", "15fps"], Some(self.fps)) {
+        if let Some(i) = c.choices(ui, "個別FPS上限：", &["共通設定に従う", "無制限", "60 fps", "30 fps", "15 fps"], Some(self.fps)) {
             self.fps = i;
         }
         if let Some(i) = c.choices(ui, "非アクティブ動作：", &["共通設定に従う", "⚡ 常時動作 ON", "💤 省負荷 OFF"], Some(self.keep_bg)) {
@@ -1941,7 +1948,7 @@ impl View for GameModal {
         self.seeded = true;
         // 下の固定ボタン
         let fr = Rect::new(0.0, full.h - foot_h, full.w, foot_h);
-        ui.fill(fr, theme::hex(0x161920));
+        ui.fill(fr, theme::PANEL);
         ui.hline(0.0, fr.y, full.w, theme::BORDER);
         if ui.button(Rect::new(fr.right() - 330.0, fr.y + 9.0, 200.0, 32.0), "💾 この設定を保存", Btn::Primary) {
             ui.send(json!({
@@ -1987,8 +1994,8 @@ mod tests {
         assert_eq!(parse_hhmm(" 23:59 "), Some((23, 59)));
         assert_eq!(parse_hhmm("24:00"), None);
         assert_eq!(parse_hhmm("abc"), None);
-        assert_eq!(fmt_remain(3725), "1時間02分");
-        assert_eq!(fmt_remain(65), "1分05秒");
+        assert_eq!(fmt_remain(3725), "1 時間 2 分");
+        assert_eq!(fmt_remain(65), "1 分 5 秒");
         let m = GameModal::new(json!({"id":"aigis","host":"play.games.dmm.co.jp","fps_limit":30,"keep_bg_active":false}));
         assert_eq!(m.fps, 3);
         assert_eq!(m.keep_bg, 2);

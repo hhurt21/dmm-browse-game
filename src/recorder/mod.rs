@@ -1094,7 +1094,7 @@ impl ActiveSession {
                     return;
                 };
                 let Some((exe, segs, secs)) = rep.snapshot_segments(target_secs) else {
-                    cb(RecorderEvent::Notice("リプレイバッファのセグメントがまだ確定していません（2秒以上待機）".into()));
+                    cb(RecorderEvent::Notice("リプレイバッファのセグメントがまだ確定していません（2 秒以上待機）".into()));
                     return;
                 };
                 std::thread::spawn(move || {

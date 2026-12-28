@@ -100,7 +100,7 @@ impl SidePanel {
         y += 4.0;
         ui.hline(x, y, w, theme::BORDER);
         y += 8.0;
-        let label = ui.edit(ED_T_LABEL, Rect::new(x, y, w - 128.0, 28.0), "", "名前（例: 遠征）");
+        let label = ui.edit(ED_T_LABEL, Rect::new(x, y, w - 128.0, 28.0), "", "名前（例：遠征）");
         let mins = ui.edit(ED_T_MIN, Rect::new(x + w - 122.0, y, 54.0, 28.0), "", "分");
         if ui.button(Rect::new(x + w - 62.0, y, 62.0, 28.0), "追加", Btn::Primary) {
             if let Ok(m) = mins.trim().parse::<u64>() {
@@ -110,10 +110,10 @@ impl SidePanel {
             }
         }
         y += 34.0;
-        let (i, h) = ui.button_row(x, y, w, &[("15分", Btn::Normal), ("30分", Btn::Normal), ("1時間", Btn::Normal), ("3時間", Btn::Normal)], 26.0);
+        let (i, h) = ui.button_row(x, y, w, &[("15 分", Btn::Normal), ("30 分", Btn::Normal), ("1 時間", Btn::Normal), ("3 時間", Btn::Normal)], 26.0);
         if let Some(i) = i {
             let m = [15u64, 30, 60, 180][i];
-            let l = if label.trim().is_empty() { format!("{m}分タイマー") } else { label.trim().to_string() };
+            let l = if label.trim().is_empty() { format!("{m} 分タイマー") } else { label.trim().to_string() };
             ui.send(json!({ "t": "timer_add", "kind": "countdown", "label": l, "mins": m, "game_key": self.data["cur"]["key"] }));
         }
         y += h + 6.0;
@@ -145,7 +145,7 @@ impl SidePanel {
             let (txt, col) = if left <= 0 {
                 ("終わりました".to_string(), theme::SUB)
             } else if left >= 86400 {
-                (format!("あと {}日{}時間（{}）", left / 86400, (left % 86400) / 3600, hm(at)), theme::OK)
+                (format!("あと {} 日 {} 時間（{}）", left / 86400, (left % 86400) / 3600, hm(at)), theme::OK)
             } else {
                 (format!("あと {}（{}）", crate::sidekit::left_text(left), hm(at)), if left <= 3600 { theme::WARN } else { theme::OK })
             };
@@ -159,10 +159,10 @@ impl SidePanel {
             self.ev_kind = i;
         }
         y += h + 4.0;
-        let title = ui.edit(ED_E_TITLE, Rect::new(x, y, w, 28.0), "", "名前（例: 冬イベント）");
+        let title = ui.edit(ED_E_TITLE, Rect::new(x, y, w, 28.0), "", "名前（例：冬イベント）");
         y += 34.0;
-        let when = ui.edit(ED_E_WHEN, Rect::new(x, y, w - 68.0, 28.0), "", "日時（例: 12/10 15:00）");
-        if ui.button(Rect::new(x + w - 62.0, y, 62.0, 28.0), "追加", Btn::Primary) && !when.trim().is_empty() {
+        let when = ui.edit(ED_E_WHEN, Rect::new(x, y, w - 68.0, 28.0), "", "日時（例：12/10 15:00）");
+        if ui.button(Rect::new(x + w - 62.0, y, 62.0, 28.0), "追加", Btn::Normal) && !when.trim().is_empty() {
             self.kit(ui, "event_add", json!({ "title": title.trim(), "when": when.trim(), "kind": self.ev_kind }));
             ui.set_edit(ED_E_TITLE, "");
             ui.set_edit(ED_E_WHEN, "");
@@ -191,7 +191,7 @@ impl SidePanel {
                 format!("今 {} / {}　全回復 {}（あと {}）", s["cur"], s["max"], hm(full), crate::sidekit::left_text(full - now))
             };
             y += ui.text_wrap(x, y, w, &line, theme::FS, theme::OK, true) + 6.0;
-            if full > now && ui.button(Rect::new(x, y, w, 28.0), "⏰ 全回復をタイマーにする", Btn::Green) {
+            if full > now && ui.button(Rect::new(x, y, w, 28.0), "⏰ 全回復をタイマーにする", Btn::Normal) {
                 self.kit(ui, "stamina_timer", json!({}));
             }
             y += 36.0;
@@ -223,7 +223,7 @@ impl SidePanel {
             }
             any = true;
             let done = items.iter().filter(|c| c["done"].as_bool() == Some(true)).count();
-            ui.text(Rect::new(x, y, w, 20.0), &format!("{title}（{done} / {}）", items.len()), theme::FS, theme::hex(0x9DB7FF), true, 0);
+            ui.text(Rect::new(x, y, w, 20.0), &format!("{title}（{done} / {}）", items.len()), theme::FS, theme::TEXT, true, 0);
             y += 24.0;
             for c in items {
                 let on = c["done"].as_bool() == Some(true);
@@ -252,7 +252,7 @@ impl SidePanel {
         y += 32.0;
         ui.hline(x, y, w, theme::BORDER);
         y += 8.0;
-        let text = ui.edit(ED_C_TEXT, Rect::new(x, y, w, 28.0), "", "やること（例: 曜日クエスト）");
+        let text = ui.edit(ED_C_TEXT, Rect::new(x, y, w, 28.0), "", "やること（例：曜日クエスト）");
         y += 34.0;
         let (i, h) = ui.choice_row(x, y, w, &["デイリー", "ウィークリー"], Some(self.weekly as usize), 26.0);
         if let Some(i) = i {
@@ -304,11 +304,11 @@ impl SidePanel {
         let today = if lap["day"] == day.as_str() { lap["today"].as_u64().unwrap_or(0) } else { 0 };
         ui.text(Rect::new(x, y, w, 20.0), self.data["cur"]["name"].as_str().unwrap_or(""), theme::FS_MID, theme::TEXT, true, 0);
         y += 26.0;
-        ui.text(Rect::new(x, y, w, 40.0), &format!("{} 周", lap["count"].as_u64().unwrap_or(0)), 30.0, theme::OK, true, 1);
+        ui.text(Rect::new(x, y, w, 40.0), &format!("{} 周", lap["count"].as_u64().unwrap_or(0)), 30.0, theme::TEXT, true, 1);
         y += 42.0;
         ui.text(Rect::new(x, y, w, 18.0), &format!("今日 {today} 周"), theme::FS, theme::SUB, false, 1);
         y += 26.0;
-        let (i, h) = ui.button_row(x, y, w, &[("＋1 周", Btn::Green), ("−1", Btn::Normal), ("0 に戻す", Btn::Normal)], 34.0);
+        let (i, h) = ui.button_row(x, y, w, &[("＋1 周", Btn::Primary), ("−1", Btn::Normal), ("0 に戻す", Btn::Normal)], 34.0);
         match i {
             Some(0) => self.kit(ui, "lap", json!({ "delta": 1 })),
             Some(1) => self.kit(ui, "lap", json!({ "delta": -1 })),
@@ -317,8 +317,8 @@ impl SidePanel {
         }
         y += h + 4.0;
         y += ui.note(x, y, w, "Ctrl+Shift+L でも ＋1 できます（表示中のゲーム）。");
-        let note = ui.edit(ED_L_NOTE, Rect::new(x, y, w - 76.0, 28.0), "", "ドロップメモ（例: SR 1 枚）");
-        if ui.button(Rect::new(x + w - 70.0, y, 70.0, 28.0), "記録", Btn::Primary) && !note.trim().is_empty() {
+        let note = ui.edit(ED_L_NOTE, Rect::new(x, y, w - 76.0, 28.0), "", "ドロップメモ（例：SR 1 枚）");
+        if ui.button(Rect::new(x + w - 70.0, y, 70.0, 28.0), "記録", Btn::Normal) && !note.trim().is_empty() {
             self.kit(ui, "lap_note", json!({ "note": note.trim() }));
             ui.set_edit(ED_L_NOTE, "");
         }
@@ -355,7 +355,7 @@ impl SidePanel {
         }
         let avg = v["avg_secs"].as_i64().unwrap_or(0);
         let line = if avg > 0 {
-            format!("合計 {total} 周・今日 {} 周　1 周 {}分{:02}秒・1 時間に約 {} 周", v["today"], avg / 60, avg % 60, v["per_hour"])
+            format!("合計 {total} 周・今日 {} 周　1 周 {}・1 時間に約 {} 周", v["today"], crate::sidekit::left_text(avg), v["per_hour"])
         } else {
             format!("合計 {total} 周・今日 {} 周（続けて回ると 1 周の時間が出ます）", v["today"])
         };
@@ -382,7 +382,7 @@ impl SidePanel {
                 let n = d["n"].as_u64().unwrap_or(0);
                 let bh = (n as f32 / maxn * gh).max(2.0);
                 let bx = x + i as f32 * bw;
-                ui.round(Rect::new(bx + 4.0, y + gh - bh, bw - 8.0, bh), 3.0, theme::hex(0x3B82F6));
+                ui.round(Rect::new(bx + 4.0, y + gh - bh, bw - 8.0, bh), 3.0, theme::ACCENT);
                 ui.text(Rect::new(bx, y + gh - bh - 16.0, bw, 14.0), &n.to_string(), theme::FS_SMALL - 1.0, theme::TEXT, false, 1);
                 let md: String = d["day"].as_str().unwrap_or("").chars().skip(5).collect();
                 ui.text(Rect::new(bx, y + gh + 2.0, bw, 14.0), &md.replace('-', "/"), theme::FS_SMALL - 1.5, theme::SUB, false, 1);
@@ -425,8 +425,8 @@ impl SidePanel {
             let vals = [
                 if err > 0 { format!("{host}（失敗 {err}）") } else { host.to_string() },
                 h["n"].to_string(),
-                format!("{avg}ms"),
-                format!("{}ms", h["max"]),
+                format!("{avg} ms"),
+                format!("{} ms", h["max"]),
             ];
             for (i, t) in vals.iter().enumerate() {
                 let cx = x + cols[..i].iter().sum::<f32>();
@@ -453,7 +453,7 @@ impl SidePanel {
         let overlay_on = entry.as_ref().and_then(|m| m["overlay"].as_bool()).unwrap_or(false);
         // 入力欄は 1 行なので、改行は「／」で見せる（チェックを付けた後は改行で保存されている）
         let edit_text = saved_text.replace("\r\n", "\n").replace('\n', "／");
-        let txt = ui.edit(ED_MEMO, Rect::new(x, y, w, 28.0), &edit_text, "「／」で改行（例: - [ ] 遠征回収／- [ ] 結晶任務）");
+        let txt = ui.edit(ED_MEMO, Rect::new(x, y, w, 28.0), &edit_text, "「／」で改行（例：- [ ] 遠征回収／- [ ] 結晶任務）");
         if self.memo_seeded != cur_key || self.memo_synced_text != saved_text {
             ui.set_edit(ED_MEMO, &edit_text);
             self.memo_seeded = cur_key.clone();

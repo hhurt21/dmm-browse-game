@@ -2386,7 +2386,7 @@ fn main() -> wry::Result<()> {
                         let msg = if is_replay {
                             format!("↺ リプレイを保存しました（直前 {sec_r} 秒 / {filename} / {mb:.1} MB）")
                         } else {
-                            format!("🎬 録画を保存しました（{filename} / {sec_r}秒 / {mb:.1} MB）")
+                            format!("🎬 録画を保存しました（{filename} / {sec_r} 秒 / {mb:.1} MB）")
                         };
                         let which = if is_replay { "replays" } else { "recordings" };
                         notice = Some((msg.clone(), Instant::now() + Duration::from_secs(6)));
@@ -4284,7 +4284,7 @@ fn main() -> wry::Result<()> {
                                     std::thread::sleep(Duration::from_millis(200));
                                 }
                             });
-                            notice = Some(("⏺ GIFクリップ録画を開始しました（Ctrl+F10で停止・最大10秒）".into(), Instant::now() + Duration::from_secs(5)));
+                            notice = Some(("⏺ GIFクリップ録画を開始しました（Ctrl+F10で停止・最大 10 秒）".into(), Instant::now() + Duration::from_secs(5)));
                         }
                         sync_display(
                             &window, &launcher_wv, &sessions, view_mode, focused_sid, spotlight_sid,
@@ -4363,7 +4363,7 @@ fn main() -> wry::Result<()> {
                             features::privacy::set_recording_masks(Some(sess.sid), features::privacy::masks_for(&settings.v08.privacy_masks, &sess.key()));
                             recorder.start_replay(tgt, memory_opt::recording_cfg_for(&settings.recording, &settings.memory_opt, if view_mode == ViewMode::MultiView { sessions.len() } else { 0 }, true, None));
                             notice = Some((
-                                format!("↺ リプレイバッファ待機を開始しました（直前{}秒）", settings.recording.replay_buffer.effective_secs()),
+                                format!("↺ リプレイバッファ待機を開始しました（直前 {} 秒）", settings.recording.replay_buffer.effective_secs()),
                                 Instant::now() + Duration::from_secs(4),
                             ));
                         } else {
@@ -6037,7 +6037,7 @@ fn main() -> wry::Result<()> {
                                 }
                             }
                             notice = Some((
-                                "DMM 外枠キャッシュ＆ServiceWorker を即時消去しました（ログイン＆2GB資産は保持）".into(),
+                                "DMM 外枠キャッシュ＆ServiceWorker を即時消去しました（ログイン＆2 GB 資産は保持）".into(),
                                 Instant::now() + Duration::from_secs(6),
                             ));
                             refresh_title(&window, &sessions, view_mode, focused_sid, &settings, &last_usage, &session_stalls, &notice);
@@ -9478,7 +9478,7 @@ fn main() -> wry::Result<()> {
                                     pc_upscale_id = Some(gid.clone());
                                     PC_UPSCALE_HWND.store(r.hwnd, Ordering::Relaxed);
                                     features::pc_games::focus_window(r.hwnd);
-                                    native_host::toast("✨ PC ゲームへ GPU 超解像オーバーレイを適用しました", None, 4000, false);
+                                    native_host::toast("PC ゲームへ GPU 超解像オーバーレイを適用しました", None, 4000, false);
                                 }
                             }
                             sync_display(

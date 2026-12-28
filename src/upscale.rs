@@ -342,17 +342,17 @@ pub fn reason_text(r: u8) -> (&'static str, &'static str) {
     }
 }
 
-/// 「超解像: 稼働中 (1280×720 → 1920×1080 / Anime4K CNN x2 + シャープ 45%)」または「超解像: 停止中（理由: …）」
+/// 「超解像：稼働中 (1280×720 → 1920×1080 / Anime4K CNN x2 + シャープ 45%)」または「超解像：停止中（理由：…）」
 pub fn status_text() -> String {
     let s = STATUS.lock().map(|g| g.clone()).unwrap_or_default();
     if s.is_empty() {
-        return "超解像: 停止中（理由: オフ）".into();
+        return "超解像：停止中（理由：オフ）".into();
     }
     // v1.1.1 動いていれば FPS と GPU の処理時間も
     match perf() {
-        Some((ms, fps)) if s.starts_with("超解像: 稼働中") && ms > 0.0 => format!("{s}
+        Some((ms, fps)) if s.starts_with("超解像：稼働中") && ms > 0.0 => format!("{s}
 表示 {fps} fps・GPU の処理 {ms:.2} ms／フレーム"),
-        Some((_, fps)) if s.starts_with("超解像: 稼働中") => format!("{s}
+        Some((_, fps)) if s.starts_with("超解像：稼働中") => format!("{s}
 表示 {fps} fps"),
         _ => s,
     }
@@ -1609,7 +1609,7 @@ fn run_loop(
                 let r = if mode == GpuMode::Off { R_OFF } else { BLOCK_REASON.load(Ordering::Relaxed) };
                 if last_idle_reason != Some(r) {
                     let (long, short) = reason_text(r);
-                    set_status(format!("超解像: 停止中（理由: {long}）"));
+                    set_status(format!("超解像：停止中（理由：{long}）"));
                     set_pill(false, short);
                     last_idle_reason = Some(r);
                 }
@@ -1630,7 +1630,7 @@ fn run_loop(
             if GetClientRect(main_hwnd, &mut rc).is_err() || rc.right <= 10 || rc.bottom <= 10 {
                 frame_tap.mark_stopped();
                 if last_idle_reason != Some(0xFE) {
-                    set_status("超解像: 停止中（理由: 窓が最小化・非表示）".into());
+                    set_status("超解像：停止中（理由：窓が最小化・非表示）".into());
                     set_pill(false, "最小化");
                     last_idle_reason = Some(0xFE);
                 }
@@ -1687,7 +1687,7 @@ fn run_loop(
                         }
                         init_retries = 0;
                         failed_until = Some(Instant::now() + Duration::from_secs(5));
-                        set_status(format!("超解像: 停止中（理由: GPU の初期化に失敗 {e}）"));
+                        set_status(format!("超解像：停止中（理由：GPU の初期化に失敗 {e}）"));
                         set_pill(false, "GPU 失敗");
                         if let Some(cb) = OVERLAY_CB.get() {
                             cb(OverlayEvent::Error(format!("GPU アップスケーラーを開始できませんでした: {e}")));
@@ -1769,14 +1769,14 @@ fn run_loop(
                                     None => format!("{} ＋ {ext}", pill_label(mode)),
                                 };
                                 let label = match perf() {
-                                    Some((ms, fps)) if GPU_US.load(Ordering::Relaxed) > 0 => format!("{label} · {fps}fps · {ms:.1}ms"),
-                                    Some((_, fps)) => format!("{label} · {fps}fps"),
+                                    Some((ms, fps)) if GPU_US.load(Ordering::Relaxed) > 0 => format!("{label} · {fps} fps · {ms:.1} ms"),
+                                    Some((_, fps)) => format!("{label} · {fps} fps"),
                                     None => label,
                                 };
                                 set_pill(true, &label);
                             }
                             set_status(format!(
-                                "超解像: 稼働中 ({}×{} → {}×{} / {}{})",
+                                "超解像：稼働中 ({}×{} → {}×{} / {}{})",
                                 src_w,
                                 src_h,
                                 dest.2,
@@ -1817,7 +1817,7 @@ fn run_loop(
                     Err(e) => {
                         if is_device_lost(e.code()) {
                             // #23：GPU が戻るのを待って作り直す（エラーの知らせは出さない）
-                            set_status("超解像: GPU が一度止まったので作り直しています".to_string());
+                            set_status("超解像：GPU が一度止まったので作り直しています".to_string());
                         } else if let Some(cb) = OVERLAY_CB.get() {
                             cb(OverlayEvent::Error(format!("GPU 描画エラー: {e}")));
                         }

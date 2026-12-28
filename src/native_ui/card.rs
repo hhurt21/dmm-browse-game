@@ -51,7 +51,7 @@ pub fn render(title: &str, sub: &str, lines: &[String], shot: Option<(u32, u32, 
                 rt.DrawText(&w, &f, &r, &b, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             }
         };
-        text(title, 34.0, true, theme::hex(0xFFD166), D2D_RECT_F { left: pad + 22.0, top: pad + 10.0, right: W as f32 - pad, bottom: pad + 56.0 });
+        text(title, 34.0, true, theme::TEXT, D2D_RECT_F { left: pad + 22.0, top: pad + 10.0, right: W as f32 - pad, bottom: pad + 56.0 });
         text(sub, 18.0, false, theme::hex(0xB8C7E6), D2D_RECT_F { left: pad + 24.0, top: pad + 58.0, right: W as f32 - pad, bottom: pad + 90.0 });
         let mut y = pad + 120.0;
         for l in lines {

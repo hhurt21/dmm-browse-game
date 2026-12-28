@@ -48,10 +48,10 @@ impl View for Help {
             if hov {
                 ui.set_hand();
             }
-            ui.round(r, 8.0, if hov { theme::hex(0x26304A) } else { theme::PANEL });
+            ui.round(r, 8.0, if hov { theme::PANEL_HOVER } else { theme::PANEL });
             ui.stroke(r, 8.0, theme::BORDER, 1.0);
             let kr = Rect::new(r.x + 8.0, r.y + 20.0, 40.0, 28.0);
-            ui.round(kr, 6.0, theme::hex(0x2E3F70));
+            ui.round(kr, 6.0, theme::BTN);
             ui.text(kr, k, theme::FS, theme::hex(0xFFFFFF), true, 1);
             ui.text(Rect::new(r.x + 56.0, r.y + 6.0, r.w - 62.0, 20.0), title, theme::FS, theme::TEXT, true, 0);
             ui.push_clip(Rect::new(r.x + 56.0, r.y + 26.0, r.w - 62.0, r.h - 28.0));
