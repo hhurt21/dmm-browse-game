@@ -124,7 +124,7 @@ impl View for Keybar {
         // 文字は 13pt。幅が足りないときだけ F キーの説明を省く
         let fs = theme::FS;
         let full_w: f32 = FKEYS.iter().map(|(k, _, s, _)| ui.measure(&format!("{k} {s}"), fs, true) + 18.0).sum::<f32>()
-            + if detached { 520.0 } else { 460.0 };
+            + if detached { 600.0 } else { 540.0 };
         let compact = full.w < full_w;
         let mut x = 6.0;
         for (k, vk, short, state_key) in FKEYS {

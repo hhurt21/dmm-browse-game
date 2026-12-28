@@ -813,7 +813,7 @@ GIF クリップ録画の開始／停止（Ctrl+F10）	Start / stop GIF clip rec
 ★ フィルタ	★ Filter
 ★ 整数倍	★ Integer scale
 ★ 個別画質(標準)	★ Own quality (standard)
-PCアプリ版＆ブラウザゲームを高速起動・録画・AI超解像・一括管理	Fast launch, recording, AI upscaling and management for PC and browser games
+PC ゲームとブラウザゲームの起動・録画・管理	Launch, record and manage PC and browser games
 👤 アカウント：{}	👤 Account: {}
 👤 標準アカウント	👤 Default account
 軽量化：{}	Lightweight: {}

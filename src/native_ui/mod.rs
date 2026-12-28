@@ -564,6 +564,7 @@ fn paint(s: &mut Surface) -> Vec<Action> {
             }
         }
     }
+    let mut edits_moved = false;
     // 使わなかった入力欄は隠す
     for e in s.edits.values_mut() {
         if !e.used && e.last.2 != 0 {
@@ -577,6 +578,12 @@ fn paint(s: &mut Surface) -> Vec<Action> {
             unsafe {
                 let _ = InvalidateRect(Some(e.hwnd), None, true);
             }
+            edits_moved = true;
+        }
+    }
+    if edits_moved {
+        unsafe {
+            SetTimer(Some(s.hwnd), EDIT_TIMER, 80, None);
         }
     }
     s.input.click = None;
@@ -623,6 +630,8 @@ fn paint(s: &mut Surface) -> Vec<Action> {
 // ---- ツールチップ（旧 HTML の title の代わり）----
 
 const TIP_TIMER: usize = 2;
+/// 置き直した入力欄を、親の絵が出終わった後にもう一度描く
+const EDIT_TIMER: usize = 0x4544;
 const TIP_MAX_W: f32 = 380.0;
 
 thread_local! {
@@ -893,6 +902,14 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = SetCursor(LoadCursorW(None, if hand { IDC_HAND } else { IDC_ARROW }).ok());
                 return LRESULT(1);
             }
+        }
+        WM_TIMER if wp.0 == EDIT_TIMER => {
+            let _ = KillTimer(Some(hwnd), EDIT_TIMER);
+            let hs = with_surface(hwnd, |s| s.edits.values().filter(|e| e.used).map(|e| e.hwnd).collect::<Vec<_>>()).unwrap_or_default();
+            for h in hs {
+                let _ = InvalidateRect(Some(h), None, true);
+            }
+            return LRESULT(0);
         }
         WM_TIMER if wp.0 == TIP_TIMER => {
             let _ = KillTimer(Some(hwnd), TIP_TIMER);

@@ -280,7 +280,7 @@ impl Launcher {
     fn header(&mut self, ui: &mut Ui, area: Rect) -> f32 {
         let d = self.data.clone();
         ui.text(Rect::new(area.x, area.y, 260.0, 28.0), "ブラゲランチャー", theme::FS_BIG + 3.0, theme::TEXT, true, 0);
-        const SUB: &str = "PCアプリ版＆ブラウザゲームを高速起動・録画・AI超解像・一括管理";
+        const SUB: &str = "PC ゲームとブラウザゲームの起動・録画・管理";
         let sub_w = (ui.measure(SUB, theme::FS_SMALL, false) + 6.0).min(area.w * 0.42);
         ui.text(
             Rect::new(area.x, area.y + 28.0, sub_w, 18.0),
@@ -327,7 +327,8 @@ impl Launcher {
                 }
             }
         }
-        hs.height().max(50.0) + 8.0
+        // ボタンは 8 下げて置くので、2 段になったら、その分も足してタブと離す
+        (hs.height() + 8.0).max(50.0) + 8.0
     }
 
     fn tabs(&mut self, ui: &mut Ui, x: f32, y: f32, w: f32) -> f32 {
