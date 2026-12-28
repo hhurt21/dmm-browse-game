@@ -2105,3 +2105,5 @@ Google などの DNS を使っている PC で、ゲームの画像を遠いサ�
 現在の保存メディア合計：{}（ランチャー「ギャラリー」で ★ 保護 を付けたファイルは削除されません）	Saved media total: {} (files marked ★ Protect in the launcher's Gallery are not deleted)
 合計 {} 周・今日 {} 周　1 周 {}・1 時間に約 {} 周	Total {} runs, today {} runs　{} per run, about {} runs per hour
 理由：オフ	reason: off
+画面の見た目を整理（主なボタンだけを青に・色の意味を統一・数字と時間の書き方と並びを統一）	Tidied the look of every screen (only the main button is blue, consistent color meanings, one format for numbers and times, aligned columns)
+入力欄に前の画面の絵が残ることがあったのを修正	Fixed text boxes sometimes keeping a picture of the previous screen
